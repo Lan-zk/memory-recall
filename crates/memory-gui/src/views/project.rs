@@ -1,6 +1,8 @@
 //! View 3: 「记忆缓存」 (方案 D — 2.5D Isometric Strata Landing + L0 / L1 / L2 Drill-Down)
 //! and Dual-Pane Relay Workbench (`交接记录`).
 
+use std::time::Duration;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, Textarea};
@@ -21,12 +23,14 @@ use crate::state::{
     short_origin_path, CacheDrillLevel, CacheScope, ProjectTab, ReviewScope,
 };
 use crate::theme::{
-    action_btn, agent_chip, agent_short_name, card_surface, code_well, empty_state_card,
-    is_dark_mode, memory_kind_label, memory_kind_tone, mono_pill, pal, pill, pill_with_icon,
-    spinner_action_btn, status_dot, tonal_well, BtnKind, PillTone, FONT_BODY, FONT_CAPTION,
-    FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
+    action_btn, agent_chip, agent_short_name, card_surface, code_well, ease_out_expo,
+    empty_state_card, is_dark_mode, memory_kind_label, memory_kind_tone, mono_pill, pal, pill,
+    pill_with_icon, spinner_action_btn, status_dot, tonal_well, BtnKind, PillTone, FONT_BODY,
+    FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
 };
-use crate::views::cache_strata_canvas::{render_cache_strata_canvas, StrataCanvasData};
+use crate::views::cache_strata_canvas::{
+    render_cache_strata_canvas, StrataCanvasData, STRATA_STAGE_H,
+};
 
 pub fn render_project_view(
     app: &MemoryRecallApp,
@@ -43,30 +47,41 @@ pub fn render_project_view(
     let is_all_scope = app.cache_scope == CacheScope::AllProjects;
     let is_handoff = app.project_tab == ProjectTab::Handoff;
 
-    // Scope switcher: `全部项目 (N)` pill toggle <-> Single-project picker trigger
-    let all_scope_btn = div()
+    // Clean unified segmented scope control (`全部项目 (N)` | `{active_project} ▾`).
+    // Clicking the single-project pill switches into SingleProject; clicking it when already
+    // active (or when no project is selected) opens the Project Picker cleanly.
+    let all_active = is_all_scope && !is_handoff;
+    let single_active = !is_all_scope && !is_handoff;
+
+    let all_scope_seg = div()
         .id("cache-scope-all")
-        .h(px(32.))
+        .h(px(27.))
         .px(px(10.))
-        .rounded(px(8.))
-        .bg(rgb(if is_all_scope && !is_handoff {
-            pal().indigo_soft
+        .rounded(px(7.))
+        .bg(if all_active {
+            rgb(pal().bg_card).into()
         } else {
-            pal().bg_card
-        }))
+            gpui::transparent_black()
+        })
         .border_1()
-        .border_color(rgb(if is_all_scope && !is_handoff {
-            pal().indigo_border
+        .border_color(if all_active {
+            rgb(pal().border).into()
         } else {
-            pal().border
-        }))
+            gpui::transparent_black()
+        })
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.))
+        .gap(px(5.))
         .cursor_pointer()
         .flex_shrink_0()
-        .hover(|s| s.bg(rgb(pal().bg_hover)))
+        .hover(move |s| {
+            if all_active {
+                s
+            } else {
+                s.bg(rgb(pal().bg_hover))
+            }
+        })
         .on_click(cx.listener(|this, _, _, cx| {
             this.project_tab = ProjectTab::Context;
             this.cache_scope = CacheScope::AllProjects;
@@ -75,7 +90,7 @@ pub fn render_project_view(
         .child(
             Icon::new(IconName::Layers)
                 .xsmall()
-                .text_color(rgb(if is_all_scope && !is_handoff {
+                .text_color(rgb(if all_active {
                     pal().indigo_active
                 } else {
                     pal().ink_muted
@@ -84,49 +99,68 @@ pub fn render_project_view(
         .child(
             div()
                 .text_size(px(FONT_UI_SM))
-                .font_weight(if is_all_scope && !is_handoff {
+                .font_weight(if all_active {
                     FontWeight::SEMIBOLD
                 } else {
                     FontWeight::MEDIUM
                 })
-                .text_color(rgb(if is_all_scope && !is_handoff {
-                    pal().indigo_active
+                .text_color(rgb(if all_active {
+                    pal().ink_focal
                 } else {
-                    pal().ink
+                    pal().ink_muted
                 }))
                 .child(format!("全部项目 ({total_projects})")),
         );
 
-    let single_proj_btn = div()
+    let single_proj_seg = div()
         .id("btn-project-picker")
+        .h(px(27.))
+        .px(px(10.))
+        .rounded(px(7.))
+        .bg(if single_active {
+            rgb(pal().bg_card).into()
+        } else {
+            gpui::transparent_black()
+        })
+        .border_1()
+        .border_color(if single_active {
+            rgb(pal().border).into()
+        } else {
+            gpui::transparent_black()
+        })
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.))
-        .h(px(32.))
-        .px(px(10.))
-        .rounded(px(8.))
-        .bg(rgb(if !is_all_scope && !is_handoff {
-            pal().indigo_wash
-        } else {
-            pal().bg_card
-        }))
-        .border_1()
-        .border_color(rgb(if !is_all_scope && !is_handoff {
-            pal().border_selected
-        } else {
-            pal().border
-        }))
+        .gap(px(5.))
         .cursor_pointer()
         .flex_shrink_0()
-        .hover(|s| s.bg(rgb(pal().bg_hover)).border_color(rgb(pal().border_strong)))
+        .hover(move |s| {
+            if single_active {
+                s.border_color(rgb(pal().border_strong))
+            } else {
+                s.bg(rgb(pal().bg_hover))
+            }
+        })
         .on_click(cx.listener(|this, _, window, cx| {
-            this.open_project_picker(window, cx);
+            if this.cache_scope == CacheScope::SingleProject
+                && this.project_tab != ProjectTab::Handoff
+                || this.active_project.is_empty()
+            {
+                this.open_project_picker(window, cx);
+            } else {
+                this.project_tab = ProjectTab::Context;
+                this.cache_scope = CacheScope::SingleProject;
+                cx.notify();
+            }
         }))
         .child(
             Icon::new(IconName::BookOpen)
-                .small()
-                .text_color(rgb(pal().indigo_active))
+                .xsmall()
+                .text_color(rgb(if single_active {
+                    pal().indigo_active
+                } else {
+                    pal().ink_muted
+                }))
                 .flex_shrink_0(),
         )
         .child(
@@ -135,8 +169,16 @@ pub fn render_project_view(
                 .truncate()
                 .font_family(MONO_FONT)
                 .text_size(px(FONT_UI_SM))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(pal().ink_focal))
+                .font_weight(if single_active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(rgb(if single_active {
+                    pal().ink_focal
+                } else {
+                    pal().ink_2
+                }))
                 .child(if app.active_project.is_empty() {
                     "选择单项目".to_string()
                 } else {
@@ -150,13 +192,25 @@ pub fn render_project_view(
                 .flex_shrink_0(),
         );
 
+    let scope_segment = h_flex()
+        .h(px(33.))
+        .p(px(2.5))
+        .rounded(px(9.))
+        .bg(rgb(pal().bg_well))
+        .border_1()
+        .border_color(rgb(pal().border_soft))
+        .items_center()
+        .gap(px(2.))
+        .flex_shrink_0()
+        .child(all_scope_seg)
+        .child(single_proj_seg);
+
     let mut left_group = h_flex()
         .flex_1()
         .min_w_0()
         .items_center()
-        .gap(px(8.))
-        .child(all_scope_btn)
-        .child(single_proj_btn);
+        .gap(px(10.))
+        .child(scope_segment);
 
     if !is_all_scope && !proj_path.is_empty() && !compact {
         left_group = left_group.child(
@@ -253,6 +307,21 @@ pub fn render_project_view(
         },
     };
 
+    // Fast 170ms ease_out_expo drill-down entrance animation (disabled in --demo mode for crisp snapshots)
+    let animated_body: AnyElement = if !app.is_demo_mode && app.cache_drill_gen > 0 {
+        div()
+            .w_full()
+            .child(body)
+            .with_animation(
+                SharedString::from(format!("cache-drill-enter-{}", app.cache_drill_gen)),
+                Animation::new(Duration::from_millis(170)).with_easing(ease_out_expo),
+                |el, delta| el.opacity(0.64 + 0.36 * delta).mt(px((1.0 - delta) * 6.0)),
+            )
+            .into_any_element()
+    } else {
+        div().w_full().child(body).into_any_element()
+    };
+
     v_flex()
         .size_full()
         .min_h_0()
@@ -266,10 +335,10 @@ pub fn render_project_view(
                 .min_h_0()
                 .px(px(18.))
                 .py(px(14.))
-                .pb(px(28.))
+                .pb(px(24.))
                 .gap(px(12.))
                 .overflow_y_scrollbar()
-                .child(body),
+                .child(animated_body),
         )
 }
 
@@ -450,8 +519,10 @@ fn render_strata_landing(
         CacheScope::SingleProject => scoped_sessions.iter().map(|s| s.event_count.max(0)).sum(),
     };
 
-    // Per-Agent proportional columns for L2 plane
+    // Per-Agent proportional columns & bar segments for L2 plane and right card
     let mut l2_columns: Vec<(f32, usize)> = Vec::new();
+    let mut l2_bar_segments: Vec<(f32, u32)> = Vec::new();
+    let palette = pal();
     if app.cache_scope == CacheScope::AllProjects && !app.snapshot.overview.sources.is_empty() {
         let max_v = app
             .snapshot
@@ -465,6 +536,9 @@ fn render_strata_landing(
         for (i, src) in app.snapshot.overview.sources.iter().take(6).enumerate() {
             let v = src.event_count.max(src.session_count).max(0) as f32;
             l2_columns.push(((v / max_v).clamp(0.12, 1.0), i));
+            if v > 0.0 {
+                l2_bar_segments.push((v, palette.bar_palette[i % palette.bar_palette.len()]));
+            }
         }
     } else {
         let mut by_ag: std::collections::BTreeMap<&str, i64> = std::collections::BTreeMap::new();
@@ -473,7 +547,11 @@ fn render_strata_landing(
         }
         let max_v = by_ag.values().copied().max().unwrap_or(1).max(1) as f32;
         for (i, (_, cnt)) in by_ag.into_iter().take(6).enumerate() {
-            l2_columns.push(((cnt as f32 / max_v).clamp(0.12, 1.0), i));
+            let v = cnt.max(0) as f32;
+            l2_columns.push(((v / max_v).clamp(0.12, 1.0), i));
+            if v > 0.0 {
+                l2_bar_segments.push((v, palette.bar_palette[i % palette.bar_palette.len()]));
+            }
         }
     }
 
@@ -488,6 +566,8 @@ fn render_strata_landing(
         l2_sessions,
         l2_events,
         hovered: app.cache_hover_tier,
+        prev_hovered: app.cache_prev_hover_tier,
+        hover_gen: app.cache_hover_gen,
     };
 
     let left_canvas = render_cache_strata_canvas(app, canvas_data, compact, cx);
@@ -496,55 +576,85 @@ fn render_strata_landing(
     let l1_hits = tier_hits_7d(app, "l1");
     let l2_hits = tier_hits_7d(app, "l2");
 
+    let dark = is_dark_mode();
+    let ochre_vis = if dark { palette.ochre } else { palette.ochre_border };
+    let sky_vis = palette.bar_palette[2];
+
+    let l0_visual = render_l0_inline_meter(l0_budget_ratio, l0_pct, dark).into_any_element();
+    let l1_visual = render_inline_stacked_bar(
+        &[
+            (dec_cnt as f32, palette.indigo),
+            (pit_cnt as f32, ochre_vis),
+            (rule_cnt as f32, palette.teal),
+            (native_cnt as f32, sky_vis),
+        ],
+        dark,
+    )
+    .into_any_element();
+    let l2_visual = render_inline_stacked_bar(&l2_bar_segments, dark).into_any_element();
+
     let card_l0 = render_tier_metric_card(
         "strata-card-l0",
         CacheDrillLevel::L0,
-        "L0 热缓存 · 开场直载",
+        "L0",
+        "热缓存 · 开场直载",
         format!("{} 份简报", l0_recs.len()),
-        format!("~{l0_tokens} / {budget} tok ({l0_pct}%)"),
+        l0_visual,
+        format!(
+            "~{} / {} tok",
+            format_commas(l0_tokens as i64),
+            format_commas(budget as i64)
+        ),
         format!("7d {l0_hits} 命中"),
-        "每次对话开场 0-hop 自动注入的高频硬事实与构建红线。",
-        pal().indigo,
-        pal().indigo_wash,
-        pal().indigo_border,
+        palette.indigo,
+        palette.indigo_wash,
+        palette.indigo_border,
         app.cache_hover_tier == Some(CacheDrillLevel::L0),
+        compact,
         cx,
     );
     let card_l1 = render_tier_metric_card(
         "strata-card-l1",
         CacheDrillLevel::L1,
-        "L1 记忆索引 · 按需召回",
+        "L1",
+        "记忆索引 · 按需召回",
         format!("{l1_total} 条记忆"),
+        l1_visual,
         format!("决策 {dec_cnt} · 避坑 {pit_cnt} · 规则 {rule_cnt} · 原生 {native_cnt}"),
         format!("7d {l1_hits} 命中"),
-        "结构化蒸馏卡片与 Agent 原生记忆，支持关键词与语义按需检索。",
-        pal().teal,
-        pal().teal_soft,
-        pal().teal_border,
+        palette.teal,
+        palette.teal_soft,
+        palette.teal_border,
         app.cache_hover_tier == Some(CacheDrillLevel::L1),
+        compact,
         cx,
     );
     let card_l2 = render_tier_metric_card(
         "strata-card-l2",
         CacheDrillLevel::L2,
-        "L2 原始归档 · 不可变事件",
+        "L2",
+        "会话归档 · 不可变事件",
         format!("{l2_sessions} 段会话"),
-        format!("{l2_events} 条全量事件 · SQLite FTS5"),
+        l2_visual,
+        format!("{} 条事件 · SQLite FTS5", format_commas(l2_events)),
         format!("7d {l2_hits} 命中"),
-        "跨 Claude / Codex / OpenCode / Antigravity / DSH 原始对话证据链。",
-        pal().ochre,
-        pal().ochre_soft,
-        pal().ochre_border,
+        palette.ochre,
+        palette.ochre_soft,
+        palette.ochre_border,
         app.cache_hover_tier == Some(CacheDrillLevel::L2),
+        compact,
         cx,
     );
 
-    let right_cards = v_flex()
+    let mut right_cards = v_flex()
         .w_full()
-        .gap(px(10.))
+        .gap(px(11.))
         .child(card_l0)
         .child(card_l1)
         .child(card_l2);
+    if !compact {
+        right_cards = right_cards.h(px(STRATA_STAGE_H));
+    }
 
     let stage_row = if compact {
         v_flex()
@@ -558,10 +668,116 @@ fn render_strata_landing(
             .w_full()
             .items_stretch()
             .gap(px(14.))
-            .child(div().flex_basis(relative(0.58)).min_w_0().child(left_canvas))
-            .child(div().flex_basis(relative(0.42)).min_w_0().child(right_cards))
+            .child(div().flex_basis(relative(0.54)).min_w_0().child(left_canvas))
+            .child(div().flex_basis(relative(0.46)).min_w_0().child(right_cards))
             .into_any_element()
     };
+
+    // Bottom Compression Funnel & Cross-Tier Quick Search Bar
+    let compression_ratio = if l1_total > 0 && l2_events > l1_total as i64 {
+        Some(((l2_events as f64) / (l1_total as f64)).round() as i64)
+    } else {
+        None
+    };
+    let l1_funnel_label = if let Some(r) = compression_ratio {
+        format!("L1 {} 记忆 ({r}:1)", format_commas(l1_total as i64))
+    } else {
+        format!("L1 {} 记忆", format_commas(l1_total as i64))
+    };
+    let funnel_search_bar = card_surface()
+        .w_full()
+        .px(px(14.))
+        .py(px(10.))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .flex_wrap()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .flex_wrap()
+                        .child(render_funnel_pill(
+                            "funnel-jump-l2",
+                            palette.ochre,
+                            format!("L2 {} 事件", format_commas(l2_events)),
+                            CacheDrillLevel::L2,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(palette.ink_disabled))
+                                .child("→"),
+                        )
+                        .child(render_funnel_pill(
+                            "funnel-jump-l1",
+                            palette.teal,
+                            l1_funnel_label,
+                            CacheDrillLevel::L1,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(palette.ink_disabled))
+                                .child("→"),
+                        )
+                        .child(render_funnel_pill(
+                            "funnel-jump-l0",
+                            palette.indigo,
+                            format!("L0 {} 简报 ({})", l0_recs.len(), format_short_tok(l0_tokens)),
+                            CacheDrillLevel::L0,
+                            cx,
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .flex_shrink_0()
+                        .child(
+                            div().w(px(if compact { 188. } else { 236. })).child(
+                                Input::new(&app.cache_search_input)
+                                    .h(px(28.))
+                                    .cleanable(true)
+                                    .aria_label("跨层检索记忆或原始对话...")
+                                    .prefix(
+                                        Icon::new(IconName::Search)
+                                            .xsmall()
+                                            .text_color(rgb(palette.ink_muted)),
+                                    ),
+                            ),
+                        )
+                        .child(action_btn(
+                            "cache-quick-search-l1",
+                            "搜 L1",
+                            BtnKind::Teal,
+                            None,
+                            true,
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.cache_l1_cat = "all".to_string();
+                                this.set_cache_drill(CacheDrillLevel::L1, cx);
+                            }),
+                        ))
+                        .child(action_btn(
+                            "cache-quick-search-l2",
+                            "搜 L2",
+                            BtnKind::Ochre,
+                            None,
+                            true,
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.cache_l2_agent = "all".to_string();
+                                this.set_cache_drill(CacheDrillLevel::L2, cx);
+                            }),
+                        )),
+                ),
+        );
 
     let remind_pill = remind_pending_for(
         &app.snapshot.auto_organize_candidates,
@@ -572,11 +788,11 @@ fn render_strata_landing(
 
     let scope_note = match app.cache_scope {
         CacheScope::AllProjects => format!(
-            "全景视图 · 覆盖全部 {} 个本地项目 · 悬停或点击任意层级下钻管理",
+            "全景架构 · 覆盖 {} 个本地项目 · 悬停联动高亮，点击任意层级下钻管理",
             app.snapshot.projects.len()
         ),
         CacheScope::SingleProject => format!(
-            "单项目视图 · {} · 悬停或点击任意层级下钻管理",
+            "单项目档案 · {} · 悬停联动高亮，点击任意层级下钻管理",
             app.active_project
         ),
     };
@@ -601,30 +817,173 @@ fn render_strata_landing(
                 )
                 .when_some(remind_pill, |el, p_el| el.child(p_el)),
         )
-        .child(stage_row);
+        .child(stage_row)
+        .child(funnel_search_bar);
     root
+}
+
+fn render_funnel_pill(
+    id: &'static str,
+    dot_color: u32,
+    label: String,
+    tier: CacheDrillLevel,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(5.))
+        .px(px(8.))
+        .py(px(3.5))
+        .rounded(px(7.))
+        .bg(rgb(pal().bg_soft))
+        .border_1()
+        .border_color(rgb(pal().border_soft))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(pal().bg_hover)).border_color(rgb(pal().border)))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.set_cache_drill(tier, cx);
+        }))
+        .child(status_dot(dot_color))
+        .child(
+            div()
+                .font_family(MONO_FONT)
+                .text_size(px(FONT_MONO_META))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(pal().ink_2))
+                .child(label),
+        )
+}
+
+fn render_l0_inline_meter(ratio: f32, pct: u32, dark: bool) -> impl IntoElement {
+    let p = pal();
+    let track_col = Hsla {
+        a: if dark { 0.12 } else { 0.08 },
+        ..Hsla::from(rgb(p.ink_focal))
+    };
+    let fill_hex = if pct > 85 {
+        p.rose
+    } else if pct >= 65 {
+        if dark { p.ochre } else { p.ochre_border }
+    } else if pct <= 50 {
+        p.ok_dot
+    } else {
+        p.indigo
+    };
+    let fill_w = if pct == 0 {
+        0.0
+    } else {
+        ratio.clamp(0.05, 1.0)
+    };
+    h_flex()
+        .items_center()
+        .gap(px(7.))
+        .flex_shrink_0()
+        .child(
+            div()
+                .w(px(116.))
+                .h(px(7.))
+                .rounded_full()
+                .bg(track_col)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(fill_w))
+                        .rounded_full()
+                        .bg(rgb(fill_hex)),
+                ),
+        )
+        .child(
+            div()
+                .font_family(MONO_FONT)
+                .text_size(px(FONT_MONO_META))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(if pct > 85 { p.rose } else { p.ink_2 }))
+                .child(format!("{pct}%")),
+        )
+}
+
+fn render_inline_stacked_bar(segments: &[(f32, u32)], dark: bool) -> impl IntoElement {
+    let track_col = Hsla {
+        a: if dark { 0.12 } else { 0.08 },
+        ..Hsla::from(rgb(pal().ink_focal))
+    };
+    let active: Vec<(f32, u32)> = segments
+        .iter()
+        .copied()
+        .filter(|(w, _)| *w > 0.0)
+        .collect();
+    let mut bar = h_flex()
+        .w(px(144.))
+        .h(px(7.))
+        .rounded_full()
+        .bg(track_col)
+        .overflow_hidden()
+        .gap(px(1.5))
+        .flex_shrink_0();
+
+    if !active.is_empty() {
+        let sum: f32 = active.iter().map(|(w, _)| *w).sum::<f32>().max(1.0);
+        let raw_shares: Vec<f32> = active.iter().map(|(w, _)| (w / sum).max(0.06)).collect();
+        let norm: f32 = raw_shares.iter().sum::<f32>().max(1.0);
+        for ((_, col), share) in active.iter().zip(raw_shares.iter()) {
+            bar = bar.child(div().h_full().w(relative(*share / norm)).bg(rgb(*col)));
+        }
+    }
+    bar
+}
+
+fn format_commas(n: i64) -> String {
+    let neg = n < 0;
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
+    if neg {
+        out.push('-');
+    }
+    let len = digits.len();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn format_short_tok(tok: usize) -> String {
+    if tok >= 1_000 {
+        format!("~{:.1}k tok", tok as f64 / 1_000.0)
+    } else {
+        format!("~{tok} tok")
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn render_tier_metric_card(
     id: &'static str,
     tier: CacheDrillLevel,
-    title: &'static str,
+    badge: &'static str,
+    role: &'static str,
     primary_metric: String,
-    secondary_metric: String,
+    visual_bar: AnyElement,
+    breakdown_line: String,
     hits_badge: String,
-    summary: &'static str,
     accent: u32,
     tint_bg: u32,
     tint_border: u32,
     is_hovered: bool,
+    compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    div()
+    let mut card = div()
         .id(id)
         .w_full()
-        .p(px(14.))
-        .rounded(px(11.))
+        .px(px(14.))
+        .py(px(13.))
+        .rounded(px(12.))
         .bg(rgb(if is_hovered { tint_bg } else { pal().bg_card }))
         .border_1()
         .border_color(rgb(if is_hovered {
@@ -635,34 +994,62 @@ fn render_tier_metric_card(
         .cursor_pointer()
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .justify_between()
+        .gap(px(10.))
         .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
             if *is_over {
-                if this.cache_hover_tier != Some(tier) {
-                    this.cache_hover_tier = Some(tier);
-                    cx.notify();
-                }
+                this.set_cache_hover_tier(Some(tier), cx);
             } else if this.cache_hover_tier == Some(tier) {
-                this.cache_hover_tier = None;
-                cx.notify();
+                this.set_cache_hover_tier(None, cx);
             }
         }))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.set_cache_drill(tier, cx);
-        }))
+        }));
+
+    if compact {
+        card = card.min_h(px(116.));
+    } else {
+        card = card.flex_1();
+    }
+
+    card
+        // Top row: crisp semantic tier badge + concise role + quiet 7d hits mono badge
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(6.))
+                .gap(px(8.))
                 .child(
                     h_flex()
+                        .min_w_0()
                         .items_center()
-                        .gap(px(6.))
-                        .child(status_dot(accent))
+                        .gap(px(7.))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .px(px(7.))
+                                .py(px(2.))
+                                .rounded(px(6.))
+                                .bg(rgb(tint_bg))
+                                .border_1()
+                                .border_color(rgb(tint_border))
+                                .child(status_dot(accent))
+                                .child(
+                                    div()
+                                        .font_family(MONO_FONT)
+                                        .text_size(px(FONT_MONO_META))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(accent))
+                                        .child(badge),
+                                ),
+                        )
                         .child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(px(FONT_CARD_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(if is_hovered {
@@ -670,67 +1057,78 @@ fn render_tier_metric_card(
                                 } else {
                                     pal().ink_focal
                                 }))
-                                .child(title),
+                                .child(role),
                         ),
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .px(px(7.))
-                        .py(px(1.5))
+                        .py(px(2.))
                         .rounded_full()
                         .bg(rgb(pal().bg_well))
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_MONO_META))
-                        .text_color(rgb(pal().ink_2))
+                        .text_color(rgb(pal().ink_muted))
                         .child(hits_badge),
                 ),
         )
+        // Focal middle row: bold tabular KPI + real inline proportional visual bar
         .child(
             h_flex()
                 .w_full()
-                .items_baseline()
+                .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(px(10.))
                 .child(
                     div()
                         .font_family(MONO_FONT)
-                        .text_size(px(17.))
+                        .text_size(px(19.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(pal().ink_focal))
                         .child(primary_metric),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(MONO_FONT)
-                        .text_size(px(FONT_MONO_META))
-                        .text_color(rgb(pal().ink_muted))
-                        .child(secondary_metric),
-                ),
+                .child(visual_bar),
         )
+        // Bottom meta row: single clean breakdown line + subtle `进入层级 →` affordance
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
+                .pt(px(6.))
+                .border_t_1()
+                .border_color(rgb(if is_hovered {
+                    tint_border
+                } else {
+                    pal().border_soft
+                }))
                 .child(
                     div()
                         .min_w_0()
                         .flex_1()
                         .truncate()
-                        .text_size(px(FONT_CAPTION))
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
                         .text_color(rgb(pal().ink_muted))
-                        .child(summary),
+                        .child(breakdown_line),
                 )
                 .child(
                     div()
                         .flex_shrink_0()
                         .text_size(px(FONT_CAPTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(accent))
-                        .child("下钻查看 →"),
+                        .font_weight(if is_hovered {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .text_color(rgb(if is_hovered {
+                            accent
+                        } else {
+                            pal().ink_muted
+                        }))
+                        .child("进入层级 →"),
                 ),
         )
 }
@@ -849,10 +1247,13 @@ fn render_l0_drill_view(
     } else {
         (pal().indigo, pal().ink_2)
     };
-    let (meter_track_rgba, meter_border_rgba) = if is_dark_mode() {
-        (0xffffff1a, 0xffffff24)
-    } else {
-        (0x0f172a14, 0x0f172a1f)
+    let meter_track_col = Hsla {
+        a: if is_dark_mode() { 0.11 } else { 0.08 },
+        ..Hsla::from(rgb(pal().ink_focal))
+    };
+    let meter_border_col = Hsla {
+        a: if is_dark_mode() { 0.15 } else { 0.12 },
+        ..Hsla::from(rgb(pal().ink_focal))
     };
 
     let all_l0_projects: Vec<String> = app
@@ -933,9 +1334,9 @@ fn render_l0_drill_view(
                 .w_full()
                 .h(px(7.))
                 .rounded_full()
-                .bg(rgba(meter_track_rgba))
+                .bg(meter_track_col)
                 .border_1()
-                .border_color(rgba(meter_border_rgba))
+                .border_color(meter_border_col)
                 .overflow_hidden()
                 .child(
                     div()

@@ -118,6 +118,9 @@ pub struct MemoryRecallApp {
     pub cache_drill: CacheDrillLevel,
     pub cache_scope: CacheScope,
     pub cache_hover_tier: Option<CacheDrillLevel>,
+    pub cache_prev_hover_tier: Option<CacheDrillLevel>,
+    pub cache_hover_gen: u64,
+    pub cache_drill_gen: u64,
     pub cache_l1_cat: String,
     pub cache_l2_agent: String,
     pub cache_search_query: String,
@@ -387,7 +390,7 @@ impl MemoryRecallApp {
             InputState::new(window, cx).placeholder("输入本地 JSON / JSONL 文件或目录绝对路径…")
         });
         let cache_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索记忆标题、正文或原文事件…")
+            InputState::new(window, cx).placeholder("跨层检索记忆或原始对话...")
         });
         let palette_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("输入命令或搜索历史对话…")
@@ -657,6 +660,9 @@ impl MemoryRecallApp {
             cache_drill: CacheDrillLevel::Overview,
             cache_scope: CacheScope::AllProjects,
             cache_hover_tier: None,
+            cache_prev_hover_tier: None,
+            cache_hover_gen: 0,
+            cache_drill_gen: 0,
             cache_l1_cat: "all".to_string(),
             cache_l2_agent: "all".to_string(),
             cache_search_query: String::new(),
@@ -1177,9 +1183,27 @@ impl MemoryRecallApp {
         .detach();
     }
 
+    pub fn set_cache_hover_tier(
+        &mut self,
+        next: Option<CacheDrillLevel>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cache_hover_tier != next {
+            self.cache_prev_hover_tier = self.cache_hover_tier;
+            self.cache_hover_tier = next;
+            self.cache_hover_gen = self.cache_hover_gen.wrapping_add(1);
+            cx.notify();
+        }
+    }
+
     pub fn set_cache_drill(&mut self, level: CacheDrillLevel, cx: &mut Context<Self>) {
         self.project_tab = ProjectTab::Context;
         self.cache_drill = level;
+        self.cache_drill_gen = self.cache_drill_gen.wrapping_add(1);
+        if level != CacheDrillLevel::Overview {
+            self.cache_hover_tier = None;
+            self.cache_prev_hover_tier = None;
+        }
         if level != CacheDrillLevel::L2 {
             self.cache_trace_event_id = None;
         }
@@ -1194,6 +1218,9 @@ impl MemoryRecallApp {
     ) {
         self.project_tab = ProjectTab::Context;
         self.cache_drill = CacheDrillLevel::L2;
+        self.cache_drill_gen = self.cache_drill_gen.wrapping_add(1);
+        self.cache_hover_tier = None;
+        self.cache_prev_hover_tier = None;
         self.cache_trace_event_id = ev_id;
         self.cache_l2_agent = source_agent
             .filter(|s| !s.trim().is_empty())
@@ -4418,10 +4445,25 @@ impl Render for MemoryRecallApp {
             }
             ActiveView::Transfer => "跨 Agent 交接".to_string(),
             ActiveView::Project => {
-                if self.active_project.is_empty() {
-                    "记忆缓存".to_string()
+                let scope_label = match self.cache_scope {
+                    CacheScope::AllProjects => "记忆缓存 · 全部项目".to_string(),
+                    CacheScope::SingleProject => {
+                        if self.active_project.is_empty() {
+                            "记忆缓存".to_string()
+                        } else {
+                            format!("记忆缓存 · {}", self.active_project)
+                        }
+                    }
+                };
+                if self.project_tab == ProjectTab::Handoff {
+                    format!("{scope_label} · 交接记录")
                 } else {
-                    format!("记忆缓存 · {}", self.active_project)
+                    match self.cache_drill {
+                        CacheDrillLevel::Overview => scope_label,
+                        CacheDrillLevel::L0 => format!("{scope_label} · L0"),
+                        CacheDrillLevel::L1 => format!("{scope_label} · L1"),
+                        CacheDrillLevel::L2 => format!("{scope_label} · L2"),
+                    }
                 }
             }
             ActiveView::Connect => "连接 Agent".to_string(),

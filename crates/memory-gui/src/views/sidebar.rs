@@ -18,7 +18,7 @@ use gpui_kit::*;
 use crate::app::MemoryRecallApp;
 use crate::state::{
     count_wired_agents, is_curated_project, is_hidden_project, is_pinned_project,
-    merge_projects_with_custom, remind_pending_for, short_hhmm, ActiveView, ProjectTab,
+    merge_projects_with_custom, remind_pending_for, short_hhmm, ActiveView, CacheScope, ProjectTab,
 };
 use crate::theme::{
     pal, agent_short_name, status_dot, FONT_CAPTION, FONT_UI_SM, MONO_FONT,
@@ -165,8 +165,9 @@ pub fn render_sidebar(
             let pid_click = pid.clone();
             let pr_cnt = 0usize;
             let pinned = is_pinned_project(&proj.project, &app.snapshot.config);
-            let active =
-                app.active_view == ActiveView::Project && app.active_project == proj.project;
+            let active = app.active_view == ActiveView::Project
+                && app.cache_scope == CacheScope::SingleProject
+                && app.active_project == proj.project;
             let remind_pending = remind_pending_for(
                 &app.snapshot.auto_organize_candidates,
                 &app.snapshot.config,
