@@ -2,9 +2,14 @@
 //! brand mark, and shared UI primitives.
 //!
 //! Architecture:
-//! - Outer chrome (titlebar, left rail, status bar) uses translucent rgba tints over
-//!   native OS blur (`WindowBackgroundAppearance::Blurred` on macOS, `MicaBackdrop` on Windows).
-//! - Main workspace sits inside a crisp, solid-matte floating inset sheet (`bg_inset`)
+//! - Outer chrome (titlebar, left rail, status bar) uses a single-layer ~40% frosted
+//!   rgba tint (`chrome_rgba`) over native OS blur (`WindowBackgroundAppearance::Blurred`
+//!   on macOS, `MicaBackdrop` on Windows). A lightweight `TransparentRootSurfacePlugin`
+//!   clears `gpui-base` `Root`'s window-surface fill to transparent after `gpui-component`
+//!   styles it, so OS blur shines straight through while `Theme::colors.background` stays
+//!   crisp `bg_card` for widgets (`TabBar::segmented`, `Input`, `Textarea`, `Checkbox`, `Dialog`).
+//! - Main workspace sits inside an ~86% quiet matte glass floating inset sheet
+//!   (`bg_inset_rgba` + `border_inset_rgba`) while inner cards stay crisp (`bg_card`)
 //!   for zero readability noise over any wallpaper.
 //! - Follows OS Light/Dark appearance automatically unless overridden in Settings.
 
@@ -87,8 +92,12 @@ pub struct Palette {
     pub statusbar_rgba: u32,
     pub chrome_border_rgba: u32,
 
-    // Solid floating inset sheet & surfaces (RGB)
+    // Frosted floating inset sheet (RGBA) & crisp inner surfaces (RGB)
+    pub bg_inset_rgba: u32,
+    pub border_inset_rgba: u32,
+    #[allow(dead_code)]
     pub bg_inset: u32,
+    #[allow(dead_code)]
     pub border_inset: u32,
     pub bg_canvas: u32,
     pub bg_list_col: u32,
@@ -181,12 +190,14 @@ pub struct Palette {
 }
 
 pub const LIGHT_PALETTE: Palette = Palette {
-    chrome_rgba: 0xe3ebf5cc,
-    titlebar_rgba: 0xe3ebf5c4,
-    sidebar_rgba: 0xe3ebf5b8,
-    statusbar_rgba: 0xe3ebf5cc,
+    chrome_rgba: 0xe6eef866,
+    titlebar_rgba: 0xffffff14,
+    sidebar_rgba: 0x00000000,
+    statusbar_rgba: 0xffffff14,
     chrome_border_rgba: 0x0f172a18,
 
+    bg_inset_rgba: 0xf8fafcdc,
+    border_inset_rgba: 0xffffffc4,
     bg_inset: 0xf7f9fc,
     border_inset: 0xd4dfec,
     bg_canvas: 0xf7f9fc,
@@ -276,12 +287,14 @@ pub const LIGHT_PALETTE: Palette = Palette {
 };
 
 pub const DARK_PALETTE: Palette = Palette {
-    chrome_rgba: 0x0d121cd0,
-    titlebar_rgba: 0x0d121cc8,
-    sidebar_rgba: 0x0d121cb8,
-    statusbar_rgba: 0x0d121cd0,
+    chrome_rgba: 0x0b101b99,
+    titlebar_rgba: 0x00000014,
+    sidebar_rgba: 0x00000000,
+    statusbar_rgba: 0x00000014,
     chrome_border_rgba: 0xffffff1c,
 
+    bg_inset_rgba: 0x131926dc,
+    border_inset_rgba: 0xffffff22,
     bg_inset: 0x121823,
     border_inset: 0x253044,
     bg_canvas: 0x121823,
@@ -423,8 +436,33 @@ pub const PALETTE_SHORTCUT_LABEL: &str = "⌘K";
 #[cfg(not(target_os = "macos"))]
 pub const PALETTE_SHORTCUT_LABEL: &str = "Ctrl+K";
 
+/// Clears the window `#root` surface fill painted by `gpui-component`'s `WindowStateHost`
+/// so native OS blur (`Blurred` on macOS / `MicaBackdrop` on Windows) shines straight
+/// through our single-layer `chrome_rgba`, without making `theme.tokens.background`
+/// transparent for opaque widgets (`TabBar::segmented`, `Input`, `Textarea`, `Checkbox`, `Dialog`).
+struct TransparentRootSurfacePlugin;
+
+impl Render for TransparentRootSurfacePlugin {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+impl gpui_kit::base::RootPlugin for TransparentRootSurfacePlugin {
+    fn style(&self, surface: &mut Stateful<Div>, _window: &mut Window, _cx: &mut App) {
+        surface.style().background = Some(gpui::transparent_black().into());
+    }
+
+    fn has_open_layers(&self, _cx: &App) -> bool {
+        false
+    }
+}
+
 pub fn apply_mica_quiet_theme(dark: bool, cx: &mut App) {
     IS_DARK.store(dark, Ordering::Relaxed);
+    gpui_kit::base::Root::register_plugin::<TransparentRootSurfacePlugin>(cx, |_, _| {
+        TransparentRootSurfacePlugin
+    });
     Theme::change(
         if dark {
             ThemeMode::Dark
@@ -447,7 +485,10 @@ pub fn apply_mica_quiet_theme(dark: bool, cx: &mut App) {
         theme.focus_ring = true;
 
         let c = &mut theme.colors;
-        c.background = rgb(p.bg_inset).into();
+        // Keep widget surface background crisp solid `bg_card` (used by `TabBar::segmented`,
+        // `Input`, `Textarea`, `Checkbox`, `Dialog`, and `AreaChart` dot halos); the window
+        // `#root` surface itself is cleared to transparent by `TransparentRootSurfacePlugin`.
+        c.background = rgb(p.bg_card).into();
         c.foreground = rgb(p.ink).into();
         c.sidebar = rgba(p.sidebar_rgba).into();
         c.sidebar_foreground = rgb(p.ink_2).into();

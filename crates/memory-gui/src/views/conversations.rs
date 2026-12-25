@@ -9,7 +9,8 @@ use gpui_kit::*;
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    event_tool_display_text, is_tool_or_empty_event, short_date, short_hhmm, ProjectTab,
+    event_tool_display_text, handoff_state_badge, is_tool_or_empty_event, short_date, short_hhmm,
+    ProjectTab,
 };
 use crate::theme::{
     pal, action_btn, agent_short_name, empty_state_card, ghost_btn, pill, pill_with_icon, BtnKind, PillTone, FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_SECTION_TITLE, FONT_UI_SM, MONO_FONT,
@@ -125,6 +126,9 @@ fn render_session_list_col(
                         .truncate()
                         .child(sess.title.clone()),
                 );
+            if let Some((lbl, tone)) = handoff_state_badge(&sess.handoff_state) {
+                title_line = title_line.child(pill(lbl, tone).px(px(6.)).py(px(1.)));
+            }
             if sess.is_starred {
                 title_line = title_line.child(
                     Icon::new(IconName::Star)
@@ -215,55 +219,163 @@ fn render_session_list_col(
         );
 
     let starred_cnt = app.snapshot.starred_count;
-    let mut filter_row = h_flex().items_center().gap(px(6.)).flex_wrap().child(
-        div()
-            .id("conv-toggle-starred")
-            .px(px(8.))
-            .py(px(3.))
-            .rounded_full()
-            .bg(rgb(if app.conv_starred_only {
-                pal().indigo_soft
-            } else {
-                pal().bg_well
-            }))
-            .border_1()
-            .border_color(rgb(if app.conv_starred_only {
-                pal().indigo_border
-            } else {
-                pal().border_soft
-            }))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(4.))
-            .cursor_pointer()
-            .hover(|s| s.bg(rgb(pal().bg_hover)))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.conv_starred_only = !this.conv_starred_only;
-                this.refresh_sessions_async(cx);
-                cx.notify();
-            }))
-            .child(
-                Icon::new(IconName::Star)
+    let handoff_first = app.conv_handoff_first;
+    let include_subagents = app.conv_include_subagents;
+    let mut filter_row = h_flex()
+        .items_center()
+        .gap(px(5.))
+        .flex_wrap()
+        .child(
+            div()
+                .id("conv-toggle-starred")
+                .px(px(8.))
+                .py(px(3.))
+                .rounded_full()
+                .bg(rgb(if app.conv_starred_only {
+                    pal().indigo_soft
+                } else {
+                    pal().bg_well
+                }))
+                .border_1()
+                .border_color(rgb(if app.conv_starred_only {
+                    pal().indigo_border
+                } else {
+                    pal().border_soft
+                }))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(pal().bg_hover)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.conv_starred_only = !this.conv_starred_only;
+                    this.refresh_sessions_async(cx);
+                    cx.notify();
+                }))
+                .child(
+                    Icon::new(IconName::Star)
+                        .xsmall()
+                        .text_color(rgb(if app.conv_starred_only {
+                            pal().indigo_active
+                        } else {
+                            pal().star_gold
+                        })),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(if app.conv_starred_only {
+                            pal().indigo_active
+                        } else {
+                            pal().ink_2
+                        }))
+                        .child(format!("收藏 ({starred_cnt})")),
+                ),
+        )
+        .child(
+            div()
+                .id("conv-toggle-handoff-first")
+                .px(px(8.))
+                .py(px(3.))
+                .rounded_full()
+                .bg(rgb(if handoff_first {
+                    pal().indigo_soft
+                } else {
+                    pal().bg_well
+                }))
+                .border_1()
+                .border_color(rgb(if handoff_first {
+                    pal().indigo_border
+                } else {
+                    pal().border_soft
+                }))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(pal().bg_hover)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.conv_handoff_first = !this.conv_handoff_first;
+                    this.refresh_sessions_async(cx);
+                    cx.notify();
+                }))
+                .child(
+                    Icon::new(if handoff_first {
+                        IconName::ArrowRightLeft
+                    } else {
+                        IconName::Clock
+                    })
                     .xsmall()
-                    .text_color(rgb(if app.conv_starred_only {
+                    .text_color(rgb(if handoff_first {
                         pal().indigo_active
                     } else {
-                        pal().star_gold
+                        pal().ink_muted
                     })),
-            )
-            .child(
-                div()
-                    .text_size(px(FONT_CAPTION))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(if app.conv_starred_only {
-                        pal().indigo_active
-                    } else {
-                        pal().ink_2
-                    }))
-                    .child(format!("收藏 ({starred_cnt})")),
-            ),
-    );
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(if handoff_first {
+                            pal().indigo_active
+                        } else {
+                            pal().ink_2
+                        }))
+                        .child(if handoff_first { "交接优先" } else { "按时间" }),
+                ),
+        )
+        .child(
+            div()
+                .id("conv-toggle-subagents")
+                .px(px(8.))
+                .py(px(3.))
+                .rounded_full()
+                .bg(rgb(if include_subagents {
+                    pal().indigo_soft
+                } else {
+                    pal().bg_well
+                }))
+                .border_1()
+                .border_color(rgb(if include_subagents {
+                    pal().indigo_border
+                } else {
+                    pal().border_soft
+                }))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(pal().bg_hover)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.conv_include_subagents = !this.conv_include_subagents;
+                    this.refresh_sessions_async(cx);
+                    cx.notify();
+                }))
+                .child(
+                    Icon::new(IconName::Layers)
+                        .xsmall()
+                        .text_color(rgb(if include_subagents {
+                            pal().indigo_active
+                        } else {
+                            pal().ink_muted
+                        })),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(if include_subagents {
+                            pal().indigo_active
+                        } else {
+                            pal().ink_2
+                        }))
+                        .child("含子 Agent"),
+                ),
+        );
     if let Some(ref src) = app.conv_source_filter {
         filter_row = filter_row.child(pill(agent_short_name(src), PillTone::Accent));
     }

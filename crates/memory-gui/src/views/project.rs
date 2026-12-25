@@ -19,7 +19,10 @@ use crate::state::{
     short_origin_path, ProjectTab, ReviewScope,
 };
 use crate::theme::{
-    pal, action_btn, agent_chip, agent_short_name, card_surface, code_well, empty_state_card, memory_kind_label, memory_kind_tone, mono_pill, pill, pill_with_icon, spinner_action_btn, tonal_well, BtnKind, PillTone, FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
+    action_btn, agent_chip, agent_short_name, card_surface, code_well, empty_state_card,
+    is_dark_mode, memory_kind_label, memory_kind_tone, mono_pill, pal, pill, pill_with_icon,
+    spinner_action_btn, status_dot, tonal_well, BtnKind, PillTone, FONT_BODY, FONT_CAPTION,
+    FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
 };
 
 pub fn render_project_view(
@@ -230,7 +233,24 @@ fn render_context_tab(
             0
         };
     let total_tok = brief_tok + card_tok + global_tok;
-    let pct = ((total_tok as f32 / budget as f32).clamp(0.02, 1.0) * 100.0).round();
+    let usage_pct = ((total_tok as f32 / budget as f32) * 100.0).round() as u32;
+    let meter_fill_ratio = if total_tok == 0 {
+        0.0
+    } else {
+        (total_tok as f32 / budget as f32).clamp(0.04, 1.0)
+    };
+    let (quota_bar_color, quota_text_color) = if usage_pct > 85 {
+        (pal().rose, pal().rose)
+    } else if usage_pct >= 65 {
+        (pal().ochre, pal().ochre)
+    } else {
+        (pal().ok_dot, pal().ink_2)
+    };
+    let (meter_track_rgba, meter_border_rgba) = if is_dark_mode() {
+        (0xffffff1a, 0xffffff24)
+    } else {
+        (0x0f172a14, 0x0f172a1f)
+    };
 
     // Compact 1-line auto-load status strip (ONE primary CTA: `+ 记一条` when cards exist,
     // or `自动提炼记忆` inside the empty state when none exist).
@@ -321,6 +341,88 @@ fn render_context_tab(
             .child(actions)
             .into_any_element()
     });
+    let mut summary_left = h_flex()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            Icon::new(IconName::BookOpen)
+                .small()
+                .text_color(rgb(pal().indigo_active)),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_UI_SM))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(pal().indigo_active))
+                .child(format!("自动装载 {loaded_cnt} 条记忆")),
+        );
+    if !agents_line.is_empty() {
+        summary_left = summary_left
+            .child(
+                div()
+                    .text_size(px(FONT_CAPTION))
+                    .text_color(rgb(pal().indigo_meta))
+                    .child("·"),
+            )
+            .child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(FONT_CAPTION))
+                    .text_color(rgb(pal().indigo_meta))
+                    .child(agents_line.to_string()),
+            );
+    }
+
+    let quota_row = h_flex()
+        .w_full()
+        .pt(px(7.))
+        .border_t_1()
+        .border_color(rgb(pal().indigo_border))
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .flex_wrap()
+        .child(
+            div()
+                .text_size(px(FONT_CAPTION))
+                .text_color(rgb(pal().indigo_meta))
+                .child("新会话开场自动注入的上下文配额"),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(8.))
+                .flex_shrink_0()
+                .child(status_dot(quota_bar_color))
+                .child(
+                    div()
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(quota_text_color))
+                        .whitespace_nowrap()
+                        .child(format!("开场注入预算 {total_tok} / {budget} tok ({usage_pct}%)")),
+                )
+                .child(
+                    div()
+                        .w(px(110.))
+                        .h(px(6.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(rgba(meter_track_rgba))
+                        .border_1()
+                        .border_color(rgba(meter_border_rgba))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(meter_fill_ratio))
+                                .rounded_full()
+                                .bg(rgb(quota_bar_color)),
+                        ),
+                ),
+        );
+
     let summary_bar = v_flex()
         .px(px(14.))
         .py(px(10.))
@@ -328,47 +430,14 @@ fn render_context_tab(
         .bg(rgb(pal().indigo_wash))
         .border_1()
         .border_color(rgb(pal().indigo_border))
-        .gap(px(7.))
+        .gap(px(8.))
         .child(
             h_flex()
                 .items_center()
                 .justify_between()
                 .gap(px(10.))
                 .flex_wrap()
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            Icon::new(IconName::BookOpen)
-                                .small()
-                                .text_color(rgb(pal().indigo_active)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FONT_UI_SM))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(pal().indigo_active))
-                                .child(format!("自动装载 {loaded_cnt} 条记忆")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(pal().indigo_meta))
-                                .child("·"),
-                        )
-                        .child(
-                            div()
-                                .font_family(MONO_FONT)
-                                .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(pal().indigo_meta))
-                                .child(if agents_line.is_empty() {
-                                    format!("{total_tok} / {budget} tokens ({pct:.0}%)")
-                                } else {
-                                    format!("{agents_line} · {total_tok} / {budget} tokens")
-                                }),
-                        ),
-                )
+                .child(summary_left)
                 .child(
                     h_flex()
                         .items_center()
@@ -430,21 +499,7 @@ fn render_context_tab(
                         )),
                 ),
         )
-        .child(
-            div()
-                .w_full()
-                .h(px(4.))
-                .rounded_full()
-                .bg(rgb(pal().indigo_tint_strong))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(pct / 100.0))
-                        .rounded_full()
-                        .bg(rgb(pal().indigo)),
-                ),
-        );
+        .child(quota_row);
 
     // Project Brief: Read mode by default (zero clipping!), generous 180px edit mode on demand.
     let brief_card = if app.brief_editing {

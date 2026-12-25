@@ -10,7 +10,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::TitleBar;
-use gpui_kit::component::{h_flex, v_flex, Icon};
+use gpui_kit::component::{h_flex, v_flex, Icon, Sizable};
 use gpui_kit::*;
 
 use memory_core::{
@@ -44,6 +44,7 @@ pub struct TraySessionSummary {
     pub agent: String,
     pub project: String,
     pub time_label: String,
+    pub handoff_state: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -124,6 +125,8 @@ pub fn load_tray_snapshot(home: &MemoryHome) -> TrayStateSnapshot {
     let sessions = db
         .list_sessions(&SessionFilter {
             limit: Some(5),
+            include_subagents: false,
+            handoff_first: true,
             ..Default::default()
         })
         .unwrap_or_default()
@@ -142,6 +145,7 @@ pub fn load_tray_snapshot(home: &MemoryHome) -> TrayStateSnapshot {
                 s.project
             },
             time_label: format_relative_age(s.last_ts_epoch, now_epoch),
+            handoff_state: s.handoff_state,
         })
         .collect();
 
@@ -880,18 +884,42 @@ impl Render for TrayCapsuleView {
                         ready_tone,
                     )),
             )
-            .child(action_btn(
-                "cap-open-main",
-                "展开主窗",
-                BtnKind::Secondary,
-                Some(IconName::ArrowUpRight),
-                true,
-                false,
-                cx.listener(|_, _, _, cx| {
-                    open_or_activate_main_window(cx, None, None, None);
-                    close_tray_capsule(cx);
-                }),
-            ));
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .flex_shrink_0()
+                    .child(action_btn(
+                        "cap-open-main",
+                        "展开主窗",
+                        BtnKind::Secondary,
+                        Some(IconName::ArrowUpRight),
+                        true,
+                        false,
+                        cx.listener(|_, _, _, cx| {
+                            open_or_activate_main_window(cx, None, None, None);
+                            close_tray_capsule(cx);
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .id("cap-close")
+                            .aria_label("收起微胶囊")
+                            .size(px(26.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(pal().bg_hover)))
+                            .active(|s| s.bg(rgb(pal().border_soft)))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                close_tray_capsule(cx);
+                            }))
+                            .child(Icon::new(IconName::X).xsmall().text_color(rgb(p.ink_2))),
+                    ),
+            );
 
         let pulse_row = h_flex()
             .w_full()
@@ -984,6 +1012,60 @@ impl Render for TrayCapsuleView {
                 let sid_copy = s.id.clone();
                 let sid_open = s.id.clone();
                 let copied = self.copied_sid.as_deref() == Some(s.id.as_str());
+                let priority_badge = match s.handoff_state.trim() {
+                    "active" => Some(("进行中", PillTone::Ok)),
+                    "interrupted" => Some(("待交接", PillTone::Ochre)),
+                    _ => None,
+                };
+                let mut title_row = h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(FONT_UI_SM))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.ink))
+                            .child(s.title.clone()),
+                    );
+                if let Some((lbl, tone)) = priority_badge {
+                    title_row = title_row.child(pill(lbl, tone).px(px(6.)).py(px(1.)));
+                }
+                let project_label = s.project.trim();
+                let mut meta_row = h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .child(agent_chip(&s.agent));
+                if !project_label.is_empty() {
+                    meta_row = meta_row.child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(MONO_FONT)
+                            .text_size(px(FONT_MONO_META))
+                            .text_color(rgb(p.ink_muted))
+                            .child(project_label.to_string()),
+                    );
+                }
+                meta_row = meta_row.child(
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .text_color(rgb(p.ink_muted))
+                        .child(if project_label.is_empty() {
+                            s.time_label.clone()
+                        } else {
+                            format!("· {}", s.time_label)
+                        }),
+                );
+
                 list = list.child(
                     h_flex()
                         .w_full()
@@ -1001,41 +1083,8 @@ impl Render for TrayCapsuleView {
                                 .flex_1()
                                 .min_w_0()
                                 .gap(px(3.))
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .truncate()
-                                        .text_size(px(FONT_UI_SM))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(p.ink))
-                                        .child(s.title.clone()),
-                                )
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .min_w_0()
-                                        .child(agent_chip(&s.agent))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .font_family(MONO_FONT)
-                                                .text_size(px(FONT_MONO_META))
-                                                .text_color(rgb(p.ink_muted))
-                                                .child(s.project.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .whitespace_nowrap()
-                                                .font_family(MONO_FONT)
-                                                .text_size(px(FONT_MONO_META))
-                                                .text_color(rgb(p.ink_muted))
-                                                .child(format!("· {}", s.time_label)),
-                                        ),
-                                ),
+                                .child(title_row)
+                                .child(meta_row),
                         )
                         .child(
                             h_flex()
@@ -1082,66 +1131,74 @@ impl Render for TrayCapsuleView {
             .border_color(rgb(p.border_soft))
             .items_center()
             .justify_between()
-            .gap(px(4.))
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .child(action_btn(
-                        "cap-nav-ov",
-                        "总览",
-                        BtnKind::Ghost,
-                        None,
-                        true,
-                        false,
-                        cx.listener(|_, _, _, cx| {
-                            open_or_activate_main_window(cx, None, Some(ActiveView::Overview), None);
-                            close_tray_capsule(cx);
-                        }),
-                    ))
-                    .child(action_btn(
-                        "cap-nav-mem",
-                        "记忆缓存",
-                        BtnKind::Ghost,
-                        None,
-                        true,
-                        false,
-                        cx.listener(|_, _, _, cx| {
-                            open_or_activate_main_window(cx, None, Some(ActiveView::Project), None);
-                            close_tray_capsule(cx);
-                        }),
-                    ))
-                    .child(action_btn(
-                        "cap-nav-conn",
-                        "连接",
-                        BtnKind::Ghost,
-                        None,
-                        true,
-                        false,
-                        cx.listener(|_, _, _, cx| {
-                            open_or_activate_main_window(cx, None, Some(ActiveView::Connect), None);
-                            close_tray_capsule(cx);
-                        }),
-                    )),
-            )
+            .gap(px(2.))
             .child(action_btn(
-                "cap-quit",
-                "退出",
+                "cap-nav-ov",
+                "总览",
                 BtnKind::Ghost,
                 None,
                 true,
                 false,
                 cx.listener(|_, _, _, cx| {
-                    cx.quit();
+                    open_or_activate_main_window(cx, None, Some(ActiveView::Overview), None);
+                    close_tray_capsule(cx);
+                }),
+            ))
+            .child(action_btn(
+                "cap-nav-conv",
+                "会话",
+                BtnKind::Ghost,
+                None,
+                true,
+                false,
+                cx.listener(|_, _, _, cx| {
+                    open_or_activate_main_window(cx, None, Some(ActiveView::Conversations), None);
+                    close_tray_capsule(cx);
+                }),
+            ))
+            .child(action_btn(
+                "cap-nav-mem",
+                "记忆缓存",
+                BtnKind::Ghost,
+                None,
+                true,
+                false,
+                cx.listener(|_, _, _, cx| {
+                    open_or_activate_main_window(cx, None, Some(ActiveView::Project), None);
+                    close_tray_capsule(cx);
+                }),
+            ))
+            .child(action_btn(
+                "cap-nav-conn",
+                "连接",
+                BtnKind::Ghost,
+                None,
+                true,
+                false,
+                cx.listener(|_, _, _, cx| {
+                    open_or_activate_main_window(cx, None, Some(ActiveView::Connect), None);
+                    close_tray_capsule(cx);
+                }),
+            ))
+            .child(action_btn(
+                "cap-nav-settings",
+                "设置",
+                BtnKind::Ghost,
+                None,
+                true,
+                false,
+                cx.listener(|_, _, _, cx| {
+                    open_or_activate_main_window(cx, None, Some(ActiveView::Settings), None);
+                    close_tray_capsule(cx);
                 }),
             ));
 
         let mut body = v_flex()
             .size_full()
             .rounded(px(12.))
-            .bg(rgb(p.bg_inset))
+            .bg(rgba(p.bg_inset_rgba))
             .border_1()
-            .border_color(rgb(p.border_inset))
+            .border_color(rgba(p.border_inset_rgba))
             .p(px(12.))
             .gap(px(10.))
             .child(header)

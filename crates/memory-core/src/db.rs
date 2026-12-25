@@ -1,8 +1,13 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::adapters::antigravity::{
+    is_hex_session_root_id, load_conversation_summaries, sibling_summary_db_path,
+    ConversationSummaryMeta,
+};
+use crate::adapters::finalize_project;
 use crate::config::{backup_file, MemoryHome};
 use crate::error::{MemoryError, Result};
 use crate::models::{
@@ -130,7 +135,11 @@ impl MemoryDb {
                 is_starred INTEGER NOT NULL DEFAULT 0,
                 is_private INTEGER NOT NULL DEFAULT 0,
                 origin_path TEXT NOT NULL DEFAULT '',
-                tags_json TEXT NOT NULL DEFAULT '[]'
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                is_subagent INTEGER NOT NULL DEFAULT 0,
+                parent_session_id TEXT NOT NULL DEFAULT '',
+                handoff_state TEXT NOT NULL DEFAULT 'normal',
+                has_human_turns INTEGER NOT NULL DEFAULT 1
             );
 
             CREATE INDEX IF NOT EXISTS idx_sessions_last_ts ON sessions(last_ts_epoch DESC);
@@ -332,6 +341,41 @@ impl MemoryDb {
                 self.conn.execute(ddl, [])?;
             }
         }
+
+        // Idempotent migration for existing databases created before session intelligence columns.
+        let mut sess_col_stmt = self.conn.prepare("PRAGMA table_info(sessions)")?;
+        let existing_sess_cols: BTreeSet<String> = sess_col_stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(sess_col_stmt);
+        for (col, ddl) in [
+            (
+                "is_subagent",
+                "ALTER TABLE sessions ADD COLUMN is_subagent INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "parent_session_id",
+                "ALTER TABLE sessions ADD COLUMN parent_session_id TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "handoff_state",
+                "ALTER TABLE sessions ADD COLUMN handoff_state TEXT NOT NULL DEFAULT 'normal'",
+            ),
+            (
+                "has_human_turns",
+                "ALTER TABLE sessions ADD COLUMN has_human_turns INTEGER NOT NULL DEFAULT 1",
+            ),
+        ] {
+            if !existing_sess_cols.contains(col) {
+                self.conn.execute(ddl, [])?;
+            }
+        }
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_handoff
+             ON sessions(is_subagent, has_human_turns, is_starred DESC, last_ts_epoch DESC)",
+            [],
+        )?;
         Ok(())
     }
 
@@ -438,6 +482,17 @@ impl MemoryDb {
         session_id: &str,
         origin_path: &str,
     ) -> Result<()> {
+        Self::refresh_session_rollup_with_options(conn, session_id, origin_path, None, None, None)
+    }
+
+    fn refresh_session_rollup_with_options(
+        conn: &Connection,
+        session_id: &str,
+        origin_path: &str,
+        agy_running_override: Option<bool>,
+        subagent_override: Option<(bool, &str)>,
+        title_override: Option<&str>,
+    ) -> Result<()> {
         let stats: Option<(String, String, String, String, String, i64, i64, i64)> = conn
             .query_row(
                 "SELECT
@@ -448,7 +503,11 @@ impl MemoryDb {
                     MAX(ts),
                     MAX(ts_epoch),
                     COUNT(*),
-                    SUM(CASE WHEN role IN ('user', 'assistant') THEN 1 ELSE 0 END)
+                    SUM(CASE
+                        WHEN role = 'user'
+                          OR (role = 'assistant' AND LTRIM(content) NOT LIKE '[tools:%')
+                        THEN 1 ELSE 0
+                    END)
                  FROM events WHERE session_id = ?1",
                 params![session_id],
                 |row| {
@@ -473,15 +532,19 @@ impl MemoryDb {
             return Ok(());
         }
 
-        let explicit_title: Option<String> = conn
-            .query_row(
-                "SELECT title FROM events
-                 WHERE session_id = ?1 AND title != ''
-                 ORDER BY id DESC LIMIT 1",
-                params![session_id],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let explicit_title: Option<String> = title_override
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .or(conn
+                .query_row(
+                    "SELECT title FROM events
+                     WHERE session_id = ?1 AND title != ''
+                     ORDER BY id DESC LIMIT 1",
+                    params![session_id],
+                    |row| row.get(0),
+                )
+                .optional()?);
 
         let first_user_content: Option<String> = conn
             .query_row(
@@ -509,12 +572,29 @@ impl MemoryDb {
         let last_summary_content: Option<String> = conn
             .query_row(
                 "SELECT content FROM events
-                 WHERE session_id = ?1 AND role IN ('assistant', 'user') AND TRIM(content) != ''
+                 WHERE session_id = ?1
+                   AND (
+                       (role = 'user' AND TRIM(content) != '')
+                       OR (role = 'assistant' AND TRIM(content) != '' AND LTRIM(content) NOT LIKE '[tools:%')
+                   )
                  ORDER BY ts_epoch DESC, id DESC LIMIT 1",
                 params![session_id],
                 |row| row.get(0),
             )
             .optional()?;
+
+        let (_, now_epoch) = now_iso_and_epoch();
+        let signals = compute_session_signals(
+            conn,
+            session_id,
+            last_ts_epoch,
+            now_epoch,
+            agy_running_override,
+        )?;
+        let (is_subagent, parent_session_id, force_subagent_override) = match subagent_override {
+            Some((sub, parent)) => (sub, parent.trim().to_string(), true),
+            None => (signals.is_subagent, signals.parent_session_id, false),
+        };
 
         let title = explicit_title
             .filter(|t| !t.trim().is_empty())
@@ -535,8 +615,9 @@ impl MemoryDb {
             "INSERT INTO sessions (
                 session_id, source, project, project_path, title, summary,
                 first_ts, last_ts, last_ts_epoch, turn_count, event_count,
-                is_starred, is_private, origin_path, tags_json
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, 0, ?12, '[]')
+                is_starred, is_private, origin_path, tags_json,
+                is_subagent, parent_session_id, handoff_state, has_human_turns
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, 0, ?12, '[]', ?13, ?14, ?15, ?16)
             ON CONFLICT(session_id) DO UPDATE SET
                 project = CASE WHEN excluded.project != '' THEN excluded.project ELSE sessions.project END,
                 project_path = CASE WHEN excluded.project_path != '' THEN excluded.project_path ELSE sessions.project_path END,
@@ -547,7 +628,11 @@ impl MemoryDb {
                 last_ts_epoch = excluded.last_ts_epoch,
                 turn_count = excluded.turn_count,
                 event_count = excluded.event_count,
-                origin_path = CASE WHEN excluded.origin_path != '' THEN excluded.origin_path ELSE sessions.origin_path END",
+                origin_path = CASE WHEN excluded.origin_path != '' THEN excluded.origin_path ELSE sessions.origin_path END,
+                is_subagent = CASE WHEN ?17 != 0 THEN excluded.is_subagent WHEN excluded.is_subagent != 0 THEN 1 ELSE sessions.is_subagent END,
+                parent_session_id = CASE WHEN ?17 != 0 THEN excluded.parent_session_id WHEN excluded.parent_session_id != '' THEN excluded.parent_session_id ELSE sessions.parent_session_id END,
+                handoff_state = excluded.handoff_state,
+                has_human_turns = excluded.has_human_turns",
             params![
                 session_id,
                 source,
@@ -561,6 +646,11 @@ impl MemoryDb {
                 turn_count,
                 event_count,
                 origin_path,
+                if is_subagent { 1 } else { 0 },
+                parent_session_id,
+                signals.handoff_state,
+                if signals.has_human_turns { 1 } else { 0 },
+                if force_subagent_override { 1 } else { 0 },
             ],
         )?;
         Ok(())
@@ -685,12 +775,16 @@ impl MemoryDb {
         let mut sql = String::from(
             "SELECT session_id, source, project, project_path, title, summary,
                     first_ts, last_ts, last_ts_epoch, turn_count, event_count,
-                    is_starred, is_private, origin_path, tags_json
+                    is_starred, is_private, origin_path, tags_json,
+                    is_subagent, parent_session_id, handoff_state, has_human_turns
              FROM sessions WHERE 1=1",
         );
 
         if !filter.include_private {
             sql.push_str(" AND is_private = 0");
+        }
+        if !filter.include_subagents {
+            sql.push_str(" AND is_subagent = 0 AND has_human_turns = 1");
         }
         if filter.starred_only {
             sql.push_str(" AND is_starred = 1");
@@ -729,9 +823,15 @@ impl MemoryDb {
         let limit_idx = param_values.len();
         param_values.push(rusqlite::types::Value::Integer(offset));
         let offset_idx = param_values.len();
-        sql.push_str(&format!(
-            " ORDER BY is_starred DESC, last_ts_epoch DESC LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
-        ));
+        if filter.handoff_first {
+            sql.push_str(&format!(
+                " ORDER BY is_starred DESC, CASE handoff_state WHEN 'active' THEN 0 WHEN 'interrupted' THEN 1 ELSE 2 END ASC, last_ts_epoch DESC LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
+            ));
+        } else {
+            sql.push_str(&format!(
+                " ORDER BY is_starred DESC, last_ts_epoch DESC LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
+            ));
+        }
 
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(param_values), Self::map_session_row)?;
@@ -748,7 +848,8 @@ impl MemoryDb {
             .query_row(
                 "SELECT session_id, source, project, project_path, title, summary,
                         first_ts, last_ts, last_ts_epoch, turn_count, event_count,
-                        is_starred, is_private, origin_path, tags_json
+                        is_starred, is_private, origin_path, tags_json,
+                        is_subagent, parent_session_id, handoff_state, has_human_turns
                  FROM sessions WHERE session_id = ?1",
                 params![session_id],
                 Self::map_session_row,
@@ -1106,10 +1207,17 @@ impl MemoryDb {
         Ok(out)
     }
 
-    /// Reconcile existing `sessions` and `events` rows whose `project` differs from the
-    /// canonical repo name derived by [`canonical_project_from_path`].
-    /// Fast no-op once clean; returns the number of session rows updated.
+    /// Reconcile existing `sessions`, `events`, and `memories`:
+    /// 1. Canonicalize `project` from `project_path` via [`canonical_project_from_path`].
+    /// 2. Migrate legacy Antigravity `[tools: ...]` events from `role='assistant'` to `role='tool'`.
+    /// 3. Detect legacy Antigravity sessions whose `project` is a 32-char lowercase hex ID, look up
+    ///    their `origin_path`'s sibling `conversation_summaries.db` (if present on disk), and migrate
+    ///    `project`, `project_path`, `title`, `is_subagent`, `parent_session_id`, and `handoff_state`.
+    /// 4. Recompute `has_human_turns` & `handoff_state` for affected or stale tool-only sessions.
+    ///
+    /// Fast idempotent no-op once clean; returns the number of session rows updated.
     pub fn reconcile_session_projects(&self) -> Result<usize> {
+        // 1. Canonical project_path reconciliation
         let mut stmt = self.conn.prepare(
             "SELECT DISTINCT project, project_path FROM sessions WHERE TRIM(project_path) != ''",
         )?;
@@ -1118,20 +1226,104 @@ impl MemoryDb {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         drop(stmt);
 
-        let mut updates: Vec<(String, String, String, String)> = Vec::new();
+        let mut path_updates: Vec<(String, String, String, String)> = Vec::new();
         for (project, project_path) in pairs {
             let (canon_name, canon_path, _) = canonical_project_from_path(&project_path);
             if canon_name != project {
-                updates.push((canon_name, canon_path, project, project_path));
+                path_updates.push((canon_name, canon_path, project, project_path));
             }
         }
-        if updates.is_empty() {
+
+        // 2. Legacy Antigravity `[tools: ...]` assistant events needing role='tool' migration
+        let mut tool_stmt = self.conn.prepare(
+            "SELECT DISTINCT session_id FROM events
+             WHERE source = 'antigravity' AND role = 'assistant' AND LTRIM(content) LIKE '[tools:%'",
+        )?;
+        let tool_role_sids: Vec<String> = tool_stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(tool_stmt);
+
+        // 3. Legacy Antigravity 32-char lowercase hex project rows
+        let mut hex_stmt = self.conn.prepare(
+            "SELECT session_id, project, origin_path FROM sessions
+             WHERE source = 'antigravity' AND LENGTH(project) = 32",
+        )?;
+        let hex_candidates: Vec<(String, String, String)> = hex_stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|(_, proj, _)| is_hex_session_root_id(proj))
+            .collect();
+        drop(hex_stmt);
+
+        let mut hex_to_db_path: HashMap<String, PathBuf> = HashMap::new();
+        for (_, old_hex, origin_path) in &hex_candidates {
+            if !origin_path.trim().is_empty() && !hex_to_db_path.contains_key(old_hex) {
+                if let Some(db_path) = sibling_summary_db_path(Path::new(origin_path)) {
+                    hex_to_db_path.insert(old_hex.clone(), db_path);
+                }
+            }
+        }
+
+        let mut summary_cache: HashMap<PathBuf, HashMap<String, ConversationSummaryMeta>> =
+            HashMap::new();
+        let mut hex_migrations: Vec<(String, String, ConversationSummaryMeta)> = Vec::new();
+        for (sid, old_hex, origin_path) in hex_candidates {
+            let db_path = if !origin_path.trim().is_empty() {
+                sibling_summary_db_path(Path::new(&origin_path))
+                    .or_else(|| hex_to_db_path.get(&old_hex).cloned())
+            } else {
+                hex_to_db_path.get(&old_hex).cloned()
+            };
+            let Some(db_path) = db_path else {
+                continue;
+            };
+            let rows = summary_cache
+                .entry(db_path.clone())
+                .or_insert_with(|| load_conversation_summaries(&db_path).unwrap_or_default());
+            if let Some(meta) = rows.get(&sid) {
+                hex_migrations.push((sid, old_hex, meta.clone()));
+            }
+        }
+
+        // 4. Stale sessions whose `has_human_turns = 1` despite having zero human turns
+        let mut stale_stmt = self.conn.prepare(
+            "SELECT s.session_id FROM sessions s
+             WHERE s.has_human_turns = 1
+               AND EXISTS (SELECT 1 FROM events e WHERE e.session_id = s.session_id)
+               AND NOT EXISTS (
+                   SELECT 1 FROM events e
+                   WHERE e.session_id = s.session_id
+                     AND (
+                         (e.role = 'user' AND TRIM(e.content) != '')
+                         OR (e.role = 'assistant' AND TRIM(e.content) != '' AND LTRIM(e.content) NOT LIKE '[tools:%')
+                     )
+               )",
+        )?;
+        let stale_human_sids: Vec<String> = stale_stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stale_stmt);
+
+        if path_updates.is_empty()
+            && tool_role_sids.is_empty()
+            && hex_migrations.is_empty()
+            && stale_human_sids.is_empty()
+        {
             return Ok(0);
         }
 
         let tx = self.conn.unchecked_transaction()?;
         let mut sessions_updated = 0usize;
-        for (canon_name, canon_path, old_project, old_path) in updates {
+
+        for (canon_name, canon_path, old_project, old_path) in path_updates {
             let n = tx.execute(
                 "UPDATE sessions SET project = ?1, project_path = ?2 WHERE project = ?3 AND project_path = ?4",
                 params![canon_name, canon_path, old_project, old_path],
@@ -1142,6 +1334,122 @@ impl MemoryDb {
                 params![canon_name, canon_path, old_project, old_path],
             )?;
         }
+
+        let mut sessions_needing_refresh: BTreeSet<String> = BTreeSet::new();
+        if !tool_role_sids.is_empty() {
+            tx.execute(
+                "UPDATE events SET role = 'tool'
+                 WHERE source = 'antigravity' AND role = 'assistant' AND LTRIM(content) LIKE '[tools:%'",
+                [],
+            )?;
+            for sid in tool_role_sids {
+                sessions_needing_refresh.insert(sid);
+            }
+        }
+
+        let mut migrated_hex_sids: BTreeSet<String> = BTreeSet::new();
+        let mut hex_project_votes: HashMap<String, HashMap<String, usize>> = HashMap::new();
+        for (sid, old_hex, meta) in hex_migrations {
+            let (new_project, new_project_path) =
+                if let Some(ws_path) = meta.first_real_workspace_path() {
+                    finalize_project(&ws_path, "")
+                } else {
+                    ("antigravity".to_string(), String::new())
+                };
+            let new_title = meta.title.trim();
+            let new_search_title = if new_title.is_empty() {
+                String::new()
+            } else {
+                tokenize_for_fts(new_title)
+            };
+
+            tx.execute(
+                "UPDATE events
+                 SET project = ?1,
+                     project_path = ?2,
+                     title = CASE WHEN ?3 != '' THEN ?3 ELSE title END,
+                     search_title = CASE WHEN ?3 != '' THEN ?4 ELSE search_title END
+                 WHERE session_id = ?5",
+                params![new_project, new_project_path, new_title, new_search_title, sid],
+            )?;
+
+            // Merge structured AGY flags onto the latest event's meta_json so future rollups stay consistent.
+            if let Some((latest_ev_id, existing_meta)) = tx
+                .query_row(
+                    "SELECT id, meta_json FROM events WHERE session_id = ?1 ORDER BY ts_epoch DESC, id DESC LIMIT 1",
+                    params![sid],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?
+            {
+                let merged_meta = merge_meta_json(&existing_meta, &meta.to_meta_json());
+                tx.execute(
+                    "UPDATE events SET meta_json = ?1 WHERE id = ?2",
+                    params![merged_meta, latest_ev_id],
+                )?;
+            }
+
+            tx.execute(
+                "UPDATE memories SET project = ?1 WHERE source_session_id = ?2 AND project = ?3",
+                params![new_project, sid, old_hex],
+            )?;
+
+            *hex_project_votes
+                .entry(old_hex)
+                .or_default()
+                .entry(new_project)
+                .or_insert(0) += 1;
+
+            Self::refresh_session_rollup_with_options(
+                &tx,
+                &sid,
+                "",
+                Some(meta.is_running()),
+                Some((meta.is_subagent(), meta.parent_conversation_id.as_str())),
+                if new_title.is_empty() {
+                    None
+                } else {
+                    Some(new_title)
+                },
+            )?;
+            migrated_hex_sids.insert(sid.clone());
+            sessions_needing_refresh.remove(&sid);
+            sessions_updated += 1;
+        }
+
+        // Migrate any remaining project-level memories (e.g. L0 briefs without source_session_id)
+        // and orphan events still referencing a reconciled hex project ID.
+        for (old_hex, votes) in hex_project_votes {
+            let best_project = votes
+                .iter()
+                .filter(|(proj, _)| proj.as_str() != "antigravity")
+                .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+                .or_else(|| votes.iter().max_by_key(|(_, cnt)| *cnt))
+                .map(|(proj, _)| proj.clone());
+            if let Some(target_proj) = best_project {
+                tx.execute(
+                    "UPDATE memories SET project = ?1 WHERE project = ?2",
+                    params![target_proj, old_hex],
+                )?;
+                tx.execute(
+                    "UPDATE events SET project = ?1
+                     WHERE project = ?2 AND source = 'antigravity'
+                       AND session_id NOT IN (SELECT session_id FROM sessions)",
+                    params![target_proj, old_hex],
+                )?;
+            }
+        }
+
+        for sid in stale_human_sids {
+            if !migrated_hex_sids.contains(&sid) {
+                sessions_needing_refresh.insert(sid);
+            }
+        }
+        for sid in sessions_needing_refresh {
+            Self::refresh_session_rollup_with_conn(&tx, &sid, "")?;
+            sessions_updated += 1;
+        }
+
         tx.commit()?;
         Ok(sessions_updated)
     }
@@ -1640,6 +1948,10 @@ impl MemoryDb {
             is_private: row.get::<_, i64>(12)? != 0,
             origin_path: row.get(13)?,
             tags,
+            is_subagent: row.get::<_, i64>(15)? != 0,
+            parent_session_id: row.get(16)?,
+            handoff_state: row.get(17)?,
+            has_human_turns: row.get::<_, i64>(18)? != 0,
         })
     }
 
@@ -1655,4 +1967,193 @@ impl MemoryDb {
             created_at: row.get(7)?,
         })
     }
+}
+
+struct SessionSignals {
+    is_subagent: bool,
+    parent_session_id: String,
+    has_human_turns: bool,
+    handoff_state: &'static str,
+}
+
+fn compute_session_signals(
+    conn: &Connection,
+    session_id: &str,
+    last_ts_epoch: i64,
+    now_epoch: i64,
+    agy_running_override: Option<bool>,
+) -> Result<SessionSignals> {
+    let mut stmt = conn.prepare(
+        "SELECT role, content, raw_tool_summary, meta_json
+         FROM events WHERE session_id = ?1
+         ORDER BY ts_epoch ASC, id ASC",
+    )?;
+    let rows = stmt.query_map(params![session_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+
+    let mut is_subagent = false;
+    let mut parent_session_id = String::new();
+    let mut latest_agy_running: Option<bool> = None;
+    let mut has_human_turns = false;
+    let mut last_non_tool_role: Option<String> = None;
+    let mut last_assistant_or_tool: Option<(String, String)> = None;
+
+    for row in rows {
+        let (role, content, raw_tool_summary, meta_json) = row?;
+
+        let meta_trimmed = meta_json.trim();
+        if meta_trimmed.len() > 2 && meta_trimmed.starts_with('{') {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(meta_trimmed) {
+                if val
+                    .get("is_subagent")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    is_subagent = true;
+                }
+                if parent_session_id.is_empty() {
+                    if let Some(psid) = val
+                        .get("parent_session_id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        parent_session_id = psid.to_string();
+                    }
+                }
+                if let Some(flag) = extract_agy_running_from_meta(&val) {
+                    latest_agy_running = Some(flag);
+                }
+            }
+        }
+
+        let trimmed = content.trim();
+        let is_tool_prefix = trimmed.starts_with("[tools:");
+        let is_human_turn = (role == "user" && !trimmed.is_empty())
+            || (role == "assistant" && !trimmed.is_empty() && !is_tool_prefix);
+        if is_human_turn {
+            has_human_turns = true;
+            last_non_tool_role = Some(role.clone());
+        }
+        if role == "assistant" || role == "tool" {
+            last_assistant_or_tool = Some((content, raw_tool_summary));
+        }
+    }
+
+    let agy_running = agy_running_override.unwrap_or_else(|| latest_agy_running.unwrap_or(false));
+    let is_active = agy_running || (has_human_turns && last_ts_epoch >= now_epoch - 1800);
+    let is_unanswered_user = last_non_tool_role.as_deref() == Some("user");
+    let has_abort_signal = last_assistant_or_tool
+        .as_ref()
+        .map(|(content, tool_sum)| {
+            contains_interrupted_signal(content) || contains_interrupted_signal(tool_sum)
+        })
+        .unwrap_or(false);
+
+    let handoff_state = if is_active {
+        "active"
+    } else if is_unanswered_user || has_abort_signal {
+        "interrupted"
+    } else {
+        "normal"
+    };
+
+    Ok(SessionSignals {
+        is_subagent,
+        parent_session_id,
+        has_human_turns,
+        handoff_state,
+    })
+}
+
+fn extract_agy_running_from_meta(val: &serde_json::Value) -> Option<bool> {
+    let obj = val.as_object()?;
+    let has_agy_running = obj.contains_key("agy_running");
+    let has_not_fully_idle = obj.contains_key("not_fully_idle");
+    let has_status = obj.contains_key("agy_status") || obj.contains_key("status");
+    if !has_agy_running && !has_not_fully_idle && !has_status {
+        return None;
+    }
+    let running_flag = obj
+        .get("agy_running")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let idle_flag = obj
+        .get("not_fully_idle")
+        .map(|v| match v {
+            serde_json::Value::Bool(b) => *b,
+            serde_json::Value::Number(n) => n.as_i64().unwrap_or(0) != 0,
+            serde_json::Value::String(s) => {
+                s.trim().eq_ignore_ascii_case("true") || s.trim() == "1"
+            }
+            _ => false,
+        })
+        .unwrap_or(false);
+    let status_running = obj
+        .get("agy_status")
+        .or_else(|| obj.get("status"))
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.to_ascii_uppercase().contains("RUNNING"))
+        .unwrap_or(false);
+    Some(running_flag || idle_flag || status_running)
+}
+
+fn contains_interrupted_signal(text: &str) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+    let lower = text.to_ascii_lowercase();
+    const PHRASES: &[&str] = &[
+        "rate limit",
+        "quota",
+        "token limit",
+        "context length",
+        "context window",
+        "overloaded",
+        "exceeded",
+        "interrupted",
+        "限额",
+        "耗尽",
+        "超时",
+    ];
+    if PHRASES.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+    contains_code_429(&lower)
+}
+
+fn contains_code_429(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = s[start..].find("429") {
+        let idx = start + rel;
+        let before_ok = idx == 0 || !bytes[idx - 1].is_ascii_digit();
+        let after_idx = idx + 3;
+        let after_ok = after_idx >= bytes.len() || !bytes[after_idx].is_ascii_digit();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 3;
+    }
+    false
+}
+
+fn merge_meta_json(existing: &str, overlay: &str) -> String {
+    let mut base = serde_json::from_str::<serde_json::Value>(existing)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    if let Ok(serde_json::Value::Object(over)) = serde_json::from_str::<serde_json::Value>(overlay)
+    {
+        for (k, v) in over {
+            base.insert(k, v);
+        }
+    }
+    serde_json::Value::Object(base).to_string()
 }

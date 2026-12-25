@@ -16,18 +16,21 @@ use memory_core::adapters::generic::import_generic_file;
 use memory_core::{
     adopt_native_memory, apply_mcp_patch, approve_memory, archive_memory,
     build_agent_summary_prompt, build_handoff_draft, bulk_resolve_legacy_pending,
-    canonical_project_from_path, detect_agents,
-    detect_cli_agents, dismiss_native_memory, distill_project_memories, execute_readonly_sql,
-    execute_uninstall, get_project_context, has_static_ai_memory_sync, inspect_uninstall_plan,
-    install_skill, invalidate_memory, list_memories, list_native_memories, migrate_session_native,
-    preview_mcp_patch, preview_organize_scope, read_l0, resolve_conflict, run_agent_organize,
-    save_handoff, set_hook_enabled_with_bin, sync_all, sync_project_markdown, sync_source,
-    test_mcp_binary, upsert_memory, write_l0, AdapterRoots, CacheTelemetrySummary,
-    ConflictResolution, ConnectScope, CustomProjectConfig, HandoffDraftRequest, HomePaths,
-    MemoryDb, MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest, OrganizePreferences,
-    OrganizePreview, OrganizeProgress, OrganizeRequest, OrganizeResult, OrganizeStage,
-    OrganizeWriteMode, OverviewStats, SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind,
-    SqlQueryResult, TargetRoots, UninstallOptions,
+    canonical_project_from_path, detect_agents, detect_cli_agents, dismiss_native_memory,
+    distill_project_memories, execute_readonly_sql, execute_uninstall, fetch_ai_models,
+    get_project_context, has_static_ai_memory_sync, inspect_uninstall_plan, install_skill,
+    invalidate_memory, list_memories, list_native_memories, merge_ai_configs,
+    migrate_session_native, parse_dbx_ai_configs_json, preview_mcp_patch, preview_organize_scope,
+    read_l0, resolve_conflict, run_agent_organize, run_builtin_organize, save_handoff,
+    set_hook_enabled_with_bin, sync_all, sync_project_markdown, sync_source, test_ai_connection,
+    test_mcp_binary, upsert_memory, write_l0, AdapterRoots, AiApiStyle, AiAuthMethod, AiConfig,
+    AiConfigItem, AiConnectionTestResult, AiModelListItem, AiProvider, AiReasoningLevel,
+    CacheTelemetrySummary, ConflictResolution, ConnectScope, CustomProjectConfig,
+    HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome, MemoryInput, MemoryWatcher,
+    MigrationRequest, OrganizeEngine, OrganizePreferences, OrganizePreview, OrganizeProgress,
+    OrganizeRequest, OrganizeResult, OrganizeStage, OrganizeWriteMode, OverviewStats,
+    SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind, SqlQueryResult, TargetRoots,
+    UninstallOptions,
 };
 
 use memory_core::{
@@ -60,8 +63,10 @@ gpui_kit::actions!(
     [TogglePalette, ClosePalette, PaletteUp, PaletteDown, PaletteEnter]
 );
 
+/// Child index of the `AI 模型与整理引擎` card inside the Settings scroll column.
+pub const AI_CARD_SCROLL_IX: usize = 1;
 /// Child index of the `自动整理记忆` card inside the Settings scroll column.
-pub const AUTO_CARD_SCROLL_IX: usize = 4;
+pub const AUTO_CARD_SCROLL_IX: usize = 5;
 
 pub const DEFAULT_SQL_QUERY: &str =
     "SELECT source, COUNT(*) AS sessions, SUM(event_count) AS events FROM sessions GROUP BY source;";
@@ -87,6 +92,8 @@ pub struct MemoryRecallApp {
     // Conversations state
     pub conv_search_query: String,
     pub conv_starred_only: bool,
+    pub conv_include_subagents: bool,
+    pub conv_handoff_first: bool,
     pub conv_source_filter: Option<String>,
     pub active_session_id: Option<String>,
     pub highlight_event_id: Option<i64>,
@@ -124,6 +131,8 @@ pub struct MemoryRecallApp {
     pub organize_open: bool,
     pub organize_phase: OrganizeModalPhase,
     pub organize_req: OrganizeRequest,
+    pub organize_use_builtin: bool,
+    pub organize_ai_config_id: Option<String>,
     pub organize_preview: Option<OrganizePreview>,
     pub organize_preview_open: bool,
     pub organize_preview_loading: bool,
@@ -163,6 +172,27 @@ pub struct MemoryRecallApp {
     pub sql_result: Option<SqlQueryResult>,
     pub sql_error: Option<String>,
 
+    // AI Model Settings (DBX-style List <-> Edit & JSON Import Preview)
+    pub ai_editor_open: bool,
+    pub ai_editing_id: Option<String>,
+    pub ai_form_provider: AiProvider,
+    pub ai_form_api_style: AiApiStyle,
+    pub ai_form_auth_method: AiAuthMethod,
+    pub ai_form_reasoning: AiReasoningLevel,
+    pub ai_form_proxy_enabled: bool,
+    pub ai_form_skip_tls_verify: bool,
+    pub ai_form_is_default: bool,
+    pub ai_form_advanced_open: bool,
+    pub ai_form_fetched_models: Vec<AiModelListItem>,
+    pub ai_form_fetching_models: bool,
+    pub ai_testing_id: Option<String>,
+    pub ai_test_results: BTreeMap<String, AiConnectionTestResult>,
+    ai_form_edit_gen: u64,
+    pub ai_json_import_open: bool,
+    pub ai_json_preview: Vec<AiConfigItem>,
+    pub ai_json_selected: BTreeSet<usize>,
+    pub ai_json_import_error: Option<String>,
+
     // Motion, command palette & toast
     pub view_transition_gen: u64,
     pub palette_open: bool,
@@ -186,10 +216,18 @@ pub struct MemoryRecallApp {
     pub add_project_path_input: Entity<InputState>,
     pub organize_model_input: Entity<InputState>,
     pub auto_model_input: Entity<InputState>,
+    pub ai_form_name_input: Entity<InputState>,
+    pub ai_form_endpoint_input: Entity<InputState>,
+    pub ai_form_api_key_input: Entity<InputState>,
+    pub ai_form_model_input: Entity<InputState>,
+    pub ai_form_max_tokens_input: Entity<InputState>,
+    pub ai_form_proxy_input: Entity<InputState>,
+    pub ai_json_import_input: Entity<TextareaState>,
     pub focus_handle: FocusHandle,
     pub settings_scroll_handle: ScrollHandle,
     pending_settings_scroll_frames: u8,
     pending_settings_scroll_auto: u8,
+    pending_settings_scroll_ai: u8,
 
     // Embedded auto-organize scheduler state
     /// True when launched with `--demo` / `--seed-demo` / `--view`: NEVER spawns real CLI agents.
@@ -241,6 +279,8 @@ impl MemoryRecallApp {
             &home_paths,
             None,
             false,
+            false,
+            true,
             None,
             None,
             None,
@@ -410,8 +450,45 @@ impl MemoryRecallApp {
             }
             st
         });
+        let ai_form_name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("例如：OpenAI 工作账号 / 本地 Ollama")
+        });
+        let ai_form_endpoint_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://api.openai.com/v1/chat/completions")
+        });
+        let ai_form_api_key_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("sk-...");
+            st.set_masked(true, window, cx);
+            st
+        });
+        let ai_form_model_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("例如：gpt-4o-mini / claude-sonnet-4-20250514")
+        });
+        let ai_form_max_tokens_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("4096")
+        });
+        let ai_form_proxy_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("socks5://127.0.0.1:7890")
+        });
+        let ai_json_import_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("粘贴 AI 模型配置 JSON（支持单条对象、数组或 { \"configs\": [...] }）…")
+        });
 
         let mut subs = Vec::new();
+        for inp in [
+            &ai_form_endpoint_input,
+            &ai_form_api_key_input,
+            &ai_form_model_input,
+            &ai_form_proxy_input,
+        ] {
+            subs.push(cx.subscribe(inp, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.invalidate_ai_form_test_result();
+                    cx.notify();
+                }
+            }));
+        }
         subs.push(cx.subscribe(&auto_model_input, |this, state, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let val = state.read(cx).value().trim().to_string();
@@ -510,6 +587,17 @@ impl MemoryRecallApp {
             .map(|e| e.id)
             .unwrap_or(0);
 
+        let initial_organize_use_builtin = match initial_snapshot.config.organize_engine {
+            OrganizeEngine::BuiltinApi => true,
+            OrganizeEngine::LocalCli => false,
+            OrganizeEngine::Auto => initial_snapshot.config.ready_default_ai_config().is_some(),
+        };
+        let initial_organize_ai_id = initial_snapshot
+            .config
+            .ready_default_ai_config()
+            .or_else(|| initial_snapshot.config.default_ai_config())
+            .map(|c| c.id.clone());
+
         let mut app = Self {
             home,
             adapter_roots,
@@ -528,6 +616,8 @@ impl MemoryRecallApp {
             onboarding_transferred: false,
             conv_search_query: String::new(),
             conv_starred_only: false,
+            conv_include_subagents: false,
+            conv_handoff_first: true,
             conv_source_filter: None,
             active_session_id: initial_session_id,
             highlight_event_id: None,
@@ -560,6 +650,8 @@ impl MemoryRecallApp {
             organize_open: init_cfg.organize_modal_phase.is_some(),
             organize_phase: init_cfg.organize_modal_phase.unwrap_or(OrganizeModalPhase::Config),
             organize_req: initial_organize_req,
+            organize_use_builtin: initial_organize_use_builtin,
+            organize_ai_config_id: initial_organize_ai_id,
             organize_preview: None,
             organize_preview_open: false,
             organize_preview_loading: false,
@@ -603,6 +695,25 @@ impl MemoryRecallApp {
             dev_tab: init_cfg.dev_tab.unwrap_or(DevTab::Tiers),
             sql_result: None,
             sql_error: None,
+            ai_editor_open: false,
+            ai_editing_id: None,
+            ai_form_provider: AiProvider::Openai,
+            ai_form_api_style: AiApiStyle::Completions,
+            ai_form_auth_method: AiAuthMethod::Bearer,
+            ai_form_reasoning: AiReasoningLevel::Default,
+            ai_form_proxy_enabled: false,
+            ai_form_skip_tls_verify: false,
+            ai_form_is_default: false,
+            ai_form_advanced_open: false,
+            ai_form_fetched_models: Vec::new(),
+            ai_form_fetching_models: false,
+            ai_testing_id: None,
+            ai_test_results: BTreeMap::new(),
+            ai_form_edit_gen: 0,
+            ai_json_import_open: false,
+            ai_json_preview: Vec::new(),
+            ai_json_selected: BTreeSet::new(),
+            ai_json_import_error: None,
             view_transition_gen: 0,
             palette_open: init_cfg.palette_open,
             palette_open_gen: if init_cfg.palette_open { 1 } else { 0 },
@@ -623,6 +734,13 @@ impl MemoryRecallApp {
             add_project_path_input,
             organize_model_input,
             auto_model_input,
+            ai_form_name_input,
+            ai_form_endpoint_input,
+            ai_form_api_key_input,
+            ai_form_model_input,
+            ai_form_max_tokens_input,
+            ai_form_proxy_input,
+            ai_json_import_input,
             focus_handle: cx.focus_handle(),
             settings_scroll_handle: ScrollHandle::new(),
             pending_settings_scroll_frames: if init_cfg.dev_open || init_cfg.settings_uninstall_open {
@@ -631,6 +749,7 @@ impl MemoryRecallApp {
                 0
             },
             pending_settings_scroll_auto: if init_cfg.settings_auto_organize { 6 } else { 0 },
+            pending_settings_scroll_ai: 0,
             is_demo_mode,
             auto_cancel: None,
             auto_running_project: None,
@@ -795,6 +914,8 @@ impl MemoryRecallApp {
         let hp = self.home_paths.clone();
         let q = self.conv_search_query.clone();
         let starred = self.conv_starred_only;
+        let include_subagents = self.conv_include_subagents;
+        let handoff_first = self.conv_handoff_first;
         let src = self.conv_source_filter.clone();
         let sid = self.active_session_id.clone();
         let proj = Some(self.active_project.clone());
@@ -808,6 +929,8 @@ impl MemoryRecallApp {
                         &hp,
                         if q.trim().is_empty() { None } else { Some(q) },
                         starred,
+                        include_subagents,
+                        handoff_first,
                         src,
                         sid,
                         proj,
@@ -918,6 +1041,8 @@ impl MemoryRecallApp {
         let hp = self.home_paths.clone();
         let q = self.conv_search_query.clone();
         let starred = self.conv_starred_only;
+        let include_subagents = self.conv_include_subagents;
+        let handoff_first = self.conv_handoff_first;
         let src = self.conv_source_filter.clone();
         let sid = self.active_session_id.clone();
         let proj = Some(self.active_project.clone());
@@ -930,6 +1055,8 @@ impl MemoryRecallApp {
                         &hp,
                         if q.trim().is_empty() { None } else { Some(q) },
                         starred,
+                        include_subagents,
+                        handoff_first,
                         src,
                         sid,
                         proj,
@@ -2804,6 +2931,23 @@ impl MemoryRecallApp {
         if force_include_native {
             self.organize_req.include_native_memories = true;
         }
+        self.organize_use_builtin = match self.snapshot.config.organize_engine {
+            OrganizeEngine::BuiltinApi => true,
+            OrganizeEngine::LocalCli => false,
+            OrganizeEngine::Auto => self.snapshot.config.ready_default_ai_config().is_some(),
+        };
+        if self
+            .organize_ai_config_id
+            .as_deref()
+            .is_none_or(|id| !self.snapshot.config.ai_configs.iter().any(|c| c.id == id))
+        {
+            self.organize_ai_config_id = self
+                .snapshot
+                .config
+                .ready_default_ai_config()
+                .or_else(|| self.snapshot.config.default_ai_config())
+                .map(|c| c.id.clone());
+        }
         if !self
             .snapshot
             .cli_agents
@@ -2831,6 +2975,685 @@ impl MemoryRecallApp {
         self.organize_result = None;
         self.organize_progress = None;
         self.refresh_organize_preview(cx);
+        cx.notify();
+    }
+
+    pub fn set_organize_use_builtin(&mut self, use_builtin: bool, cx: &mut Context<Self>) {
+        self.organize_use_builtin = use_builtin;
+        if use_builtin && self.organize_ai_config_id.is_none() {
+            self.organize_ai_config_id = self
+                .snapshot
+                .config
+                .ready_default_ai_config()
+                .or_else(|| self.snapshot.config.default_ai_config())
+                .map(|c| c.id.clone());
+        }
+        cx.notify();
+    }
+
+    pub fn select_organize_ai_config(&mut self, id: String, cx: &mut Context<Self>) {
+        self.organize_ai_config_id = Some(id);
+        cx.notify();
+    }
+
+    pub fn open_ai_settings_from_organize(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.organize_open = false;
+        self.set_view(ActiveView::Settings);
+        self.pending_settings_scroll_ai = 6;
+        if self.snapshot.config.ai_configs.is_empty() {
+            self.open_ai_editor_new(window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Built-in AI Model Config & JSON Import/Export Actions
+    // -----------------------------------------------------------------------
+
+    pub fn invalidate_ai_form_test_result(&mut self) {
+        self.ai_form_edit_gen = self.ai_form_edit_gen.wrapping_add(1);
+        self.ai_test_results.remove("__form__");
+    }
+
+    pub fn set_organize_engine(&mut self, engine: OrganizeEngine, cx: &mut Context<Self>) {
+        let mut cfg = self.snapshot.config.clone();
+        cfg.organize_engine = engine;
+        if let Err(e) = self.home.save_config(&cfg) {
+            self.show_toast_tone(format!("保存整理引擎失败：{e}"), ToastTone::Error, cx);
+            return;
+        }
+        self.snapshot.config = cfg;
+        let label = match engine {
+            OrganizeEngine::Auto => "自动（优先内置 API，无配置时回退本机 CLI）",
+            OrganizeEngine::BuiltinApi => "内置模型 API",
+            OrganizeEngine::LocalCli => "本机 CLI Agent",
+        };
+        self.show_toast_tone(format!("整理引擎已切换为：{label}"), ToastTone::Ok, cx);
+        cx.notify();
+    }
+
+    pub fn open_ai_editor_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let provider = AiProvider::Openai;
+        self.ai_json_import_open = false;
+        self.ai_editor_open = true;
+        self.ai_editing_id = None;
+        self.ai_form_provider = provider;
+        self.ai_form_api_style = provider.default_api_style();
+        self.ai_form_auth_method = provider.default_auth_method();
+        self.ai_form_reasoning = AiReasoningLevel::Default;
+        self.ai_form_proxy_enabled = false;
+        self.ai_form_skip_tls_verify = false;
+        self.ai_form_is_default = self.snapshot.config.ai_configs.is_empty();
+        self.ai_form_advanced_open = false;
+        self.ai_form_fetched_models.clear();
+        self.invalidate_ai_form_test_result();
+
+        self.ai_form_name_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.ai_form_endpoint_input
+            .update(cx, |s, cx| s.set_value(provider.default_endpoint(), window, cx));
+        self.ai_form_api_key_input.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.set_masked(true, window, cx);
+        });
+        self.ai_form_model_input
+            .update(cx, |s, cx| s.set_value(provider.default_model(), window, cx));
+        self.ai_form_max_tokens_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.ai_form_proxy_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        cx.notify();
+    }
+
+    pub fn open_ai_editor_edit(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self
+            .snapshot
+            .config
+            .ai_configs
+            .iter()
+            .find(|c| c.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        let is_def = self
+            .snapshot
+            .config
+            .default_ai_config()
+            .is_some_and(|d| d.id == item.id);
+        self.ai_json_import_open = false;
+        self.ai_editor_open = true;
+        self.ai_editing_id = Some(item.id.clone());
+        self.ai_form_provider = item.config.provider;
+        self.ai_form_api_style = item.config.api_style;
+        self.ai_form_auth_method = item.config.auth_method;
+        self.ai_form_reasoning = item.config.reasoning_level;
+        self.ai_form_proxy_enabled = item.config.proxy_enabled;
+        self.ai_form_skip_tls_verify = item.config.skip_tls_verify;
+        self.ai_form_is_default = is_def;
+        self.ai_form_advanced_open = item.config.proxy_enabled
+            || item.config.skip_tls_verify
+            || item.config.max_output_tokens.is_some()
+            || item.config.reasoning_level != AiReasoningLevel::Default;
+        self.ai_form_fetched_models = item.config.models.clone();
+        self.invalidate_ai_form_test_result();
+
+        let ep = item.config.effective_endpoint();
+        let max_tok = item
+            .config
+            .max_output_tokens
+            .map(|n| n.to_string())
+            .unwrap_or_default();
+        self.ai_form_name_input
+            .update(cx, |s, cx| s.set_value(item.name, window, cx));
+        self.ai_form_endpoint_input
+            .update(cx, |s, cx| s.set_value(ep, window, cx));
+        self.ai_form_api_key_input.update(cx, |s, cx| {
+            s.set_value(item.config.api_key, window, cx);
+            s.set_masked(true, window, cx);
+        });
+        self.ai_form_model_input
+            .update(cx, |s, cx| s.set_value(item.config.model, window, cx));
+        self.ai_form_max_tokens_input
+            .update(cx, |s, cx| s.set_value(max_tok, window, cx));
+        self.ai_form_proxy_input
+            .update(cx, |s, cx| s.set_value(item.config.proxy_url, window, cx));
+        cx.notify();
+    }
+
+    pub fn close_ai_editor(&mut self, cx: &mut Context<Self>) {
+        self.ai_editor_open = false;
+        self.ai_editing_id = None;
+        self.invalidate_ai_form_test_result();
+        cx.notify();
+    }
+
+    pub fn set_ai_form_provider(
+        &mut self,
+        provider: AiProvider,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prev = self.ai_form_provider;
+        self.ai_form_provider = provider;
+        self.ai_form_api_style = provider.default_api_style();
+        self.ai_form_auth_method = provider.default_auth_method();
+        self.ai_form_fetched_models.clear();
+        self.invalidate_ai_form_test_result();
+
+        let cur_ep = self.ai_form_endpoint_input.read(cx).value().trim().to_string();
+        if cur_ep.is_empty() || cur_ep == prev.default_endpoint() {
+            self.ai_form_endpoint_input
+                .update(cx, |s, cx| s.set_value(provider.default_endpoint(), window, cx));
+        }
+        let cur_model = self.ai_form_model_input.read(cx).value().trim().to_string();
+        if cur_model.is_empty() || cur_model == prev.default_model() {
+            self.ai_form_model_input
+                .update(cx, |s, cx| s.set_value(provider.default_model(), window, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn set_ai_form_api_style(&mut self, style: AiApiStyle, cx: &mut Context<Self>) {
+        self.ai_form_api_style = style;
+        self.invalidate_ai_form_test_result();
+        cx.notify();
+    }
+
+    pub fn set_ai_form_auth_method(&mut self, auth: AiAuthMethod, cx: &mut Context<Self>) {
+        self.ai_form_auth_method = auth;
+        self.invalidate_ai_form_test_result();
+        cx.notify();
+    }
+
+    pub fn set_ai_form_reasoning(&mut self, level: AiReasoningLevel, cx: &mut Context<Self>) {
+        self.ai_form_reasoning = level;
+        cx.notify();
+    }
+
+    pub fn set_ai_form_model_pick(
+        &mut self,
+        model: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ai_form_model_input
+            .update(cx, |s, cx| s.set_value(model, window, cx));
+        self.invalidate_ai_form_test_result();
+        cx.notify();
+    }
+
+    fn build_ai_config_from_form(&self, cx: &App) -> AiConfig {
+        let endpoint_raw = self.ai_form_endpoint_input.read(cx).value().trim().to_string();
+        let endpoint = if endpoint_raw.is_empty() {
+            self.ai_form_provider.default_endpoint().to_string()
+        } else {
+            endpoint_raw
+        };
+        let api_key = self.ai_form_api_key_input.read(cx).value().trim().to_string();
+        let model = self.ai_form_model_input.read(cx).value().trim().to_string();
+        let proxy_url = self.ai_form_proxy_input.read(cx).value().trim().to_string();
+        let max_output_tokens = self
+            .ai_form_max_tokens_input
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&n| n > 0);
+        let existing_custom_headers = self
+            .ai_editing_id
+            .as_deref()
+            .and_then(|id| {
+                self.snapshot
+                    .config
+                    .ai_configs
+                    .iter()
+                    .find(|c| c.id == id)
+                    .map(|c| c.config.custom_headers.clone())
+            })
+            .unwrap_or_default();
+
+        AiConfig {
+            provider: self.ai_form_provider,
+            api_key,
+            auth_method: self.ai_form_auth_method,
+            endpoint,
+            model,
+            models: self.ai_form_fetched_models.clone(),
+            api_style: self.ai_form_api_style,
+            custom_headers: existing_custom_headers,
+            proxy_enabled: self.ai_form_proxy_enabled,
+            proxy_url,
+            skip_tls_verify: self.ai_form_skip_tls_verify,
+            enable_thinking: true,
+            reasoning_level: self.ai_form_reasoning,
+            max_output_tokens,
+            context_window: None,
+            max_retries: None,
+        }
+    }
+
+    pub fn save_ai_config_item(&mut self, cx: &mut Context<Self>) {
+        let ai_cfg = self.build_ai_config_from_form(cx);
+        if ai_cfg.endpoint.trim().is_empty() {
+            self.show_toast_tone("请填写 Endpoint URL", ToastTone::Error, cx);
+            return;
+        }
+        if ai_cfg.model.trim().is_empty() {
+            self.show_toast_tone("请填写默认模型 ID", ToastTone::Error, cx);
+            return;
+        }
+        let raw_name = self.ai_form_name_input.read(cx).value().trim().to_string();
+        let name = if raw_name.is_empty() {
+            format!("{} ({})", ai_cfg.provider.label(), ai_cfg.model.trim())
+        } else {
+            raw_name
+        };
+
+        let mut cfg = self.snapshot.config.clone();
+        let dup_name = cfg.ai_configs.iter().any(|c| {
+            c.name.eq_ignore_ascii_case(&name)
+                && self.ai_editing_id.as_deref() != Some(c.id.as_str())
+        });
+        if dup_name {
+            self.show_toast_tone(
+                format!("已存在同名配置「{name}」，请换一个名称"),
+                ToastTone::Error,
+                cx,
+            );
+            return;
+        }
+
+        let item_id = self
+            .ai_editing_id
+            .clone()
+            .unwrap_or_else(AiConfigItem::new_id);
+        let make_default = self.ai_form_is_default || cfg.ai_configs.is_empty();
+        if make_default {
+            for c in &mut cfg.ai_configs {
+                c.is_default = false;
+            }
+            cfg.default_ai_config_id = Some(item_id.clone());
+        }
+
+        let new_item = AiConfigItem {
+            id: item_id.clone(),
+            name: name.clone(),
+            is_default: make_default,
+            config: ai_cfg,
+        };
+        if let Some(slot) = cfg.ai_configs.iter_mut().find(|c| c.id == item_id) {
+            *slot = new_item;
+        } else {
+            cfg.ai_configs.push(new_item);
+        }
+
+        if let Err(e) = self.home.save_config(&cfg) {
+            self.show_toast_tone(format!("保存模型配置失败：{e}"), ToastTone::Error, cx);
+            return;
+        }
+        self.snapshot.config = cfg;
+        self.ai_editor_open = false;
+        self.ai_editing_id = None;
+        self.ai_test_results.remove("__form__");
+        self.show_toast_tone(format!("已保存 AI 模型配置「{name}」"), ToastTone::Ok, cx);
+        cx.notify();
+    }
+
+    pub fn delete_ai_config_item(&mut self, id: String, cx: &mut Context<Self>) {
+        let mut cfg = self.snapshot.config.clone();
+        let before = cfg.ai_configs.len();
+        cfg.ai_configs.retain(|c| c.id != id);
+        if cfg.ai_configs.len() == before {
+            return;
+        }
+        if cfg.default_ai_config_id.as_deref() == Some(id.as_str())
+            || !cfg.ai_configs.iter().any(|c| c.is_default)
+        {
+            for c in &mut cfg.ai_configs {
+                c.is_default = false;
+            }
+            if let Some(first) = cfg.ai_configs.first_mut() {
+                first.is_default = true;
+                cfg.default_ai_config_id = Some(first.id.clone());
+            } else {
+                cfg.default_ai_config_id = None;
+            }
+        }
+        if let Err(e) = self.home.save_config(&cfg) {
+            self.show_toast_tone(format!("删除配置失败：{e}"), ToastTone::Error, cx);
+            return;
+        }
+        self.snapshot.config = cfg;
+        self.ai_test_results.remove(&id);
+        if self.ai_editing_id.as_deref() == Some(id.as_str()) {
+            self.ai_editor_open = false;
+            self.ai_editing_id = None;
+        }
+        if self.organize_ai_config_id.as_deref() == Some(id.as_str()) {
+            self.organize_ai_config_id = self
+                .snapshot
+                .config
+                .default_ai_config()
+                .map(|c| c.id.clone());
+        }
+        self.show_toast_tone("已删除 AI 模型配置", ToastTone::Ok, cx);
+        cx.notify();
+    }
+
+    pub fn set_default_ai_config(&mut self, id: String, cx: &mut Context<Self>) {
+        let mut cfg = self.snapshot.config.clone();
+        let mut target_name = String::new();
+        for c in &mut cfg.ai_configs {
+            c.is_default = c.id == id;
+            if c.is_default {
+                target_name = c.name.clone();
+            }
+        }
+        if target_name.is_empty() {
+            return;
+        }
+        cfg.default_ai_config_id = Some(id);
+        if let Err(e) = self.home.save_config(&cfg) {
+            self.show_toast_tone(format!("设置默认模型失败：{e}"), ToastTone::Error, cx);
+            return;
+        }
+        self.snapshot.config = cfg;
+        self.show_toast_tone(format!("已设「{target_name}」为默认内置模型"), ToastTone::Ok, cx);
+        cx.notify();
+    }
+
+    pub fn test_ai_config_connection(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.ai_testing_id.is_some() {
+            return;
+        }
+        let (key, ai_cfg, expected_gen) = match id {
+            Some(ref cid) => {
+                let Some(item) = self
+                    .snapshot
+                    .config
+                    .ai_configs
+                    .iter()
+                    .find(|c| &c.id == cid)
+                else {
+                    return;
+                };
+                (cid.clone(), item.config.clone(), None)
+            }
+            None => (
+                "__form__".to_string(),
+                self.build_ai_config_from_form(cx),
+                Some(self.ai_form_edit_gen),
+            ),
+        };
+        self.ai_testing_id = Some(key.clone());
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { test_ai_connection(&ai_cfg) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.ai_testing_id.as_deref() == Some(key.as_str()) {
+                    app.ai_testing_id = None;
+                }
+                if let Some(gen) = expected_gen {
+                    if app.ai_form_edit_gen != gen {
+                        cx.notify();
+                        return;
+                    }
+                }
+                match res {
+                    Ok(tr) => {
+                        let ok = tr.ok;
+                        let msg = if ok {
+                            format!("连接成功（{}ms）", tr.latency_ms)
+                        } else {
+                            format!("连接失败：{}", tr.message)
+                        };
+                        app.ai_test_results.insert(key, tr);
+                        app.show_toast_tone(
+                            msg,
+                            if ok { ToastTone::Ok } else { ToastTone::Error },
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        let err_msg = e.to_string();
+                        app.ai_test_results.insert(
+                            key,
+                            AiConnectionTestResult {
+                                ok: false,
+                                latency_ms: 0,
+                                message: err_msg.clone(),
+                                model_used: String::new(),
+                            },
+                        );
+                        app.show_toast_tone(format!("连接检查错误：{err_msg}"), ToastTone::Error, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn fetch_ai_config_models(&mut self, cx: &mut Context<Self>) {
+        if self.ai_form_fetching_models {
+            return;
+        }
+        let ai_cfg = self.build_ai_config_from_form(cx);
+        let gen = self.ai_form_edit_gen;
+        self.ai_form_fetching_models = true;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { fetch_ai_models(&ai_cfg) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.ai_form_fetching_models = false;
+                if app.ai_form_edit_gen != gen {
+                    cx.notify();
+                    return;
+                }
+                match res {
+                    Ok(models) => {
+                        let count = models.len();
+                        app.ai_form_fetched_models = models;
+                        if count == 0 {
+                            app.show_toast("接口返回了空模型列表，请手动填写模型 ID", cx);
+                        } else {
+                            app.show_toast_tone(
+                                format!("已拉取 {count} 个可用模型，点击下方标签即可填入"),
+                                ToastTone::Ok,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        app.show_toast_tone(
+                            format!("拉取模型失败（可手动填写模型 ID）：{e}"),
+                            ToastTone::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn export_ai_configs_json(&mut self, cx: &mut Context<Self>) {
+        // Redact api_key & custom_headers values before copying JSON to clipboard.
+        let sanitized: Vec<AiConfigItem> = self
+            .snapshot
+            .config
+            .ai_configs
+            .iter()
+            .cloned()
+            .map(|mut item| {
+                item.config.api_key.clear();
+                item.config.custom_headers.clear();
+                item
+            })
+            .collect();
+        let payload = serde_json::json!({ "configs": sanitized });
+        match serde_json::to_string_pretty(&payload) {
+            Ok(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.show_toast_tone(
+                    format!(
+                        "已复制 {} 个模型配置 JSON 到剪贴板（已自动隐去 API Key）",
+                        sanitized.len()
+                    ),
+                    ToastTone::Ok,
+                    cx,
+                );
+            }
+            Err(e) => {
+                self.show_toast_tone(format!("导出 JSON 失败：{e}"), ToastTone::Error, cx);
+            }
+        }
+    }
+
+    pub fn open_ai_json_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai_editor_open = false;
+        self.ai_json_import_open = true;
+        self.ai_json_preview.clear();
+        self.ai_json_selected.clear();
+        self.ai_json_import_error = None;
+        self.ai_json_import_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        cx.notify();
+    }
+
+    pub fn close_ai_json_import(&mut self, cx: &mut Context<Self>) {
+        self.ai_json_import_open = false;
+        self.ai_json_preview.clear();
+        self.ai_json_selected.clear();
+        self.ai_json_import_error = None;
+        cx.notify();
+    }
+
+    pub fn parse_ai_json_import_preview(&mut self, cx: &mut Context<Self>) {
+        let raw = self.ai_json_import_input.read(cx).value().to_string();
+        match parse_dbx_ai_configs_json(&raw) {
+            Ok(items) => {
+                self.ai_json_import_error = None;
+                self.ai_json_selected.clear();
+                if items.is_empty() {
+                    self.ai_json_preview.clear();
+                    self.ai_json_import_error = Some(
+                        "未解析到可用的 HTTP/API 模型配置（CLI-only 配置已自动跳过）。".to_string(),
+                    );
+                } else {
+                    for idx in 0..items.len() {
+                        self.ai_json_selected.insert(idx);
+                    }
+                    self.ai_json_preview = items;
+                }
+            }
+            Err(e) => {
+                self.ai_json_preview.clear();
+                self.ai_json_selected.clear();
+                self.ai_json_import_error = Some(format!("JSON 解析失败：{e}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_all_ai_json_preview(&mut self, select_all: bool, cx: &mut Context<Self>) {
+        self.ai_json_selected.clear();
+        if select_all {
+            for idx in 0..self.ai_json_preview.len() {
+                self.ai_json_selected.insert(idx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn confirm_ai_json_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen: Vec<AiConfigItem> = self
+            .ai_json_preview
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| self.ai_json_selected.contains(idx))
+            .map(|(_, item)| item.clone())
+            .collect();
+        if chosen.is_empty() {
+            return;
+        }
+        let needs_key_count = chosen
+            .iter()
+            .filter(|c| c.config.provider.requires_api_key() && c.config.api_key.trim().is_empty())
+            .count();
+
+        let mut cfg = self.snapshot.config.clone();
+        let was_empty = cfg.ai_configs.is_empty();
+        // Auto-suffix name collisions so imported profiles never overwrite existing names.
+        let mut used_names: BTreeSet<String> = cfg
+            .ai_configs
+            .iter()
+            .map(|c| c.name.to_ascii_lowercase())
+            .collect();
+        let incoming: Vec<AiConfigItem> = chosen
+            .into_iter()
+            .map(|mut item| {
+                let base = item.name.trim().to_string();
+                let mut candidate = base.clone();
+                let mut suffix = 2usize;
+                while used_names.contains(&candidate.to_ascii_lowercase()) {
+                    candidate = format!("{base} ({suffix})");
+                    suffix += 1;
+                }
+                used_names.insert(candidate.to_ascii_lowercase());
+                item.name = candidate;
+                item
+            })
+            .collect();
+
+        let added = merge_ai_configs(&mut cfg.ai_configs, incoming);
+        if was_empty {
+            if let Some(first) = cfg.ai_configs.first_mut() {
+                first.is_default = true;
+                cfg.default_ai_config_id = Some(first.id.clone());
+            }
+        }
+        if let Err(e) = self.home.save_config(&cfg) {
+            self.show_toast_tone(format!("保存导入配置失败：{e}"), ToastTone::Error, cx);
+            return;
+        }
+        self.snapshot.config = cfg;
+        self.ai_json_import_open = false;
+        self.ai_json_preview.clear();
+        self.ai_json_selected.clear();
+        self.ai_json_import_error = None;
+        self.ai_json_import_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+
+        let msg = if added == 0 {
+            "所选配置均已存在（已自动去重）".to_string()
+        } else if needs_key_count > 0 {
+            format!("已导入 {added} 个 AI 模型配置（其中 {needs_key_count} 个需补填 API Key）")
+        } else {
+            format!("已导入 {added} 个 AI 模型配置")
+        };
+        self.show_toast_tone(msg, ToastTone::Ok, cx);
         cx.notify();
     }
 
@@ -3000,13 +3823,33 @@ impl MemoryRecallApp {
         let home = self.home.clone();
         let req = self.organize_req.clone();
         let cancel_bg = cancel.clone();
+        let builtin_item = if self.organize_use_builtin {
+            self.snapshot
+                .config
+                .resolve_ai_config(self.organize_ai_config_id.as_deref())
+                .cloned()
+        } else {
+            None
+        };
+        let use_builtin = self.organize_use_builtin;
 
         std::thread::spawn(move || {
             let tx_prog = tx.clone();
             let res = MemoryDb::open_home(&home).and_then(|db| {
-                run_agent_organize(&db, &req, cancel_bg, move |prog| {
-                    let _ = tx_prog.send(OrgEvent::Progress(prog));
-                })
+                if use_builtin {
+                    let Some(item) = builtin_item else {
+                        return Err(memory_core::MemoryError::Config(
+                            "未找到可用的内置 AI 模型配置".into(),
+                        ));
+                    };
+                    run_builtin_organize(&db, &req, &item, cancel_bg, move |prog| {
+                        let _ = tx_prog.send(OrgEvent::Progress(prog));
+                    })
+                } else {
+                    run_agent_organize(&db, &req, cancel_bg, move |prog| {
+                        let _ = tx_prog.send(OrgEvent::Progress(prog));
+                    })
+                }
             });
             let _ = tx.send(OrgEvent::Done(res));
         });
@@ -3322,6 +4165,20 @@ impl Render for MemoryRecallApp {
             self.refresh_uninstall_plan(cx);
         }
 
+        if self.pending_settings_scroll_ai > 0 && self.active_view == ActiveView::Settings {
+            self.pending_settings_scroll_ai -= 1;
+            self.settings_scroll_handle.scroll_to_top_of_item(AI_CARD_SCROLL_IX);
+            let more = self.pending_settings_scroll_ai > 0;
+            let handle = self.settings_scroll_handle.clone();
+            window.defer(cx, move |window, cx| {
+                handle.scroll_to_top_of_item(AI_CARD_SCROLL_IX);
+                if more {
+                    window.refresh();
+                }
+                let _ = cx;
+            });
+        }
+
         if self.pending_settings_scroll_auto > 0 && self.active_view == ActiveView::Settings {
             self.pending_settings_scroll_auto -= 1;
             self.settings_scroll_handle.scroll_to_top_of_item(AUTO_CARD_SCROLL_IX);
@@ -3511,9 +4368,9 @@ impl Render for MemoryRecallApp {
                     .min_h_0()
                     .overflow_hidden()
                     .rounded(px(12.))
-                    .bg(rgb(pal().bg_inset))
+                    .bg(rgba(pal().bg_inset_rgba))
                     .border_1()
-                    .border_color(rgb(pal().border_inset))
+                    .border_color(rgba(pal().border_inset_rgba))
                     .child(main_view),
             )
             .with_animation(
@@ -3675,6 +4532,8 @@ fn load_snapshot_blocking(
     home_paths: &HomePaths,
     search_query: Option<String>,
     starred_only: bool,
+    include_subagents: bool,
+    handoff_first: bool,
     source_filter: Option<String>,
     active_session_id: Option<String>,
     active_project: Option<String>,
@@ -3687,6 +4546,8 @@ fn load_snapshot_blocking(
 
     let all_sessions = db.list_sessions(&SessionFilter {
         include_private: true,
+        include_subagents,
+        handoff_first,
         limit: Some(500),
         ..Default::default()
     })?;
@@ -3722,6 +4583,8 @@ fn load_snapshot_blocking(
             source: source_filter,
             starred_only,
             include_private: true,
+            include_subagents,
+            handoff_first,
             limit: Some(200),
             ..Default::default()
         })?

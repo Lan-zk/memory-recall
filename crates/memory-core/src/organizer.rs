@@ -15,11 +15,14 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::ai_provider::{
+    invoke_builtin_llm, redact_ai_error, AiConfig, AiConfigItem, BuiltinLlmResponse,
+};
 use crate::auto_organize::{
     epoch_to_iso_rfc3339, get_organize_watermark, insert_organize_run, is_quota_or_auth_error,
     upsert_organize_watermark, OrganizeRunRecord, OrganizeWatermarkRecord,
 };
-use crate::config::{configure_background_command, resolve_user_home_dir};
+use crate::config::{configure_background_command, resolve_user_home_dir, AppConfig, OrganizeEngine};
 use crate::db::MemoryDb;
 use crate::distill::{is_candidate_noise, is_xml_noise};
 use crate::error::{MemoryError, Result};
@@ -1596,8 +1599,64 @@ where
         }
     };
 
-    emit(
+    apply_parsed_organize_output(
+        db,
+        req,
+        &preview,
+        max_event_epoch,
+        existing_brief.as_deref(),
+        previous_brief,
+        &existing_memories,
+        &valid_obsolete_ids,
+        parsed,
+        &agent.id,
+        "cli",
+        model_used,
+        effort_used,
+        trigger,
+        now_iso,
+        now_epoch,
+        start,
         &mut on_progress,
+    )
+    .map(Ok)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_parsed_organize_output<F>(
+    db: &MemoryDb,
+    req: &OrganizeRequest,
+    preview: &OrganizePreview,
+    max_event_epoch: i64,
+    existing_brief: Option<&str>,
+    previous_brief: Option<String>,
+    existing_memories: &[MemoryRecord],
+    valid_obsolete_ids: &HashSet<String>,
+    parsed: ParsedOrganizeOutput,
+    source_agent: &str,
+    cache_channel: &str,
+    model_used: Option<String>,
+    effort_used: Option<String>,
+    trigger: &str,
+    now_iso: String,
+    now_epoch: i64,
+    start: Instant,
+    on_progress: &mut F,
+) -> Result<(OrganizeResult, OrganizeRunRecord)>
+where
+    F: FnMut(OrganizeProgress),
+{
+    let emit = |cb: &mut F, stage: OrganizeStage, percent: u8, msg: &str| {
+        cb(OrganizeProgress {
+            stage,
+            percent,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+            message: msg.to_string(),
+        });
+    };
+
+    emit(
+        on_progress,
         OrganizeStage::Applying,
         92,
         "Applying organized memories",
@@ -1613,11 +1672,10 @@ where
     if req.write_mode == OrganizeWriteMode::DirectApply {
         if let Some(ref brief_text) = proposed_brief {
             let unchanged = existing_brief
-                .as_deref()
                 .is_some_and(|prev| compact_whitespace(prev) == compact_whitespace(brief_text));
             if !unchanged {
                 if is_valid_l0_brief(brief_text) {
-                    let _ = write_l0(db, &preview.project_key, brief_text, Some(&agent.id))?;
+                    let _ = write_l0(db, &preview.project_key, brief_text, Some(source_agent))?;
                     brief_applied = true;
                 } else {
                     raw_warning = Some(
@@ -1658,7 +1716,7 @@ where
                             auto_load: false,
                             source_session_id: None,
                             source_event_id: first_ev,
-                            source_agent: Some(agent.id.clone()),
+                            source_agent: Some(source_agent.to_string()),
                         },
                     )?;
                     if rec.status == "conflict" {
@@ -1751,7 +1809,8 @@ where
 
                     // Gate 4: auto-load budget cap (< 12 auto-loaded L1 cards AND < 2800 tokens).
                     let summary = truncate_chars(&compact_whitespace(&card.content), 110);
-                    let est_tok = estimate_tokens(&format!("{}\n{}\n{}", card.title, summary, card.content));
+                    let est_tok =
+                        estimate_tokens(&format!("{}\n{}\n{}", card.title, summary, card.content));
                     let auto_load = auto_load_count < AUTO_LOAD_MAX_CARDS
                         && auto_load_tokens + est_tok < AUTO_LOAD_MAX_TOKENS;
 
@@ -1771,7 +1830,7 @@ where
                             auto_load,
                             source_session_id: None,
                             source_event_id: first_ev,
-                            source_agent: Some(agent.id.clone()),
+                            source_agent: Some(source_agent.to_string()),
                         },
                     )?;
                     cards_applied += 1;
@@ -1812,19 +1871,22 @@ where
     let is_noop = !brief_applied && applied_cards.is_empty() && obsolete_marked_count == 0;
     let run_status = if is_noop { "noop" } else { "ok" };
     let run_id = uuid::Uuid::new_v4().to_string();
+    let recorded_input_tokens = parsed
+        .actual_input_tokens
+        .unwrap_or(preview.estimated_input_tokens as u64) as i64;
+    let recorded_output_tokens = parsed.actual_output_tokens.unwrap_or(0) as i64;
+
     let run_record = OrganizeRunRecord {
         id: run_id.clone(),
         project: preview.project_key.clone(),
         trigger: trigger.to_string(),
-        agent_id: agent.id.clone(),
+        agent_id: source_agent.to_string(),
         model: model_used.clone().unwrap_or_default(),
         effort: effort_used.clone().unwrap_or_default(),
         events_consumed: preview.event_count as i64,
         native_memories_consumed: preview.native_memory_count as i64,
-        input_tokens: parsed
-            .actual_input_tokens
-            .unwrap_or(preview.estimated_input_tokens as u64) as i64,
-        output_tokens: parsed.actual_output_tokens.unwrap_or(0) as i64,
+        input_tokens: recorded_input_tokens,
+        output_tokens: recorded_output_tokens,
         cards_applied,
         cards_conflicted,
         obsolete_marked: obsolete_marked_count as i64,
@@ -1848,10 +1910,15 @@ where
         .flatten()
         .unwrap_or_default();
     if brief_applied {
+        let detail = if cache_channel == "builtin-api" {
+            format!("auto brief updated (in={recorded_input_tokens} out={recorded_output_tokens})")
+        } else {
+            "auto brief updated".to_string()
+        };
         let _ = db.record_cache_event(&NewCacheEvent {
             tier: "l0".into(),
-            channel: "cli".into(),
-            agent: agent.id.clone(),
+            channel: cache_channel.to_string(),
+            agent: source_agent.to_string(),
             project: preview.project_key.clone(),
             session_id: latest_sid.clone(),
             session_title: latest_stitle.clone(),
@@ -1864,14 +1931,21 @@ where
                 .map(|b| estimate_tokens(b) as i64)
                 .unwrap_or(0),
             latency_ms: start.elapsed().as_millis() as i64,
-            detail: "auto brief updated".into(),
+            detail,
         });
     }
     if cards_applied > 0 {
+        let detail = if cache_channel == "builtin-api" {
+            format!(
+                "applied={cards_applied} obsolete={obsolete_marked_count} in={recorded_input_tokens} out={recorded_output_tokens}"
+            )
+        } else {
+            format!("applied={cards_applied} obsolete={obsolete_marked_count}")
+        };
         let _ = db.record_cache_event(&NewCacheEvent {
             tier: "l1".into(),
-            channel: "cli".into(),
-            agent: agent.id.clone(),
+            channel: cache_channel.to_string(),
+            agent: source_agent.to_string(),
             project: preview.project_key.clone(),
             session_id: latest_sid,
             session_title: latest_stitle,
@@ -1881,7 +1955,7 @@ where
             items_returned: cards_applied,
             tokens_served: 0,
             latency_ms: start.elapsed().as_millis() as i64,
-            detail: format!("applied={cards_applied} obsolete={obsolete_marked_count}"),
+            detail,
         });
     }
 
@@ -1911,11 +1985,11 @@ where
     };
     upsert_organize_watermark(db, &new_wm)?;
 
-    emit(&mut on_progress, OrganizeStage::Done, 100, "Done");
+    emit(on_progress, OrganizeStage::Done, 100, "Done");
 
-    Ok(Ok((
+    Ok((
         OrganizeResult {
-            agent_id: agent.id.clone(),
+            agent_id: source_agent.to_string(),
             model_used,
             effort_used,
             elapsed_ms: start.elapsed().as_millis() as u64,
@@ -1931,7 +2005,331 @@ where
             run_id: Some(run_id),
         },
         run_record,
-    )))
+    ))
+}
+
+/// Execute an organize run via the built-in pure-Rust HTTP LLM provider (`ai_item`),
+/// reusing the Bitter-Lesson L0/L1 prompt, `parse_agent_organize_output`, `DirectApply`
+/// write path, and logging `cache_events` with `channel = "builtin-api"`.
+pub fn run_builtin_organize<F>(
+    db: &MemoryDb,
+    req: &OrganizeRequest,
+    ai_item: &AiConfigItem,
+    cancel: Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<OrganizeResult>
+where
+    F: FnMut(OrganizeProgress),
+{
+    run_builtin_organize_with_invoker(
+        db,
+        req,
+        ai_item,
+        cancel,
+        invoke_builtin_llm,
+        on_progress,
+    )
+}
+
+/// Mockable entry point for built-in HTTP LLM organize runs (allows deterministic tests
+/// without external HTTP calls).
+pub fn run_builtin_organize_with_invoker<I, F>(
+    db: &MemoryDb,
+    req: &OrganizeRequest,
+    ai_item: &AiConfigItem,
+    cancel: Arc<AtomicBool>,
+    invoker: I,
+    on_progress: F,
+) -> Result<OrganizeResult>
+where
+    I: FnOnce(&AiConfig, &str, &str, Arc<AtomicBool>) -> Result<BuiltinLlmResponse>,
+    F: FnMut(OrganizeProgress),
+{
+    let (_, now_epoch) = now_iso_and_epoch();
+    match run_builtin_organize_inner(
+        db,
+        req,
+        ai_item,
+        "manual",
+        now_epoch,
+        cancel,
+        invoker,
+        on_progress,
+    )? {
+        Ok((res, _run)) => Ok(res),
+        Err(failure) => Err(failure.error),
+    }
+}
+
+/// Dispatch an organize run using `AppConfig.organize_engine` (`Auto`, `BuiltinApi`, `LocalCli`)
+/// and optional `ai_config_id` override.
+pub fn run_organize_with_config<F>(
+    db: &MemoryDb,
+    req: &OrganizeRequest,
+    config: &AppConfig,
+    ai_config_id: Option<&str>,
+    cancel: Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<OrganizeResult>
+where
+    F: FnMut(OrganizeProgress),
+{
+    match config.organize_engine {
+        OrganizeEngine::BuiltinApi => {
+            let item = config.resolve_ai_config(ai_config_id).ok_or_else(|| {
+                MemoryError::Config("no built-in AI model profile configured".into())
+            })?;
+            run_builtin_organize(db, req, item, cancel, on_progress)
+        }
+        OrganizeEngine::LocalCli => run_agent_organize(db, req, cancel, on_progress),
+        OrganizeEngine::Auto => {
+            if let Some(explicit_id) = ai_config_id.map(str::trim).filter(|s| !s.is_empty()) {
+                let item = config
+                    .ai_configs
+                    .iter()
+                    .find(|c| c.id == explicit_id)
+                    .ok_or_else(|| {
+                        MemoryError::NotFound(format!(
+                            "AI model profile not found: {explicit_id}"
+                        ))
+                    })?;
+                return run_builtin_organize(db, req, item, cancel, on_progress);
+            }
+            if let Some(item) = config.ready_default_ai_config() {
+                run_builtin_organize(db, req, item, cancel, on_progress)
+            } else {
+                run_agent_organize(db, req, cancel, on_progress)
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_builtin_organize_inner<I, F>(
+    db: &MemoryDb,
+    req: &OrganizeRequest,
+    ai_item: &AiConfigItem,
+    trigger: &str,
+    now_epoch: i64,
+    cancel: Arc<AtomicBool>,
+    invoker: I,
+    mut on_progress: F,
+) -> Result<std::result::Result<(OrganizeResult, OrganizeRunRecord), OrganizeFailure>>
+where
+    I: FnOnce(&AiConfig, &str, &str, Arc<AtomicBool>) -> Result<BuiltinLlmResponse>,
+    F: FnMut(OrganizeProgress),
+{
+    let start = Instant::now();
+    let emit = |cb: &mut F, stage: OrganizeStage, percent: u8, msg: &str| {
+        cb(OrganizeProgress {
+            stage,
+            percent,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+            message: msg.to_string(),
+        });
+    };
+
+    let source_agent = format!("builtin:{}", ai_item.config.provider.as_str());
+    let effective_cfg = ai_item.config.clone();
+    let configured_model = effective_cfg.model.trim().to_string();
+    let effort_used = effective_cfg
+        .reasoning_level
+        .as_effort_str()
+        .map(str::to_string);
+
+    if cancel.load(Ordering::Relaxed) {
+        emit(&mut on_progress, OrganizeStage::Cancelled, 0, "cancelled");
+        return Err(MemoryError::Other("organize cancelled".into()));
+    }
+
+    emit(
+        &mut on_progress,
+        OrganizeStage::Preparing,
+        8,
+        "Preparing redacted project digest",
+    );
+    let (preview, max_event_epoch) = preview_organize_scope_inner(db, req)?;
+    let existing_brief = read_l0(db, &preview.project_key)?.map(|m| m.body);
+    let previous_brief = existing_brief.clone();
+    let existing_memories =
+        list_memories(db, Some("project"), Some(&preview.project_key), None, None)?
+            .into_iter()
+            .filter(|m| m.status != "archived")
+            .collect::<Vec<_>>();
+    let valid_obsolete_ids: HashSet<String> = existing_memories
+        .iter()
+        .filter(|m| m.status != "stale")
+        .map(|m| m.id.clone())
+        .collect();
+
+    let prompt = build_organize_prompt(
+        req,
+        &preview,
+        existing_brief.as_deref(),
+        &existing_memories,
+    );
+    let now_iso = epoch_to_iso_rfc3339(now_epoch);
+
+    let record_failure = |status: &str, err_msg: String, error: MemoryError| -> OrganizeFailure {
+        let scrubbed = redact_ai_error(&err_msg, &effective_cfg);
+        let run = OrganizeRunRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            project: preview.project_key.clone(),
+            trigger: trigger.to_string(),
+            agent_id: source_agent.clone(),
+            model: configured_model.clone(),
+            effort: effort_used.clone().unwrap_or_default(),
+            events_consumed: preview.event_count as i64,
+            native_memories_consumed: preview.native_memory_count as i64,
+            input_tokens: preview.estimated_input_tokens as i64,
+            output_tokens: 0,
+            cards_applied: 0,
+            cards_conflicted: 0,
+            obsolete_marked: 0,
+            brief_updated: false,
+            previous_brief: previous_brief.clone(),
+            applied_brief: None,
+            status: status.to_string(),
+            error_message: scrubbed,
+            created_at: now_iso.clone(),
+            created_epoch: now_epoch,
+        };
+        let _ = insert_organize_run(db, &run);
+        OrganizeFailure { error, run }
+    };
+
+    if cancel.load(Ordering::Relaxed) {
+        emit(&mut on_progress, OrganizeStage::Cancelled, 10, "cancelled");
+        return Ok(Err(record_failure(
+            "cancelled",
+            "organize cancelled".to_string(),
+            MemoryError::Other("organize cancelled".into()),
+        )));
+    }
+
+    let profile_label = if ai_item.name.trim().is_empty() {
+        effective_cfg.provider.label()
+    } else {
+        ai_item.name.trim()
+    };
+    emit(
+        &mut on_progress,
+        OrganizeStage::RunningAgent,
+        22,
+        &format!("Calling {profile_label} ({configured_model})"),
+    );
+
+    let llm_resp = match invoker(
+        &effective_cfg,
+        CLAUDE_ORGANIZE_SYSTEM_PROMPT,
+        &prompt,
+        cancel.clone(),
+    ) {
+        Ok(resp) => resp,
+        Err(e) => {
+            if cancel.load(Ordering::Relaxed)
+                || e.to_string().to_ascii_lowercase().contains("cancelled")
+            {
+                emit(
+                    &mut on_progress,
+                    OrganizeStage::Cancelled,
+                    0,
+                    "Organize cancelled",
+                );
+                return Ok(Err(record_failure(
+                    "cancelled",
+                    "organize cancelled".to_string(),
+                    MemoryError::Other("organize cancelled".into()),
+                )));
+            }
+            let scrubbed = redact_ai_error(&e.to_string(), &effective_cfg);
+            let status = if is_quota_or_auth_error(&scrubbed) {
+                "quota_paused"
+            } else {
+                "failed"
+            };
+            emit(&mut on_progress, OrganizeStage::Failed, 0, "API call failed");
+            return Ok(Err(record_failure(
+                status,
+                scrubbed.clone(),
+                MemoryError::Other(scrubbed),
+            )));
+        }
+    };
+
+    if cancel.load(Ordering::Relaxed) {
+        emit(
+            &mut on_progress,
+            OrganizeStage::Cancelled,
+            0,
+            "Organize cancelled",
+        );
+        return Ok(Err(record_failure(
+            "cancelled",
+            "organize cancelled".to_string(),
+            MemoryError::Other("organize cancelled".into()),
+        )));
+    }
+
+    emit(
+        &mut on_progress,
+        OrganizeStage::Parsing,
+        85,
+        "Parsing model JSON output",
+    );
+    let mut parsed = match parse_agent_organize_output("builtin-api", &llm_resp.text, None) {
+        Ok(p) => p,
+        Err(e) => {
+            let scrubbed = redact_ai_error(&e.to_string(), &effective_cfg);
+            let status = if is_quota_or_auth_error(&scrubbed) {
+                "quota_paused"
+            } else {
+                "failed"
+            };
+            emit(&mut on_progress, OrganizeStage::Failed, 0, "Parse failed");
+            return Ok(Err(record_failure(
+                status,
+                scrubbed.clone(),
+                MemoryError::Other(scrubbed),
+            )));
+        }
+    };
+    if llm_resp.input_tokens.is_some() {
+        parsed.actual_input_tokens = llm_resp.input_tokens;
+    }
+    if llm_resp.output_tokens.is_some() {
+        parsed.actual_output_tokens = llm_resp.output_tokens;
+    }
+
+    let model_used = if !llm_resp.model_used.trim().is_empty() {
+        Some(llm_resp.model_used)
+    } else if !configured_model.is_empty() {
+        Some(configured_model)
+    } else {
+        None
+    };
+
+    apply_parsed_organize_output(
+        db,
+        req,
+        &preview,
+        max_event_epoch,
+        existing_brief.as_deref(),
+        previous_brief,
+        &existing_memories,
+        &valid_obsolete_ids,
+        parsed,
+        &source_agent,
+        "builtin-api",
+        model_used,
+        effort_used,
+        trigger,
+        now_iso,
+        now_epoch,
+        start,
+        &mut on_progress,
+    )
+    .map(Ok)
 }
 
 /// Detect the requested CLI agent and execute a headless organize run with 180s timeout,

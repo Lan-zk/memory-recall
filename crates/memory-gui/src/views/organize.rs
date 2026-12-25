@@ -15,7 +15,7 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable};
 use gpui_kit::*;
 
-use memory_core::{OrganizeStage, OrganizeWriteMode};
+use memory_core::{mask_api_key, OrganizeStage, OrganizeWriteMode};
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
@@ -182,6 +182,12 @@ fn render_config_body(
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let req = &app.organize_req;
+    let use_builtin = app.organize_use_builtin;
+    let ai_configs = &app.snapshot.config.ai_configs;
+    let selected_ai = app
+        .snapshot
+        .config
+        .resolve_ai_config(app.organize_ai_config_id.as_deref());
     let selected_agent = app
         .snapshot
         .cli_agents
@@ -189,202 +195,447 @@ fn render_config_body(
         .find(|a| a.id == req.agent_id)
         .or_else(|| app.snapshot.cli_agents.first());
 
-    // 1) CLI Agent selector pills
-    let mut agent_row = h_flex().w_full().gap(px(7.)).flex_wrap();
-    for ag in &app.snapshot.cli_agents {
-        let active = ag.id == req.agent_id;
-        let aid = ag.id.clone();
-        let avail = ag.available;
-        let dot_color = if avail { pal().ok_dot } else { pal().dot_idle };
+    let engine_row = h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .flex_wrap()
+        .child(section_label("整理引擎"))
+        .child(
+            TabBar::new("org-engine-tabs")
+                .segmented()
+                .selected_index(if use_builtin { 0 } else { 1 })
+                .flex_shrink_0()
+                .child(Tab::new().label(format!("内置模型 API ({})", ai_configs.len())))
+                .child(Tab::new().label("本机 CLI Agent"))
+                .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                    this.set_organize_use_builtin(*idx == 0, cx);
+                })),
+        );
 
-        let mut btn = div()
-            .id(SharedString::from(format!("org-agent-{}", ag.id)))
+    let engine_section: AnyElement = if use_builtin {
+        if ai_configs.is_empty() {
+            tonal_well()
+                .bg(rgb(pal().bg_soft))
+                .border_1()
+                .border_color(rgb(pal().border_soft))
+                .p(px(12.))
+                .gap(px(8.))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .flex_wrap()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w(px(220.))
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_UI_SM))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(pal().ink))
+                                        .child("尚未配置内置 AI 模型"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_CAPTION))
+                                        .text_color(rgb(pal().ink_muted))
+                                        .child("前往设置添加 OpenAI / Claude / Gemini / DeepSeek / Ollama 配置，或通过 JSON 批量导入。"),
+                                ),
+                        )
+                        .child(action_btn(
+                            "org-goto-ai-settings-empty",
+                            "前往设置配置模型",
+                            BtnKind::Primary,
+                            Some(IconName::ArrowUpRight),
+                            true,
+                            false,
+                            cx.listener(|this, _, window, cx| {
+                                this.open_ai_settings_from_organize(window, cx);
+                            }),
+                        )),
+                )
+                .into_any_element()
+        } else {
+            let sel_id = selected_ai.map(|c| c.id.as_str()).unwrap_or("");
+            let default_id = app.snapshot.config.default_ai_config().map(|c| c.id.as_str());
+            let mut profiles_row = h_flex().w_full().gap(px(7.)).flex_wrap();
+            for item in ai_configs {
+                let active = item.id == sel_id;
+                let ready = item.config.is_ready();
+                let is_def = default_id == Some(item.id.as_str());
+                let cid = item.id.clone();
+                let masked = mask_api_key(&item.config.api_key);
+                let dot_color = if ready { pal().ok_dot } else { pal().ochre };
+
+                let mut sub = format!(
+                    "{} · {}",
+                    item.config.provider.label(),
+                    if item.config.model.trim().is_empty() {
+                        "未填模型"
+                    } else {
+                        item.config.model.trim()
+                    }
+                );
+                if !masked.is_empty() {
+                    sub.push_str(&format!(" · {masked}"));
+                }
+
+                let btn = div()
+                    .id(SharedString::from(format!("org-ai-{}", item.id)))
+                    .flex_1()
+                    .min_w(px(196.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(9.))
+                    .border_1()
+                    .border_color(rgb(if active {
+                        pal().indigo
+                    } else {
+                        pal().border
+                    }))
+                    .bg(rgb(if active {
+                        pal().indigo_wash
+                    } else {
+                        pal().bg_card
+                    }))
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if active {
+                            s
+                        } else {
+                            s.bg(rgb(pal().bg_hover))
+                                .border_color(rgb(pal().border_strong))
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_organize_ai_config(cid.clone(), cx);
+                    }))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(px(3.))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.))
+                                    .child(
+                                        h_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(
+                                                div()
+                                                    .size(px(7.))
+                                                    .rounded_full()
+                                                    .bg(rgb(dot_color))
+                                                    .flex_shrink_0(),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(FONT_UI_SM))
+                                                    .font_weight(if active {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::MEDIUM
+                                                    })
+                                                    .text_color(rgb(if active {
+                                                        pal().indigo_active
+                                                    } else {
+                                                        pal().ink
+                                                    }))
+                                                    .truncate()
+                                                    .child(item.name.clone()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(FONT_MONO_META))
+                                            .text_color(rgb(if !ready {
+                                                pal().ochre
+                                            } else if is_def {
+                                                pal().ok
+                                            } else {
+                                                pal().ink_muted
+                                            }))
+                                            .flex_shrink_0()
+                                            .child(if !ready {
+                                                "需补填"
+                                            } else if is_def {
+                                                "默认"
+                                            } else {
+                                                "就绪"
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(FONT_MONO_META))
+                                    .text_color(rgb(pal().ink_muted))
+                                    .truncate()
+                                    .child(sub),
+                            ),
+                    );
+                profiles_row = profiles_row.child(btn);
+            }
+
+            let mut col = v_flex()
+                .w_full()
+                .gap(px(8.))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .child(section_label("选择内置模型配置（纯 Rust HTTP 直连）"))
+                        .child(action_btn(
+                            "org-manage-ai-models",
+                            "管理模型配置",
+                            BtnKind::Ghost,
+                            Some(IconName::ArrowUpRight),
+                            true,
+                            false,
+                            cx.listener(|this, _, window, cx| {
+                                this.open_ai_settings_from_organize(window, cx);
+                            }),
+                        )),
+                )
+                .child(profiles_row);
+
+            if let Some(sel) = selected_ai {
+                if !sel.config.is_ready() {
+                    col = col.child(notice_banner(
+                        IconName::TriangleAlert,
+                        PillTone::Ochre,
+                        format!(
+                            "「{}」缺少 API Key、模型或 Endpoint，请点击右上角「管理模型配置」补全后再运行。",
+                            sel.name
+                        ),
+                    ));
+                }
+            }
+            col.into_any_element()
+        }
+    } else {
+        // Local CLI Agent selector pills + Model presets & Effort TabBar
+        let mut agent_row = h_flex().w_full().gap(px(7.)).flex_wrap();
+        for ag in &app.snapshot.cli_agents {
+            let active = ag.id == req.agent_id;
+            let aid = ag.id.clone();
+            let avail = ag.available;
+            let dot_color = if avail { pal().ok_dot } else { pal().dot_idle };
+
+            let mut btn = div()
+                .id(SharedString::from(format!("org-agent-{}", ag.id)))
+                .flex_1()
+                .min_w(px(138.))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(rgb(if active {
+                    pal().indigo
+                } else if avail {
+                    pal().border
+                } else {
+                    pal().border_soft
+                }))
+                .bg(rgb(if active {
+                    pal().indigo_wash
+                } else if avail {
+                    pal().bg_card
+                } else {
+                    pal().bg_well
+                }))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .size(px(7.))
+                                .rounded_full()
+                                .bg(rgb(dot_color))
+                                .flex_shrink_0(),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_UI_SM))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(rgb(if !avail {
+                                    pal().ink_muted
+                                } else if active {
+                                    pal().indigo_active
+                                } else {
+                                    pal().ink
+                                }))
+                                .truncate()
+                                .child(ag.label.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_MONO_META))
+                        .text_color(rgb(if avail && active {
+                            pal().indigo_active
+                        } else {
+                            pal().ink_muted
+                        }))
+                        .flex_shrink_0()
+                        .child(if avail { "就绪" } else { "未安装" }),
+                );
+
+            if avail {
+                btn = btn
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if active {
+                            s
+                        } else {
+                            s.bg(rgb(pal().bg_hover))
+                                .border_color(rgb(pal().border_strong))
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_organize_agent(aid.clone(), window, cx);
+                    }));
+            } else {
+                btn = btn.cursor_default();
+            }
+            agent_row = agent_row.child(btn);
+        }
+
+        let mut model_pills = h_flex().items_center().gap(px(5.)).flex_wrap();
+        if let Some(ag) = selected_agent {
+            let cur_model = req.model.as_deref().unwrap_or("default");
+            for m in &ag.models {
+                let m_clone = m.clone();
+                let active = if m == "default" {
+                    cur_model.is_empty() || cur_model == "default"
+                } else {
+                    cur_model == m.as_str()
+                };
+                let label = if m == "default" {
+                    "默认".to_string()
+                } else {
+                    m.clone()
+                };
+                model_pills = model_pills.child(select_chip(
+                    SharedString::from(format!("org-model-{m}")),
+                    label,
+                    active,
+                    cx.listener(move |this, _, window, cx| {
+                        this.set_organize_model(m_clone.clone(), window, cx);
+                    }),
+                ));
+            }
+        }
+
+        let model_col = v_flex()
             .flex_1()
-            .min_w(px(138.))
-            .px(px(10.))
-            .py(px(8.))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(rgb(if active {
-                pal().indigo
-            } else if avail {
-                pal().border
-            } else {
-                pal().border_soft
-            }))
-            .bg(rgb(if active {
-                pal().indigo_wash
-            } else if avail {
-                pal().bg_card
-            } else {
-                pal().bg_well
-            }))
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
+            .min_w(px(260.))
             .gap(px(6.))
+            .child(section_label("模型预设与自定义名称"))
             .child(
                 h_flex()
                     .items_center()
                     .gap(px(6.))
-                    .min_w_0()
+                    .flex_wrap()
+                    .child(model_pills)
                     .child(
-                        div()
-                            .size(px(7.))
-                            .rounded_full()
-                            .bg(rgb(dot_color))
-                            .flex_shrink_0(),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(FONT_UI_SM))
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::MEDIUM
-                            })
-                            .text_color(rgb(if !avail {
-                                pal().ink_muted
-                            } else if active {
-                                pal().indigo_active
-                            } else {
-                                pal().ink
-                            }))
-                            .truncate()
-                            .child(ag.label.clone()),
+                        div().w(px(148.)).flex_shrink_0().child(
+                            Input::new(&app.organize_model_input)
+                                .h(px(26.))
+                                .cleanable(true)
+                                .aria_label("自定义模型名称"),
+                        ),
                     ),
-            )
-            .child(
-                div()
-                    .text_size(px(FONT_MONO_META))
-                    .text_color(rgb(if avail {
-                        if active {
-                            pal().indigo_active
-                        } else {
-                            pal().ink_muted
-                        }
-                    } else {
-                        pal().ink_muted
-                    }))
-                    .flex_shrink_0()
-                    .child(if avail { "就绪" } else { "未安装" }),
             );
 
-        if avail {
-            btn = btn
-                .cursor_pointer()
-                .hover(move |s| {
-                    if active {
-                        s
-                    } else {
-                        s.bg(rgb(pal().bg_hover)).border_color(rgb(pal().border_strong))
-                    }
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_organize_agent(aid.clone(), window, cx);
-                }));
-        } else {
-            btn = btn.cursor_default();
-        }
-        agent_row = agent_row.child(btn);
-    }
-
-    // 2) Model presets + custom input & Effort TabBar
-    let mut model_pills = h_flex().items_center().gap(px(5.)).flex_wrap();
-    if let Some(ag) = selected_agent {
-        let cur_model = req.model.as_deref().unwrap_or("default");
-        for m in &ag.models {
-            let m_clone = m.clone();
-            let active = if m == "default" {
-                cur_model.is_empty() || cur_model == "default"
+        let effort_col = if let Some(ag) = selected_agent {
+            if ag.supports_effort && ag.efforts.len() > 1 {
+                let cur_eff = req
+                    .effort
+                    .as_deref()
+                    .unwrap_or(ag.default_effort.as_str());
+                let sel_idx = ag.efforts.iter().position(|e| e == cur_eff).unwrap_or(0);
+                let efforts_vec = ag.efforts.clone();
+                let mut bar = TabBar::new("org-effort-tabs")
+                    .segmented()
+                    .selected_index(sel_idx);
+                for e in &ag.efforts {
+                    bar = bar.child(Tab::new().label(effort_label_zh(e)));
+                }
+                v_flex()
+                    .flex_shrink_0()
+                    .gap(px(6.))
+                    .child(section_label("思考强度"))
+                    .child(bar.on_click(cx.listener(move |this, idx: &usize, _, cx| {
+                        if let Some(eff) = efforts_vec.get(*idx) {
+                            this.set_organize_effort(Some(eff.clone()), cx);
+                        }
+                    })))
             } else {
-                cur_model == m.as_str()
-            };
-            let label = if m == "default" {
-                "默认".to_string()
-            } else {
-                m.clone()
-            };
-            model_pills = model_pills.child(select_chip(
-                SharedString::from(format!("org-model-{m}")),
-                label,
-                active,
-                cx.listener(move |this, _, window, cx| {
-                    this.set_organize_model(m_clone.clone(), window, cx);
-                }),
-            ));
-        }
-    }
-
-    let model_col = v_flex()
-        .flex_1()
-        .min_w(px(260.))
-        .gap(px(6.))
-        .child(section_label("模型预设与自定义名称"))
-        .child(
-            h_flex()
-                .items_center()
-                .gap(px(6.))
-                .flex_wrap()
-                .child(model_pills)
-                .child(
-                    div().w(px(148.)).flex_shrink_0().child(
-                        Input::new(&app.organize_model_input)
-                            .h(px(26.))
-                            .cleanable(true)
-                            .aria_label("自定义模型名称"),
-                    ),
-                ),
-        );
-
-    let effort_col = if let Some(ag) = selected_agent {
-        if ag.supports_effort && ag.efforts.len() > 1 {
-            let cur_eff = req
-                .effort
-                .as_deref()
-                .unwrap_or(ag.default_effort.as_str());
-            let sel_idx = ag
-                .efforts
-                .iter()
-                .position(|e| e == cur_eff)
-                .unwrap_or(0);
-            let efforts_vec = ag.efforts.clone();
-            let mut bar = TabBar::new("org-effort-tabs")
-                .segmented()
-                .selected_index(sel_idx);
-            for e in &ag.efforts {
-                bar = bar.child(Tab::new().label(effort_label_zh(e)));
+                v_flex()
+                    .flex_shrink_0()
+                    .gap(px(6.))
+                    .child(section_label("思考强度"))
+                    .child(
+                        div()
+                            .h(px(28.))
+                            .px(px(10.))
+                            .rounded(px(7.))
+                            .bg(rgb(pal().bg_well))
+                            .flex()
+                            .items_center()
+                            .text_size(px(FONT_CAPTION))
+                            .text_color(rgb(pal().ink_muted))
+                            .child("该 CLI 不支持切换强度"),
+                    )
             }
-            v_flex()
-                .flex_shrink_0()
-                .gap(px(6.))
-                .child(section_label("思考强度"))
-                .child(bar.on_click(cx.listener(move |this, idx: &usize, _, cx| {
-                    if let Some(eff) = efforts_vec.get(*idx) {
-                        this.set_organize_effort(Some(eff.clone()), cx);
-                    }
-                })))
         } else {
             v_flex()
-                .flex_shrink_0()
-                .gap(px(6.))
-                .child(section_label("思考强度"))
-                .child(
-                    div()
-                        .h(px(28.))
-                        .px(px(10.))
-                        .rounded(px(7.))
-                        .bg(rgb(pal().bg_well))
-                        .flex()
-                        .items_center()
-                        .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(pal().ink_muted))
-                        .child("该 CLI 不支持切换强度"),
-                )
-        }
-    } else {
+        };
+
         v_flex()
+            .w_full()
+            .gap(px(10.))
+            .child(
+                v_flex()
+                    .gap(px(6.))
+                    .child(section_label("选择本地 CLI Agent（复用现有登录态）"))
+                    .child(agent_row),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(12.))
+                    .flex_wrap()
+                    .child(model_col)
+                    .child(effort_col),
+            )
+            .into_any_element()
     };
 
     // 3) Scope & Sources well
@@ -597,7 +848,7 @@ fn render_config_body(
 
         let mut card = tonal_well()
             .bg(rgb(if prev.will_truncate {
-                0xfffbeb
+                pal().ochre_soft
             } else {
                 pal().indigo_wash
             }))
@@ -615,7 +866,7 @@ fn render_config_body(
                             .text_size(px(FONT_MONO_META))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(if prev.will_truncate {
-                                0x92400e
+                                pal().ochre
                             } else {
                                 pal().indigo_active
                             }))
@@ -648,9 +899,9 @@ fn render_config_body(
                     .h(px(5.))
                     .rounded_full()
                     .bg(rgb(if prev.will_truncate {
-                        0xfde68a
+                        pal().ochre_subtle_border
                     } else {
-                        0xdbe3ff
+                        pal().indigo_tint_strong
                     }))
                     .overflow_hidden()
                     .child(
@@ -762,22 +1013,8 @@ fn render_config_body(
     let mut body = v_flex()
         .w_full()
         .gap(px(12.))
-        .child(
-            v_flex()
-                .gap(px(6.))
-                .child(section_label("选择本地 CLI Agent（复用现有登录态）"))
-                .child(agent_row),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .items_start()
-                .justify_between()
-                .gap(px(12.))
-                .flex_wrap()
-                .child(model_col)
-                .child(effort_col),
-        )
+        .child(engine_row)
+        .child(engine_section)
         .child(scope_well)
         .child(preview_box);
 
@@ -792,13 +1029,19 @@ fn render_config_footer(
     app: &MemoryRecallApp,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    let selected_avail = app
-        .snapshot
-        .cli_agents
-        .iter()
-        .find(|a| a.id == app.organize_req.agent_id)
-        .map(|a| a.available)
-        .unwrap_or(false);
+    let selected_avail = if app.organize_use_builtin {
+        app.snapshot
+            .config
+            .resolve_ai_config(app.organize_ai_config_id.as_deref())
+            .is_some_and(|c| c.config.is_ready())
+    } else {
+        app.snapshot
+            .cli_agents
+            .iter()
+            .find(|a| a.id == app.organize_req.agent_id)
+            .map(|a| a.available)
+            .unwrap_or(false)
+    };
     let has_content = app
         .organize_preview
         .as_ref()
@@ -807,9 +1050,15 @@ fn render_config_footer(
     let can_run = selected_avail && has_content && !app.active_project.is_empty();
 
     let left_note = if !selected_avail {
-        "所选 Agent CLI 未在本机检测到，请切换已安装的 CLI。".to_string()
+        if app.organize_use_builtin {
+            "请先配置并补全一个可用的内置模型 API，或切换至本机 CLI Agent。".to_string()
+        } else {
+            "所选 Agent CLI 未在本机检测到，请切换已安装的 CLI 或使用内置模型 API。".to_string()
+        }
     } else if !has_content {
         "当前范围无可用素材，请放宽时间范围或勾选原生记忆。".to_string()
+    } else if app.organize_use_builtin {
+        "仅发送脱敏摘要至所选模型 API，不执行本机命令或修改源码。".to_string()
     } else {
         "仅在只读沙箱中读取脱敏摘要，偏好已自动保存。".to_string()
     };
@@ -870,25 +1119,48 @@ fn render_running_body(
         .map(|p| p.message.as_str())
         .unwrap_or("正在准备脱敏摘要与原生记忆…");
 
-    let agent_label = app
-        .snapshot
-        .cli_agents
-        .iter()
-        .find(|a| a.id == app.organize_req.agent_id)
-        .map(|a| a.label.as_str())
-        .unwrap_or(app.organize_req.agent_id.as_str());
-    let model_label = app
-        .organize_req
-        .model
-        .as_deref()
-        .filter(|s| !s.is_empty() && *s != "default")
-        .unwrap_or("默认模型");
-    let eff_label = app
-        .organize_req
-        .effort
-        .as_deref()
-        .map(effort_label_zh)
-        .unwrap_or("中");
+    let (agent_label, model_label, eff_label): (String, String, &'static str) =
+        if app.organize_use_builtin {
+            if let Some(item) = app
+                .snapshot
+                .config
+                .resolve_ai_config(app.organize_ai_config_id.as_deref())
+            {
+                (
+                    format!("内置 API · {}", item.name),
+                    item.config.model.clone(),
+                    item.config
+                        .reasoning_level
+                        .as_effort_str()
+                        .map(effort_label_zh)
+                        .unwrap_or("默认"),
+                )
+            } else {
+                ("内置模型 API".to_string(), "默认模型".to_string(), "默认")
+            }
+        } else {
+            let ag_lbl = app
+                .snapshot
+                .cli_agents
+                .iter()
+                .find(|a| a.id == app.organize_req.agent_id)
+                .map(|a| a.label.clone())
+                .unwrap_or_else(|| app.organize_req.agent_id.clone());
+            let mod_lbl = app
+                .organize_req
+                .model
+                .as_deref()
+                .filter(|s| !s.is_empty() && *s != "default")
+                .unwrap_or("默认模型")
+                .to_string();
+            let ef_lbl = app
+                .organize_req
+                .effort
+                .as_deref()
+                .map(effort_label_zh)
+                .unwrap_or("中");
+            (ag_lbl, mod_lbl, ef_lbl)
+        };
     let est_in = app
         .organize_preview
         .as_ref()
@@ -1165,7 +1437,11 @@ fn render_result_body(
                                     .text_color(rgb(pal().ok))
                                     .child(format!(
                                         "{} 整理完成（{} 张记忆卡）",
-                                        agent_short_name(&res.agent_id),
+                                        if let Some(prov) = res.agent_id.strip_prefix("builtin:") {
+                                            format!("内置 API ({prov})")
+                                        } else {
+                                            agent_short_name(&res.agent_id).to_string()
+                                        },
                                         res.cards.len()
                                     )),
                             ),

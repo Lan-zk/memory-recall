@@ -100,7 +100,7 @@ pub struct EventRecord {
     pub meta_json: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SessionRecord {
     pub session_id: String,
     pub source: String,
@@ -117,6 +117,14 @@ pub struct SessionRecord {
     pub is_private: bool,
     pub origin_path: String,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub is_subagent: bool,
+    #[serde(default)]
+    pub parent_session_id: String,
+    #[serde(default)]
+    pub handoff_state: String,
+    #[serde(default)]
+    pub has_human_turns: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,6 +144,10 @@ pub struct SessionFilter {
     pub until_epoch: Option<i64>,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
+    #[serde(default)]
+    pub include_subagents: bool,
+    #[serde(default)]
+    pub handoff_first: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

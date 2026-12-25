@@ -1157,6 +1157,16 @@ pub fn count_wired_agents(agents: &[AgentConnectStatus]) -> (usize, usize) {
     (wired, detected)
 }
 
+/// Map a session's computed `handoff_state` to a compact badge label and semantic pill tone.
+pub fn handoff_state_badge(state: &str) -> Option<(&'static str, crate::theme::PillTone)> {
+    use crate::theme::PillTone;
+    match state.trim() {
+        "active" => Some(("进行中", PillTone::Ok)),
+        "interrupted" => Some(("疑似中断", PillTone::Ochre)),
+        _ => None,
+    }
+}
+
 /// Returns `(label, has_connected_agent, has_cached_l0_or_l1)`.
 pub fn overall_cache_readiness(
     agents: &[AgentConnectStatus],
@@ -1223,10 +1233,23 @@ mod tests {
             is_private: false,
             origin_path: String::new(),
             tags: vec![],
+            ..Default::default()
         };
         let items = build_palette_items("bigram", &[s]);
         assert_eq!(items.len(), 1);
         assert!(matches!(items[0].action, PaletteAction::OpenSession(_)));
+    }
+
+    #[test]
+    fn handoff_state_badge_maps_priority_states() {
+        use crate::theme::PillTone;
+        assert_eq!(handoff_state_badge("active"), Some(("进行中", PillTone::Ok)));
+        assert_eq!(
+            handoff_state_badge("interrupted"),
+            Some(("疑似中断", PillTone::Ochre))
+        );
+        assert_eq!(handoff_state_badge("normal"), None);
+        assert_eq!(handoff_state_badge(""), None);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+pub mod ai_settings;
 pub mod connect;
 pub mod conversations;
 pub mod organize;

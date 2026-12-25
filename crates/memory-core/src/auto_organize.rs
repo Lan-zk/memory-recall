@@ -13,14 +13,18 @@ use std::time::SystemTime;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{AppConfig, AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeScope, MemoryHome};
+use crate::ai_provider::{invoke_builtin_llm, AiConfig, AiConfigItem, BuiltinLlmResponse};
+use crate::config::{
+    AppConfig, AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeScope, MemoryHome, OrganizeEngine,
+};
 use crate::db::MemoryDb;
 use crate::distill::{is_candidate_noise, is_xml_noise};
 use crate::error::{MemoryError, Result};
 use crate::memory_mgr::{invalidate_memory, read_l0, write_l0};
 use crate::organizer::{
-    detect_cli_agents, run_agent_organize_inner, spawn_cli_runner, CliAgentInfo, CliCommandSpec,
-    CliRunnerOutput, OrganizeProgress, OrganizeRequest, OrganizeWriteMode,
+    detect_cli_agents, run_agent_organize_inner, run_builtin_organize_inner, spawn_cli_runner,
+    CliAgentInfo, CliCommandSpec, CliRunnerOutput, OrganizeFailure, OrganizeProgress,
+    OrganizeRequest, OrganizeResult, OrganizeWriteMode,
 };
 use crate::text::{is_noise_project_path, now_iso_and_epoch};
 
@@ -556,6 +560,8 @@ pub fn is_quota_or_auth_error(msg: &str) -> bool {
         "exceeded your current",
         "usage limit",
         "limit reached",
+        "resource_exhausted",
+        "permission_denied",
     ];
     if PATTERNS.iter().any(|p| lower.contains(p)) {
         return true;
@@ -668,7 +674,7 @@ where
         since_native_mtime,
     };
 
-    match run_agent_organize_inner(
+    let outcome = run_agent_organize_inner(
         db,
         &req,
         agent,
@@ -677,8 +683,146 @@ where
         cancel,
         runner,
         on_progress,
-    ) {
-        Ok(Ok((_res, run_rec))) => {
+    )?;
+    finalize_auto_organize_outcome(
+        db,
+        home,
+        config,
+        &target.project,
+        prev_wm,
+        usage,
+        candidates,
+        now_epoch,
+        outcome,
+    )
+}
+
+/// Run one autonomous incremental organize tick using the built-in pure-Rust HTTP LLM provider
+/// with an injectable invoker (for deterministic tests without external network calls).
+#[allow(clippy::too_many_arguments)]
+pub fn run_auto_organize_tick_with_builtin_invoker<I, F>(
+    db: &MemoryDb,
+    home: &MemoryHome,
+    config: &AppConfig,
+    ai_item: &AiConfigItem,
+    now_epoch: i64,
+    cancel: Arc<AtomicBool>,
+    invoker: I,
+    on_progress: F,
+) -> Result<AutoOrganizeTickReport>
+where
+    I: FnOnce(&AiConfig, &str, &str, Arc<AtomicBool>) -> Result<BuiltinLlmResponse>,
+    F: FnMut(OrganizeProgress),
+{
+    let (usage, candidates, early_skip, early_quota_pause) =
+        precheck_auto_tick(db, config, now_epoch)?;
+    if let Some(reason) = early_skip {
+        return Ok(AutoOrganizeTickReport {
+            mode: config.auto_organize.mode,
+            skipped_reason: Some(reason),
+            usage,
+            candidates,
+            executed_run: None,
+            quota_paused: early_quota_pause,
+        });
+    }
+
+    let Some(_lock) = try_acquire_organize_lock(home)? else {
+        return Ok(AutoOrganizeTickReport {
+            mode: config.auto_organize.mode,
+            skipped_reason: Some("organize lock busy".to_string()),
+            usage,
+            candidates,
+            executed_run: None,
+            quota_paused: None,
+        });
+    };
+
+    let Some(target) = candidates.iter().find(|c| c.eligible).cloned() else {
+        return Ok(AutoOrganizeTickReport {
+            mode: config.auto_organize.mode,
+            skipped_reason: Some("no eligible projects".to_string()),
+            usage,
+            candidates,
+            executed_run: None,
+            quota_paused: None,
+        });
+    };
+
+    let prev_wm = get_organize_watermark(db, &target.project)?;
+    let since_event_id = prev_wm
+        .as_ref()
+        .map(|w| w.last_event_id)
+        .filter(|&id| id > 0);
+    let since_native_mtime = prev_wm
+        .as_ref()
+        .map(|w| w.last_native_mtime)
+        .filter(|&m| m > 0);
+
+    let first_run_days = config.auto_organize.recent_active_days.max(30);
+    let req = OrganizeRequest {
+        project_key: target.project.clone(),
+        agent_id: format!("builtin:{}", ai_item.config.provider.as_str()),
+        model: Some(ai_item.config.model.clone()),
+        effort: ai_item
+            .config
+            .reasoning_level
+            .as_effort_str()
+            .map(str::to_string),
+        days: if since_event_id.is_some() {
+            None
+        } else {
+            Some(first_run_days)
+        },
+        sources: Vec::new(),
+        max_sessions: 30,
+        token_cap: config.auto_organize.per_run_token_cap.max(1024),
+        generate_brief: true,
+        extract_memories: true,
+        check_obsolete: true,
+        write_mode: OrganizeWriteMode::DirectApply,
+        include_native_memories: true,
+        since_event_id,
+        since_native_mtime,
+    };
+
+    let outcome = run_builtin_organize_inner(
+        db,
+        &req,
+        ai_item,
+        "auto",
+        now_epoch,
+        cancel,
+        invoker,
+        on_progress,
+    )?;
+    finalize_auto_organize_outcome(
+        db,
+        home,
+        config,
+        &target.project,
+        prev_wm,
+        usage,
+        candidates,
+        now_epoch,
+        outcome,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_auto_organize_outcome(
+    db: &MemoryDb,
+    home: &MemoryHome,
+    config: &AppConfig,
+    project: &str,
+    prev_wm: Option<OrganizeWatermarkRecord>,
+    usage: DailyOrganizeUsage,
+    candidates: Vec<ProjectDeltaCandidate>,
+    now_epoch: i64,
+    outcome: std::result::Result<(OrganizeResult, OrganizeRunRecord), OrganizeFailure>,
+) -> Result<AutoOrganizeTickReport> {
+    match outcome {
+        Ok((_res, run_rec)) => {
             let updated_usage = get_daily_organize_usage(db, &config.auto_organize, now_epoch)?;
             Ok(AutoOrganizeTickReport {
                 mode: config.auto_organize.mode,
@@ -689,10 +833,10 @@ where
                 quota_paused: None,
             })
         }
-        Ok(Err(failure)) => {
+        Err(failure) => {
             let (now_iso, _) = now_iso_and_epoch();
             let base_wm = prev_wm.unwrap_or_else(|| OrganizeWatermarkRecord {
-                project: target.project.clone(),
+                project: project.to_string(),
                 last_event_id: 0,
                 last_event_epoch: 0,
                 last_native_mtime: 0,
@@ -766,12 +910,14 @@ where
                 quota_paused: None,
             })
         }
-        Err(e) => Err(e),
     }
 }
 
-/// Detect the configured (or highest-priority available) CLI agent and execute one
+/// Honor `AppConfig.organize_engine` (`Auto` / `BuiltinApi` / `LocalCli`) and execute one
 /// autonomous incremental organize tick.
+///
+/// In `Auto` mode, uses the ready default built-in API profile when configured and falls back
+/// seamlessly to the local coding-agent CLI runner otherwise.
 pub fn run_auto_organize_tick<F>(
     db: &MemoryDb,
     home: &MemoryHome,
@@ -794,6 +940,60 @@ where
             executed_run: None,
             quota_paused: early_quota_pause,
         });
+    }
+
+    match config.organize_engine {
+        OrganizeEngine::BuiltinApi => {
+            let Some(item) = config.default_ai_config() else {
+                return Ok(AutoOrganizeTickReport {
+                    mode: config.auto_organize.mode,
+                    skipped_reason: Some("no built-in AI model profile configured".to_string()),
+                    usage,
+                    candidates,
+                    executed_run: None,
+                    quota_paused: None,
+                });
+            };
+            if !item.config.is_ready() {
+                return Ok(AutoOrganizeTickReport {
+                    mode: config.auto_organize.mode,
+                    skipped_reason: Some(format!(
+                        "built-in AI profile `{}` is incomplete (missing endpoint, model, or API key)",
+                        item.name
+                    )),
+                    usage,
+                    candidates,
+                    executed_run: None,
+                    quota_paused: None,
+                });
+            }
+            return run_auto_organize_tick_with_builtin_invoker(
+                db,
+                home,
+                config,
+                item,
+                now_epoch,
+                cancel,
+                invoke_builtin_llm,
+                on_progress,
+            );
+        }
+        OrganizeEngine::Auto => {
+            if let Some(item) = config.ready_default_ai_config() {
+                return run_auto_organize_tick_with_builtin_invoker(
+                    db,
+                    home,
+                    config,
+                    item,
+                    now_epoch,
+                    cancel,
+                    invoke_builtin_llm,
+                    on_progress,
+                );
+            }
+            // No ready built-in API profile configured — fall back seamlessly to Local CLI.
+        }
+        OrganizeEngine::LocalCli => {}
     }
 
     let Some(agent) = resolve_auto_organize_agent(&config.auto_organize) else {

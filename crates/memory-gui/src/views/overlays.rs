@@ -698,8 +698,8 @@ pub fn open_remember_modal(
                     .py(px(4.))
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(if active { 0x6366f1 } else { pal().border }))
-                    .bg(rgb(if active { 0xeef2ff } else { pal().bg_card }))
+                    .border_color(rgb(if active { pal().indigo_border } else { pal().border }))
+                    .bg(rgb(if active { pal().indigo_wash } else { pal().bg_card }))
                     .text_color(rgb(if active { pal().indigo_active } else { pal().ink_2 }))
                     .text_size(px(FONT_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
@@ -723,8 +723,8 @@ pub fn open_remember_modal(
                     .py(px(4.))
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(if !is_global { 0x6366f1 } else { pal().border }))
-                    .bg(rgb(if !is_global { 0xeef2ff } else { pal().bg_card }))
+                    .border_color(rgb(if !is_global { pal().indigo_border } else { pal().border }))
+                    .bg(rgb(if !is_global { pal().indigo_wash } else { pal().bg_card }))
                     .text_color(rgb(if !is_global { pal().indigo_active } else { pal().ink_2 }))
                     .text_size(px(FONT_CAPTION))
                     .cursor_pointer()
@@ -740,8 +740,8 @@ pub fn open_remember_modal(
                     .py(px(4.))
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(if is_global { 0x6366f1 } else { pal().border }))
-                    .bg(rgb(if is_global { 0xeef2ff } else { pal().bg_card }))
+                    .border_color(rgb(if is_global { pal().indigo_border } else { pal().border }))
+                    .bg(rgb(if is_global { pal().indigo_wash } else { pal().bg_card }))
                     .text_color(rgb(if is_global { pal().indigo_active } else { pal().ink_2 }))
                     .text_size(px(FONT_CAPTION))
                     .cursor_pointer()
@@ -830,6 +830,7 @@ pub fn open_remember_modal(
 
         dialog
             .w(px(540.))
+            .bg(rgb(pal().bg_card))
             .title(
                 div()
                     .text_size(px(FONT_CARD_TITLE))
@@ -908,6 +909,7 @@ pub fn open_text_preview_modal(
         let copy_inner = copy_val.clone();
         dialog
             .w(px(580.))
+            .bg(rgb(pal().bg_card))
             .title(
                 div()
                     .text_size(px(FONT_CARD_TITLE))
@@ -1091,6 +1093,7 @@ pub fn open_uninstall_confirm_modal(
         let app_confirm = app_entity.clone();
         dialog
             .w(px(520.))
+            .bg(rgb(pal().bg_card))
             .title(
                 div()
                     .text_size(px(FONT_CARD_TITLE))

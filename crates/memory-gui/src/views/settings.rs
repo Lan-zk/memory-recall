@@ -27,6 +27,7 @@ use crate::theme::{
     ThemePreference, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_BODY, FONT_MONO_META,
     FONT_PAGE_TITLE, FONT_UI_SM, MONO_FONT,
 };
+use crate::views::ai_settings::render_ai_models_card;
 use memory_core::{AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeScope};
 
 pub fn render_settings_view(
@@ -70,6 +71,7 @@ pub fn render_settings_view(
         ));
 
     let appearance_card = render_appearance_card(app, cx);
+    let ai_models_card = render_ai_models_card(app, compact, cx);
     let adapters_card = render_adapters_card(app, compact, cx);
     let custom_import_card = render_custom_source_card(app, cx);
     let privacy_card = render_privacy_card(app, cx);
@@ -105,8 +107,10 @@ pub fn render_settings_view(
                 .gap(px(14.))
                 .overflow_y_scroll()
                 .track_scroll(&app.settings_scroll_handle)
-                // NOTE: child order matters — `AUTO_CARD_SCROLL_IX` (= 4) targets `auto_card`.
+                // NOTE: child order matters — `AI_CARD_SCROLL_IX` (= 1) targets `ai_models_card`,
+                // `AUTO_CARD_SCROLL_IX` (= 5) targets `auto_card`.
                 .child(appearance_card)
+                .child(ai_models_card)
                 .child(adapters_card)
                 .child(custom_import_card)
                 .child(split_row)
@@ -157,8 +161,8 @@ fn render_appearance_card(
                         .selected_index(pref.index())
                         .flex_shrink_0()
                         .child(Tab::new().label("跟随系统"))
-                        .child(Tab::new().label("浅色云母"))
-                        .child(Tab::new().label("深色曜石"))
+                        .child(Tab::new().label("浅色"))
+                        .child(Tab::new().label("深色"))
                         .on_click(cx.listener(|this, idx: &usize, window, cx| {
                             this.set_theme_preference(ThemePreference::from_index(*idx), window, cx);
                         })),
@@ -387,7 +391,7 @@ fn render_auto_organize_card(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
-                        .child("新对话积累后，由本机 CLI Agent 在后台增量更新简报与记忆"),
+                        .child("新对话积累后，按上方所选整理引擎（内置 API 或本机 CLI）在后台增量更新简报与记忆"),
                 ),
         )
         .child(

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::ai_provider::AiConfigItem;
 use crate::error::{MemoryError, Result};
 
 pub const MEMORY_RECALL_HOME_ENV: &str = "MEMORY_RECALL_HOME";
@@ -249,6 +250,19 @@ impl Default for UiPreferences {
     }
 }
 
+/// Selects which organizer execution engine runs memory curation.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OrganizeEngine {
+    /// Uses BuiltinApi if a ready default API profile is configured, else falls back to LocalCli.
+    #[default]
+    Auto,
+    /// Always use the built-in pure-Rust HTTP LLM provider.
+    BuiltinApi,
+    /// Always use a local coding-agent CLI binary (claude / codex / opencode / dsh).
+    LocalCli,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
@@ -275,6 +289,12 @@ pub struct AppConfig {
     pub organize: OrganizePreferences,
     #[serde(default)]
     pub auto_organize: AutoOrganizeConfig,
+    #[serde(default)]
+    pub ai_configs: Vec<AiConfigItem>,
+    #[serde(default)]
+    pub organize_engine: OrganizeEngine,
+    #[serde(default)]
+    pub default_ai_config_id: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -292,7 +312,72 @@ impl Default for AppConfig {
             hook_enabled_agents: Vec::new(),
             organize: OrganizePreferences::default(),
             auto_organize: AutoOrganizeConfig::default(),
+            ai_configs: Vec::new(),
+            organize_engine: OrganizeEngine::default(),
+            default_ai_config_id: None,
         }
+    }
+}
+
+impl AppConfig {
+    /// Resolve the default built-in AI profile configured on `AppConfig`.
+    ///
+    /// Priority:
+    /// 1. `default_ai_config_id` matching an entry in `ai_configs`
+    /// 2. First entry with `is_default == true`
+    /// 3. First entry in `ai_configs`
+    pub fn default_ai_config(&self) -> Option<&AiConfigItem> {
+        if let Some(id) = self
+            .default_ai_config_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(found) = self.ai_configs.iter().find(|c| c.id == id) {
+                return Some(found);
+            }
+        }
+        if let Some(found) = self.ai_configs.iter().find(|c| c.is_default) {
+            return Some(found);
+        }
+        self.ai_configs.first()
+    }
+
+    /// Resolve a built-in AI profile by explicit `config_id`, falling back to [`Self::default_ai_config`].
+    pub fn resolve_ai_config(&self, config_id: Option<&str>) -> Option<&AiConfigItem> {
+        if let Some(id) = config_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(found) = self.ai_configs.iter().find(|c| c.id == id) {
+                return Some(found);
+            }
+        }
+        self.default_ai_config()
+    }
+
+    /// Return the default built-in AI profile only when it is ready to execute HTTP requests
+    /// (has endpoint, model, and API key if required by the provider).
+    pub fn ready_default_ai_config(&self) -> Option<&AiConfigItem> {
+        if let Some(id) = self
+            .default_ai_config_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Some(found) = self
+                .ai_configs
+                .iter()
+                .find(|c| c.id == id && c.config.is_ready())
+            {
+                return Some(found);
+            }
+        }
+        if let Some(found) = self
+            .ai_configs
+            .iter()
+            .find(|c| c.is_default && c.config.is_ready())
+        {
+            return Some(found);
+        }
+        self.ai_configs.iter().find(|c| c.config.is_ready())
     }
 }
 

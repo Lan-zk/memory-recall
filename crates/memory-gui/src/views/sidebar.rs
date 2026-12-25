@@ -1,7 +1,7 @@
 //! Persistent left navigation rail and symmetric 28px bottom status bar.
 //!
 //! Visual hierarchy rules:
-//! - Recessed chrome (`#E0E8F1`), zero bordered unselected items.
+//! - Single-layer frosted chrome (inherited from outer root), zero bordered unselected items.
 //! - Plain tabular muted numerals for routine counts (no pill soup); tinted pills
 //!   reserved strictly for attention badges (`待审 N`).
 //! - Compact vertical rhythm fits 8 recent projects + "全部 N 个项目…" + all 6 sources
@@ -390,7 +390,6 @@ pub fn render_sidebar(
         .w(width)
         .h_full()
         .flex_shrink_0()
-        .bg(rgba(pal().sidebar_rgba))
         .pt(px(8.))
         .px(px(10.))
         .pb(px(8.))
@@ -487,7 +486,7 @@ pub fn render_sidebar(
             v_flex()
                 .pt(px(6.))
                 .border_t_1()
-                .border_color(rgb(pal().border))
+                .border_color(rgba(pal().chrome_border_rgba))
                 .gap(px(1.))
                 .child(nav_row(
                     "nav-connect",

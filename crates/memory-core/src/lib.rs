@@ -2,6 +2,7 @@
 //! read-only SQL console, markdown sync, and agent connect engine for `memory-recall`.
 
 pub mod adapters;
+pub mod ai_provider;
 pub mod auto_organize;
 pub mod config;
 pub mod connect;
@@ -24,17 +25,26 @@ pub mod watcher;
 
 pub use adapters::generic::{discover_by_needle, NeedleMatch};
 pub use adapters::{AdapterRoots, NativeMemoryRoots};
+pub use ai_provider::{
+    default_endpoint_for_provider, discover_and_import_dbx_configs, fetch_ai_models,
+    invoke_builtin_llm, mask_api_key, merge_ai_configs, parse_dbx_ai_configs_json,
+    redact_ai_error, resolve_completion_endpoint, resolve_model_list_endpoint, test_ai_connection,
+    uses_anthropic_messages_api, AiApiStyle, AiAuthMethod, AiConfig, AiConfigItem,
+    AiConnectionTestResult, AiModelListItem, AiProvider, AiReasoningLevel, BuiltinLlmResponse,
+    DbxImportReport, DEFAULT_MAX_RETRIES, MAX_MAX_RETRIES,
+};
 pub use auto_organize::{
     evaluate_auto_organize_candidates, get_daily_organize_usage, get_organize_watermark,
     is_quota_or_auth_error, list_organize_runs, rollback_organize_run_brief,
-    run_auto_organize_tick, run_auto_organize_tick_with_runner, try_acquire_organize_lock,
-    AutoOrganizeTickReport, DailyOrganizeUsage, OrganizeLockGuard, OrganizeRunRecord,
-    OrganizeWatermarkRecord, ProjectDeltaCandidate,
+    run_auto_organize_tick, run_auto_organize_tick_with_builtin_invoker,
+    run_auto_organize_tick_with_runner, try_acquire_organize_lock, AutoOrganizeTickReport,
+    DailyOrganizeUsage, OrganizeLockGuard, OrganizeRunRecord, OrganizeWatermarkRecord,
+    ProjectDeltaCandidate,
 };
 pub use config::{
     atomic_write, backup_file, configure_background_command, AppConfig, AutoOrganizeConfig,
     AutoOrganizeMode, AutoOrganizeScope, CustomProjectConfig, CustomSourceConfig, MemoryHome,
-    OrganizePreferences, UiPreferences,
+    OrganizeEngine, OrganizePreferences, UiPreferences,
 };
 pub use connect::{
     apply_mcp_patch, detect_agents, format_hook_command, format_hook_command_for,
@@ -58,10 +68,11 @@ pub use native_memories::{
 };
 pub use organizer::{
     build_cli_command_spec, build_organize_prompt, detect_cli_agents, parse_agent_organize_output,
-    preview_organize_scope, run_agent_organize, run_agent_organize_with_runner, CliAgentInfo,
-    CliCommandSpec, CliLaunchKind, CliRunnerOutput, OrganizePreview, OrganizeProgress,
-    OrganizeRequest, OrganizeResult, OrganizeStage, OrganizeWriteMode, OrganizedCardPreview,
-    ParsedOrganizeCard, ParsedOrganizeOutput,
+    preview_organize_scope, run_agent_organize, run_agent_organize_with_runner,
+    run_builtin_organize, run_builtin_organize_with_invoker, run_organize_with_config,
+    CliAgentInfo, CliCommandSpec, CliLaunchKind, CliRunnerOutput, OrganizePreview,
+    OrganizeProgress, OrganizeRequest, OrganizeResult, OrganizeStage, OrganizeWriteMode,
+    OrganizedCardPreview, ParsedOrganizeCard, ParsedOrganizeOutput,
 };
 pub use redact::{contains_secret, redact_secrets, redact_with_count};
 pub use sql_exec::{describe_schema, execute_readonly_sql, DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT};
