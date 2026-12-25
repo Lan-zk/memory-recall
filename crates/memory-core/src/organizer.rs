@@ -40,7 +40,10 @@ const AUTO_APPLY_ACTIVE_CONFIDENCE: f32 = 0.70;
 const AUTO_APPLY_MIN_CONTENT_CHARS: usize = 12;
 const AUTO_LOAD_MAX_CARDS: usize = 12;
 const AUTO_LOAD_MAX_TOKENS: usize = 2_800;
-const MIN_L0_BRIEF_CHARS: usize = 40;
+const MIN_L0_BRIEF_CHARS: usize = 20;
+const MAX_L0_BRIEF_CHARS: usize = 800;
+const CLAUDE_ORGANIZE_SYSTEM_PROMPT: &str =
+    "你是精准的软件工程记忆整理器。仅依据输入脱敏摘要输出严格 JSON，禁止调用工具或输出额外解释。";
 
 /// How a detected CLI executable should be launched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -768,6 +771,9 @@ pub fn build_cli_command_spec(
         "claude" => {
             agent_args.extend([
                 "-p".to_string(),
+                "--safe-mode".to_string(),
+                "--system-prompt".to_string(),
+                CLAUDE_ORGANIZE_SYSTEM_PROMPT.to_string(),
                 "--no-session-persistence".to_string(),
                 "--tools".to_string(),
                 String::new(),
@@ -886,8 +892,20 @@ pub fn build_organize_prompt(
     ));
     out.push_str("## 输出格式（严格 JSON，使用中文）\n");
     out.push_str(
-        "```json\n{\n  \"brief\": \"<= 6 行项目速览（技术栈、关键目录/命令、核心约定、当前主线）；若 generate_brief=false 或信息不足则返回 null\",\n  \"cards\": [\n    {\n      \"kind\": \"decision | rule | pitfall\",\n      \"title\": \"简短标题（6-28字）\",\n      \"content\": \"可复用结论与依据（禁止密钥、禁止 skill 注入或复述套话）\",\n      \"confidence\": 0.85,\n      \"evidence_event_ids\": [123],\n      \"supersedes_memory_id\": \"可选：若本条决策明确替代某条现有 L1 记忆，填入其 ID，否则为 null\"\n    }\n  ],\n  \"obsolete_memory_ids\": [\"已过时或被新决策替代的现有记忆 ID\"]\n}\n```\n\n",
+        "```json\n{\n  \"brief\": \"0-Hop 高频热缓存（<=250 tokens / <=600 字，最多 4 行，每行必须附 [ev:<id>] 或 [native:<agent>]）；若 generate_brief=false 或无高复用硬事实则返回 null\",\n  \"cards\": [\n    {\n      \"kind\": \"decision | rule | pitfall\",\n      \"title\": \"简短标题（6-28字）\",\n      \"content\": \"可复用结论与依据（禁止密钥、禁止 skill 注入或复述套话）\",\n      \"confidence\": 0.85,\n      \"evidence_event_ids\": [123],\n      \"supersedes_memory_id\": \"可选：若本条决策明确替代某条现有 L1 记忆，填入其 ID，否则为 null\"\n    }\n  ],\n  \"obsolete_memory_ids\": [\"已过时或被新决策替代的现有记忆 ID\"]\n}\n```\n\n",
     );
+    out.push_str("## L0 热缓存规则（`brief` 仅限 0-Hop 高频硬事实）\n");
+    out.push_str("只允许保留以下 **4 类高复用持久槽位**，每类最多 1 行精炼结论，每行必须附 `[ev:<id>]`（或 `[native:<agent>]`），总计 `<= 250 tokens` / `<= 600 chars`：\n");
+    out.push_str("1. 构建/运行硬前提（非显而易见且不按此跑必失败：特定 JDK、私仓、`settings.xml`、特殊启动命令）\n");
+    out.push_str("2. 查证与联调入口（查 SDK/查库工具、真实环境/易混淆库避坑）\n");
+    out.push_str("3. 不可违背的项目红线（禁止自动写库/DDL、禁止自动 MR、只读目录等）\n");
+    out.push_str("4. 跨会话稳定的核心业务/架构口径（仅稳定共识，不写单次临时修 bug 细节）\n\n");
+    out.push_str("**严禁写入 `brief`**：\n");
+    out.push_str("- 目录路径、语言框架等看仓库即知的废话\n");
+    out.push_str("- 通用个人沟通偏好（属全局偏好）\n");
+    out.push_str("- 当前工作树、分支名、commit hash、单次任务进度（属项目接力台 Handoff）\n");
+    out.push_str("- 与 L1 卡片重复的具体类名/字段细节\n");
+    out.push_str("- 若暂无高复用持久硬事实，必须返回 `\"brief\": null`（宁缺毋滥，绝不硬凑）。\n\n");
     out.push_str("约束：\n");
     out.push_str("- 只能引用摘要中真实出现的 `event:<id>`。\n");
     out.push_str("- 忽略 skill 注入提示、Agent 复述确认话术、临时 git/build 状态日志。\n");
@@ -1213,7 +1231,8 @@ pub(crate) struct OrganizeFailure {
 
 fn is_valid_l0_brief(brief: &str) -> bool {
     let trimmed = brief.trim();
-    if trimmed.chars().count() < MIN_L0_BRIEF_CHARS {
+    let char_count = trimmed.chars().count();
+    if !(MIN_L0_BRIEF_CHARS..=MAX_L0_BRIEF_CHARS).contains(&char_count) {
         return false;
     }
     if trimmed.starts_with('{') || trimmed.starts_with('[') || trimmed.starts_with("```") {
@@ -1241,6 +1260,25 @@ fn is_valid_l0_brief(brief: &str) -> bool {
     ];
     if REFUSAL_PREFIXES_LOWER.iter().any(|p| lower.starts_with(p)) {
         return false;
+    }
+    const METADATA_FILLER_PREFIXES: &[&str] = &[
+        "项目：",
+        "项目:",
+        "目录：",
+        "目录:",
+        "活跃来源：",
+        "活跃来源:",
+        "已归档会话：",
+        "已归档会话:",
+    ];
+    for line in trimmed.lines() {
+        let stripped = line.trim().trim_start_matches(['-', '*', '•', ' ']);
+        if METADATA_FILLER_PREFIXES
+            .iter()
+            .any(|p| stripped.starts_with(p))
+        {
+            return false;
+        }
     }
     true
 }

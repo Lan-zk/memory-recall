@@ -1045,6 +1045,53 @@ fn session_project_by_origin_prefix(db: &MemoryDb, encoded_dir: &Path) -> Option
         .flatten()
 }
 
+fn split_container_segments(mut s: String) -> String {
+    const CONTAINERS: &[&str] = &[
+        "Dev",
+        "Projects",
+        "projects",
+        "repos",
+        "Repos",
+        "Code",
+        "code",
+        "Workspace",
+        "workspace",
+        "GitHub",
+        "Github",
+        "github",
+        "self",
+        "workFile",
+    ];
+    for name in CONTAINERS {
+        let mut out = String::with_capacity(s.len());
+        let mut i = 0usize;
+        let bytes = s.as_bytes();
+        while i < bytes.len() {
+            let rest = &s[i..];
+            if rest.starts_with(name) {
+                let left_delim = i > 0 && matches!(bytes[i - 1], b'-' | b'/');
+                let right_pos = i + name.len();
+                let right_delim = right_pos < bytes.len() && bytes[right_pos] == b'-';
+                if left_delim && right_delim {
+                    if out.ends_with('-') {
+                        out.pop();
+                        out.push('/');
+                    }
+                    out.push_str(name);
+                    out.push('/');
+                    i = right_pos + 1;
+                    continue;
+                }
+            }
+            let ch = rest.chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+        s = out;
+    }
+    s
+}
+
 fn resolve_claude_encoded_dir(
     encoded: &str,
     known_projects: &[(String, String)],
@@ -1054,12 +1101,31 @@ fn resolve_claude_encoded_dir(
         .split("--claude-worktrees-")
         .next()
         .unwrap_or(encoded);
+    let base_lower = base.to_ascii_lowercase();
+    let encoded_lower = encoded.to_ascii_lowercase();
+
     for (proj, ppath) in known_projects {
         if !ppath.is_empty() {
-            let enc = encode_claude_project_dir(ppath);
-            if enc == base || enc == encoded || base.starts_with(&format!("{enc}-")) {
+            let enc_lower = encode_claude_project_dir(ppath).to_ascii_lowercase();
+            if enc_lower == base_lower
+                || enc_lower == encoded_lower
+                || base_lower.starts_with(&format!("{enc_lower}-"))
+            {
                 return (proj.clone(), ppath.clone());
             }
+        }
+    }
+
+    // Longest-name-first suffix match so `D--home-repo` -> `home-repo` and `E--File-self-github-dbx` -> `dbx`.
+    let mut by_len: Vec<&(String, String)> = known_projects
+        .iter()
+        .filter(|(p, _)| !p.trim().is_empty())
+        .collect();
+    by_len.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    for (proj, ppath) in by_len {
+        let proj_lower = proj.trim().to_ascii_lowercase();
+        if base_lower == proj_lower || base_lower.ends_with(&format!("-{proj_lower}")) {
+            return (proj.clone(), ppath.clone());
         }
     }
 
@@ -1083,17 +1149,7 @@ fn resolve_claude_encoded_dir(
                 break;
             }
         }
-        // Only split user/parent dirs before common project containers when still un-slashed.
-        s.replace("-Dev-Github-", "/Dev/Github/")
-            .replace("-Dev-", "/Dev/")
-            .replace("-Projects-", "/Projects/")
-            .replace("-projects-", "/projects/")
-            .replace("-repos-", "/repos/")
-            .replace("-Repos-", "/Repos/")
-            .replace("-Code-", "/Code/")
-            .replace("-code-", "/code/")
-            .replace("-Workspace-", "/Workspace/")
-            .replace("-workspace-", "/workspace/")
+        split_container_segments(s)
     } else {
         base.to_string()
     };

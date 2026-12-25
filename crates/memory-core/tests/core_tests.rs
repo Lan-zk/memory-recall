@@ -1949,6 +1949,13 @@ fn organize_command_specs_cover_all_agents_and_windows_wrappers() {
     .unwrap();
     assert_eq!(spec_claude.program, "/usr/local/bin/claude");
     assert!(spec_claude.args.contains(&"-p".to_string()));
+    assert!(spec_claude.args.contains(&"--safe-mode".to_string()));
+    let sp_idx = spec_claude
+        .args
+        .iter()
+        .position(|a| a == "--system-prompt")
+        .expect("claude spec must pass --system-prompt");
+    assert!(spec_claude.args[sp_idx + 1].contains("严格 JSON"));
     assert!(spec_claude.args.contains(&"--no-session-persistence".to_string()));
     assert!(spec_claude.args.contains(&"--tools".to_string()));
     assert!(spec_claude.args.contains(&"".to_string()));
@@ -3373,4 +3380,167 @@ fn windows_claude_dir_fallback_and_opencode_wal_and_watch_dirs() {
     assert!(wal_path.exists());
     let s2 = sync_all(&db, &oc_roots, &AppConfig::default()).unwrap();
     assert_eq!(s2.total_inserted, 1);
+}
+
+#[test]
+fn bitter_lesson_l0_prompt_guard_and_windows_native_matching() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    // 1. Prompt enforces 0-Hop L0 hot cache 4 slots, forbid list, and brief:null escape hatch
+    let db = MemoryDb::open_in_memory().unwrap();
+    let now = memory_core::now_iso_and_epoch().1;
+    seed_event(
+        &db,
+        "bl-1",
+        "bl-s1",
+        "hotcache-app",
+        "/work/hotcache-app",
+        "user",
+        "Build requires JDK 17 and private settings.xml to resolve artifacts.",
+        now - 1_000,
+    );
+    let req = OrganizeRequest {
+        project_key: "hotcache-app".into(),
+        agent_id: "claude".into(),
+        write_mode: OrganizeWriteMode::DirectApply,
+        ..Default::default()
+    };
+    let preview = preview_organize_scope(&db, &req).unwrap();
+    let prompt = build_organize_prompt(&req, &preview, None, &[]);
+    assert!(prompt.contains("0-Hop 高频硬事实"));
+    assert!(prompt.contains("构建/运行硬前提"));
+    assert!(prompt.contains("查证与联调入口"));
+    assert!(prompt.contains("不可违背的项目红线"));
+    assert!(prompt.contains("跨会话稳定的核心业务/架构口径"));
+    assert!(prompt.contains("严禁写入 `brief`"));
+    assert!(prompt.contains("\"brief\": null"));
+
+    let agent = make_test_organize_agent();
+    // Metadata-filler brief must be rejected in DirectApply
+    let rej = run_agent_organize_with_runner(
+        &db,
+        &req,
+        &agent,
+        Arc::new(AtomicBool::new(false)),
+        |_spec, _c, _cb| {
+            Ok(CliRunnerOutput {
+                stdout: json!({
+                    "result": json!({
+                        "brief": "项目：hotcache-app\n目录：/work/hotcache-app\n活跃来源：claude",
+                        "cards": [],
+                        "obsolete_memory_ids": []
+                    }).to_string()
+                })
+                .to_string(),
+                exit_code: Some(0),
+                ..Default::default()
+            })
+        },
+        |_p| {},
+    )
+    .unwrap();
+    assert!(!rej.brief_applied);
+    assert!(memory_core::read_l0(&db, "hotcache-app").unwrap().is_none());
+
+    // Concise >= 20-char hot-cache entry must be accepted
+    let sharp = "构建须指定 JDK 17 + settings.xml [ev:1]";
+    assert!(sharp.chars().count() >= 20 && sharp.chars().count() < 40);
+    let acc = run_agent_organize_with_runner(
+        &db,
+        &req,
+        &agent,
+        Arc::new(AtomicBool::new(false)),
+        |_spec, _c, _cb| {
+            Ok(CliRunnerOutput {
+                stdout: json!({
+                    "result": json!({
+                        "brief": sharp,
+                        "cards": [],
+                        "obsolete_memory_ids": []
+                    }).to_string()
+                })
+                .to_string(),
+                exit_code: Some(0),
+                ..Default::default()
+            })
+        },
+        |_p| {},
+    )
+    .unwrap();
+    assert!(acc.brief_applied);
+    assert_eq!(memory_core::read_l0(&db, "hotcache-app").unwrap().unwrap().body, sharp);
+
+    // 2. Orphan Windows dirs on empty DB: D--home-repo -> home-repo, E--File-self-github-dbx -> dbx
+    let tmp = TempDir::new().unwrap();
+    let empty_db = MemoryDb::open_in_memory().unwrap();
+    let nm_roots = NativeMemoryRoots::under_root(tmp.path().join("nm-win"));
+    for (enc_dir, title) in [
+        ("D--home-repo", "Home Repo Note"),
+        ("E--File-self-github-dbx", "DBX Note"),
+    ] {
+        let p = nm_roots
+            .claude_projects_dir
+            .join(enc_dir)
+            .join("memory/note.md");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(
+            &p,
+            format!("---\nname: {title}\ntype: project\n---\nPersistent note.\n"),
+        )
+        .unwrap();
+    }
+    sync_native_memories(&empty_db, &nm_roots).unwrap();
+    let orphan_items = list_native_memories(&empty_db, Some("project"), None, Some("claude"), false).unwrap();
+    assert_eq!(
+        orphan_items.iter().find(|m| m.title == "Home Repo Note").unwrap().project,
+        "home-repo"
+    );
+    assert_eq!(
+        orphan_items.iter().find(|m| m.title == "DBX Note").unwrap().project,
+        "dbx"
+    );
+
+    // 3. Case-insensitive encoded prefix & longest-name-first suffix match against known_projects
+    let known_db = MemoryDb::open_in_memory().unwrap();
+    seed_event(
+        &known_db,
+        "kw-1",
+        "kw-s1",
+        "home-repo",
+        r"d:\home-repo",
+        "user",
+        "Case-insensitive Windows drive session.",
+        now - 1_000,
+    );
+    seed_event(
+        &known_db,
+        "kw-2",
+        "kw-s2",
+        "dbx",
+        r"E:\other\dbx",
+        "user",
+        "Suffix-matched dbx session.",
+        now - 1_000,
+    );
+    seed_event(
+        &known_db,
+        "kw-3",
+        "kw-s3",
+        "repo",
+        r"C:\repo",
+        "user",
+        "Shorter repo name must lose to home-repo.",
+        now - 1_000,
+    );
+    sync_native_memories(&known_db, &nm_roots).unwrap();
+    let matched_items = list_native_memories(&known_db, Some("project"), None, Some("claude"), false).unwrap();
+    assert_eq!(
+        matched_items.iter().find(|m| m.title == "Home Repo Note").unwrap().project,
+        "home-repo"
+    );
+    assert_eq!(
+        matched_items.iter().find(|m| m.title == "DBX Note").unwrap().project,
+        "dbx"
+    );
 }
