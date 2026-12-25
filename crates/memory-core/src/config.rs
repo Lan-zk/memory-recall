@@ -44,6 +44,63 @@ fn default_theme_mode() -> String {
     "nordic-mist".to_string()
 }
 
+fn default_organize_agent_id() -> String {
+    "claude".to_string()
+}
+
+fn default_organize_days() -> u32 {
+    30
+}
+
+fn default_organize_max_sessions() -> usize {
+    25
+}
+
+fn default_organize_token_cap() -> usize {
+    24_000
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OrganizePreferences {
+    #[serde(default = "default_organize_agent_id")]
+    pub agent_id: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default = "default_organize_days")]
+    pub days: u32,
+    #[serde(default = "default_organize_max_sessions")]
+    pub max_sessions: usize,
+    #[serde(default = "default_organize_token_cap")]
+    pub token_cap: usize,
+    #[serde(default)]
+    pub write_mode: crate::organizer::OrganizeWriteMode,
+    #[serde(default = "default_true")]
+    pub generate_brief: bool,
+    #[serde(default = "default_true")]
+    pub extract_memories: bool,
+    #[serde(default = "default_true")]
+    pub check_obsolete: bool,
+}
+
+impl Default for OrganizePreferences {
+    fn default() -> Self {
+        Self {
+            agent_id: default_organize_agent_id(),
+            model: None,
+            effort: None,
+            days: default_organize_days(),
+            max_sessions: default_organize_max_sessions(),
+            token_cap: default_organize_token_cap(),
+            write_mode: crate::organizer::OrganizeWriteMode::default(),
+            generate_brief: true,
+            extract_memories: true,
+            check_obsolete: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiPreferences {
     #[serde(default = "default_theme_mode")]
@@ -92,6 +149,8 @@ pub struct AppConfig {
     pub custom_projects: Vec<CustomProjectConfig>,
     #[serde(default)]
     pub hook_enabled_agents: Vec<String>,
+    #[serde(default)]
+    pub organize: OrganizePreferences,
 }
 
 impl Default for AppConfig {
@@ -107,6 +166,7 @@ impl Default for AppConfig {
             hidden_projects: Vec::new(),
             custom_projects: Vec::new(),
             hook_enabled_agents: Vec::new(),
+            organize: OrganizePreferences::default(),
         }
     }
 }

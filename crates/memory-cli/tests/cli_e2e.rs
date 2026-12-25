@@ -461,6 +461,27 @@ fn cli_parity_and_uninstall_e2e() {
     assert_eq!(disc["matches"].as_array().unwrap().len(), 1);
     assert_eq!(disc["matches"][0]["source_hint"], "mysteryagent");
 
+    // organize --dry-run (never spawns external CLI agent)
+    let org_preview = run(&[
+        "--project",
+        "parity-app",
+        "organize",
+        "--agent",
+        "claude",
+        "--days",
+        "3650",
+        "--source",
+        "claude",
+        "--max-sessions",
+        "10",
+        "--token-cap",
+        "4000",
+        "--dry-run",
+    ]);
+    assert_eq!(org_preview["project_key"], "parity-app");
+    assert!(org_preview["session_count"].as_u64().unwrap() >= 1);
+    assert!(org_preview["estimated_input_tokens"].as_u64().unwrap() > 0);
+
     // install-hooks --with-prompt-recall (preserving unrelated hook)
     let claude_settings = fake_home.path().join(".claude/settings.json");
     fs::write(

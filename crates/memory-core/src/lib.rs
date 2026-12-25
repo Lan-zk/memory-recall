@@ -10,6 +10,7 @@ pub mod error;
 pub mod markdown_sync;
 pub mod memory_mgr;
 pub mod models;
+pub mod organizer;
 pub mod redact;
 pub mod sql_exec;
 pub mod sync;
@@ -23,7 +24,7 @@ pub use adapters::generic::{discover_by_needle, NeedleMatch};
 pub use adapters::AdapterRoots;
 pub use config::{
     atomic_write, backup_file, AppConfig, CustomProjectConfig, CustomSourceConfig, MemoryHome,
-    UiPreferences,
+    OrganizePreferences, UiPreferences,
 };
 pub use connect::{
     apply_mcp_patch, detect_agents, format_hook_command, format_hook_command_for, install_skill,
@@ -40,6 +41,13 @@ pub use memory_mgr::{
     write_l0,
 };
 pub use models::*;
+pub use organizer::{
+    build_cli_command_spec, build_organize_prompt, detect_cli_agents, parse_agent_organize_output,
+    preview_organize_scope, run_agent_organize, run_agent_organize_with_runner, CliAgentInfo,
+    CliCommandSpec, CliLaunchKind, CliRunnerOutput, OrganizePreview, OrganizeProgress,
+    OrganizeRequest, OrganizeResult, OrganizeStage, OrganizeWriteMode, OrganizedCardPreview,
+    ParsedOrganizeCard, ParsedOrganizeOutput,
+};
 pub use redact::{contains_secret, redact_secrets, redact_with_count};
 pub use sql_exec::{describe_schema, execute_readonly_sql, DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT};
 pub use sync::{sync_all, sync_source};

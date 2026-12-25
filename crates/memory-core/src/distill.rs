@@ -221,7 +221,7 @@ pub fn build_agent_summary_prompt(db: &MemoryDb, project: &str) -> Result<String
     Ok(out)
 }
 
-fn is_xml_noise(s: &str) -> bool {
+pub(crate) fn is_xml_noise(s: &str) -> bool {
     let t = s.trim_start();
     t.starts_with("<local-command-")
         || t.starts_with("<command-")
@@ -232,7 +232,7 @@ fn is_xml_noise(s: &str) -> bool {
         || t.starts_with("# AGENTS.md instructions")
 }
 
-fn is_candidate_noise(s: &str) -> bool {
+pub(crate) fn is_candidate_noise(s: &str) -> bool {
     let t = s.trim_start();
     if t.starts_with('{')
         || t.starts_with('[')

@@ -563,5 +563,58 @@ pub fn build_cli() -> Command {
                         .help("Directly activate distilled L1 cards instead of queuing for review"),
                 ),
         )
+        .subcommand(
+            Command::new("organize")
+                .about("Organize project L0 brief, L1 cards, and obsolete memories using a headless CLI agent")
+                .arg(
+                    Arg::new("agent")
+                        .long("agent")
+                        .value_name("ID")
+                        .default_value("claude")
+                        .help("Headless CLI agent (claude, codex, opencode, dsh)"),
+                )
+                .arg(Arg::new("model").long("model").value_name("MODEL"))
+                .arg(Arg::new("effort").long("effort").value_name("EFFORT"))
+                .arg(
+                    Arg::new("days")
+                        .long("days")
+                        .value_name("DAYS")
+                        .value_parser(clap::value_parser!(u32))
+                        .default_value("30"),
+                )
+                .arg(
+                    Arg::new("source")
+                        .long("source")
+                        .value_name("SRC")
+                        .action(ArgAction::Append)
+                        .help("Restrict to source(s); repeatable"),
+                )
+                .arg(
+                    Arg::new("max-sessions")
+                        .long("max-sessions")
+                        .value_name("N")
+                        .value_parser(clap::value_parser!(usize))
+                        .default_value("25"),
+                )
+                .arg(
+                    Arg::new("token-cap")
+                        .long("token-cap")
+                        .value_name("TOKENS")
+                        .value_parser(clap::value_parser!(usize))
+                        .default_value("24000"),
+                )
+                .arg(
+                    Arg::new("apply")
+                        .long("apply")
+                        .action(ArgAction::SetTrue)
+                        .help("Write L0 brief and activate non-conflicting L1 cards directly (default: pending review)"),
+                )
+                .arg(
+                    Arg::new("dry-run")
+                        .long("dry-run")
+                        .action(ArgAction::SetTrue)
+                        .help("Preview scope, token estimate, and redacted digest without spawning any agent"),
+                ),
+        )
         .subcommand(Command::new("mcp").about("Run the stdio JSON-RPC 2.0 MCP server"))
 }

@@ -1,7 +1,8 @@
 use memory_core::{
     truncate_chars, AgentConnectStatus, HandoffRecord, HookStatus, McpPingResult, MemoryRecord,
-    NeedleMatch, OverviewStats, ProjectContext, ProjectSummary, SearchHit, SessionDetail,
-    SessionRecord, SqlQueryResult, SyncReport, TableSchema, UninstallPlan, UninstallReport,
+    NeedleMatch, OrganizePreview, OrganizeResult, OverviewStats, ProjectContext, ProjectSummary,
+    SearchHit, SessionDetail, SessionRecord, SqlQueryResult, SyncReport, TableSchema,
+    UninstallPlan, UninstallReport,
 };
 use serde::Serialize;
 
@@ -340,5 +341,65 @@ pub fn print_uninstall_report(report: &UninstallReport) {
     println!("  Data purged: {}", report.data_purged);
     for w in &report.warnings {
         println!("  warn: {w}");
+    }
+}
+
+pub fn print_organize_preview(p: &OrganizePreview) {
+    println!("Organize Preview (dry-run — no agent spawned):");
+    println!("  Project: {} ({} existing active/pending memories)", p.project_name, p.existing_memory_count);
+    println!(
+        "  Scope: {} session(s), {} event(s), {} noise/tool excluded",
+        p.session_count, p.event_count, p.excluded_noise_count
+    );
+    println!(
+        "  Tokens: ~{} input / ~{} output (cap={}, truncated={})",
+        p.estimated_input_tokens, p.estimated_output_tokens, p.token_cap, p.will_truncate
+    );
+    if !p.sources_breakdown.is_empty() {
+        let src_str: Vec<String> = p
+            .sources_breakdown
+            .iter()
+            .map(|(s, c)| format!("{s}:{c}"))
+            .collect();
+        println!("  Sources: {}", src_str.join(", "));
+    }
+    if !p.digest_preview.is_empty() {
+        println!("\nDigest Preview:\n{}", p.digest_preview);
+    }
+}
+
+pub fn print_organize_result(r: &OrganizeResult) {
+    println!(
+        "Organize Complete: agent={} model={} effort={} elapsed={}ms",
+        r.agent_id,
+        r.model_used.as_deref().unwrap_or("default"),
+        r.effort_used.as_deref().unwrap_or("-"),
+        r.elapsed_ms
+    );
+    println!(
+        "  Tokens: est_in={} actual_in={} actual_out={}",
+        r.estimated_input_tokens,
+        r.actual_input_tokens
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "-".to_string()),
+        r.actual_output_tokens
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "-".to_string()),
+    );
+    println!(
+        "  Brief: applied={} proposed={}",
+        r.brief_applied,
+        r.proposed_brief.is_some()
+    );
+    println!(
+        "  Cards: {}  Obsolete marked stale: {}",
+        r.cards.len(),
+        r.obsolete_marked_count
+    );
+    for c in &r.cards {
+        println!("    - [{}|{}] {}", c.kind, c.status, c.title);
+    }
+    if let Some(ref warn) = r.raw_warning {
+        println!("  warn: {warn}");
     }
 }

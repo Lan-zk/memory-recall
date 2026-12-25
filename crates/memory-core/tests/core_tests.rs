@@ -8,17 +8,19 @@ use tempfile::TempDir;
 
 use memory_core::{
     adapters::{generic, AdapterRoots},
-    apply_mcp_patch, build_fts_query, build_handoff_draft, describe_schema, detect_agents,
-    discover_by_needle, execute_readonly_sql, execute_uninstall, format_hook_command,
-    format_hook_command_for, get_project_context, inspect_uninstall_plan, install_skill,
-    invalidate_memory, list_handoffs, list_hooks, list_memories, migrate_session_native,
-    parse_date_bound, preview_mcp_patch, propose_memory, redact_secrets, remove_mcp_config,
-    remove_skill, resolve_conflict, save_handoff, set_hook_enabled, set_hook_enabled_with_bin,
-    set_hook_enabled_with_options, slice_chars, snippet_around, sync_all, sync_project_markdown,
-    tokenize_for_fts, truncate_chars, write_l0, AppConfig, ConflictResolution, ConnectScope,
+    apply_mcp_patch, build_cli_command_spec, build_fts_query, build_handoff_draft,
+    describe_schema, detect_agents, discover_by_needle, execute_readonly_sql, execute_uninstall,
+    format_hook_command, format_hook_command_for, get_project_context, inspect_uninstall_plan,
+    install_skill, invalidate_memory, list_handoffs, list_hooks, list_memories,
+    migrate_session_native, parse_agent_organize_output, parse_date_bound, preview_mcp_patch,
+    preview_organize_scope, propose_memory, redact_secrets, remove_mcp_config, remove_skill,
+    resolve_conflict, run_agent_organize_with_runner, save_handoff, set_hook_enabled,
+    set_hook_enabled_with_bin, set_hook_enabled_with_options, slice_chars, snippet_around,
+    sync_all, sync_project_markdown, tokenize_for_fts, truncate_chars, write_l0, AppConfig,
+    CliAgentInfo, CliLaunchKind, CliRunnerOutput, ConflictResolution, ConnectScope,
     HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome, MemoryInput, MigrationRequest,
-    MigrationSupport, SaveHandoffRequest, SearchQuery, SessionFilter, TargetRoots,
-    UninstallOptions,
+    MigrationSupport, OrganizePreferences, OrganizeRequest, OrganizeStage, OrganizeWriteMode,
+    SaveHandoffRequest, SearchQuery, SessionFilter, TargetRoots, UninstallOptions,
 };
 
 #[test]
@@ -1908,4 +1910,445 @@ fn discover_by_needle_skips_noisy_dirs_and_matches_recent_logs() {
     assert_eq!(hits[0].source_hint, "customagent");
     assert!(hits[0].path.ends_with("chat.jsonl"));
     assert!(hits[0].snippet.contains("UniqueMarkerXYZ"));
+}
+
+#[test]
+fn organize_command_specs_cover_all_agents_and_windows_wrappers() {
+    let make_agent = |id: &str, exe: &str, kind: CliLaunchKind, supports_effort: bool| CliAgentInfo {
+        id: id.into(),
+        label: id.into(),
+        available: true,
+        executable_path: Some(PathBuf::from(exe)),
+        launch_kind: kind,
+        models: vec!["default".into()],
+        efforts: vec!["high".into()],
+        supports_effort,
+        default_model: "default".into(),
+        default_effort: "medium".into(),
+    };
+
+    // Claude omits --model when "default", passes prompt via stdin
+    let claude = make_agent("claude", "/usr/local/bin/claude", CliLaunchKind::Direct, true);
+    let spec_claude = build_cli_command_spec(
+        &claude,
+        &OrganizeRequest {
+            agent_id: "claude".into(),
+            model: Some("default".into()),
+            effort: Some("high".into()),
+            ..Default::default()
+        },
+        "hello prompt",
+        None,
+    )
+    .unwrap();
+    assert_eq!(spec_claude.program, "/usr/local/bin/claude");
+    assert!(spec_claude.args.contains(&"-p".to_string()));
+    assert!(spec_claude.args.contains(&"--no-session-persistence".to_string()));
+    assert!(spec_claude.args.contains(&"--tools".to_string()));
+    assert!(spec_claude.args.contains(&"".to_string()));
+    assert!(spec_claude.args.contains(&"--output-format".to_string()));
+    assert!(!spec_claude.args.contains(&"--model".to_string()));
+    assert!(spec_claude.args.contains(&"--effort".to_string()));
+    assert_eq!(spec_claude.stdin_text.as_deref(), Some("hello prompt"));
+
+    // Codex with Windows .ps1 wrapper and tmp output file
+    let codex_ps1 = make_agent(
+        "codex",
+        r"C:\Users\alice\AppData\Roaming\npm\codex.ps1",
+        CliLaunchKind::PowerShellScript,
+        true,
+    );
+    let out_file = PathBuf::from("/tmp/codex-out.txt");
+    let spec_codex = build_cli_command_spec(
+        &codex_ps1,
+        &OrganizeRequest {
+            agent_id: "codex".into(),
+            model: Some("gpt-5.4".into()),
+            effort: Some("xhigh".into()),
+            ..Default::default()
+        },
+        "codex prompt",
+        Some(&out_file),
+    )
+    .unwrap();
+    assert_eq!(spec_codex.program, "powershell.exe");
+    assert!(spec_codex.args.contains(&"-File".to_string()));
+    assert!(spec_codex.args.contains(&"exec".to_string()));
+    assert!(spec_codex.args.contains(&"--ephemeral".to_string()));
+    assert!(spec_codex.args.contains(&"--sandbox".to_string()));
+    assert!(spec_codex.args.contains(&"read-only".to_string()));
+    assert!(spec_codex.args.contains(&"-m".to_string()));
+    assert!(spec_codex.args.contains(&"model_reasoning_effort=xhigh".to_string()));
+    assert_eq!(spec_codex.args.last().map(String::as_str), Some("-"));
+    assert_eq!(spec_codex.output_file.as_deref(), Some(out_file.as_path()));
+    assert_eq!(spec_codex.stdin_text.as_deref(), Some("codex prompt"));
+
+    // OpenCode with Windows .cmd wrapper
+    let opencode_cmd = make_agent(
+        "opencode",
+        r"C:\Users\alice\AppData\Roaming\npm\opencode.cmd",
+        CliLaunchKind::CmdScript,
+        true,
+    );
+    let spec_oc = build_cli_command_spec(
+        &opencode_cmd,
+        &OrganizeRequest {
+            agent_id: "opencode".into(),
+            model: Some("anthropic/claude-sonnet".into()),
+            effort: Some("max".into()),
+            ..Default::default()
+        },
+        "oc prompt",
+        None,
+    )
+    .unwrap();
+    assert_eq!(spec_oc.program, "cmd.exe");
+    assert_eq!(spec_oc.args[0], "/C");
+    assert!(spec_oc.args.contains(&"run".to_string()));
+    assert!(spec_oc.args.contains(&"--format".to_string()));
+    assert!(spec_oc.args.contains(&"json".to_string()));
+    assert!(spec_oc.args.contains(&"-m".to_string()));
+    assert!(spec_oc.args.contains(&"--variant".to_string()));
+    assert_eq!(spec_oc.args.last().map(String::as_str), Some("oc prompt"));
+    assert!(spec_oc.stdin_text.is_none());
+
+    // DSH headless ignores effort because supports_effort=false
+    let dsh = make_agent("dsh", "/usr/local/bin/dsh", CliLaunchKind::Direct, false);
+    let spec_dsh = build_cli_command_spec(
+        &dsh,
+        &OrganizeRequest {
+            agent_id: "dsh".into(),
+            effort: Some("high".into()),
+            ..Default::default()
+        },
+        "dsh prompt",
+        None,
+    )
+    .unwrap();
+    assert_eq!(spec_dsh.program, "/usr/local/bin/dsh");
+    assert_eq!(spec_dsh.args, vec!["headless", "dsh prompt"]);
+}
+
+#[test]
+fn organize_preview_filters_noise_redacts_secrets_and_caps_tokens() {
+    let db = MemoryDb::open_in_memory().unwrap();
+    let now_ep = memory_core::now_iso_and_epoch().1;
+    let now_iso = memory_core::now_iso_and_epoch().0;
+    db.insert_events_batch(&[
+        memory_core::NewEvent {
+            event_uid: "org-tool".into(),
+            source: "claude".into(),
+            session_id: "os1".into(),
+            project: "orgproj".into(),
+            project_path: "/work/orgproj".into(),
+            title: "Org Demo".into(),
+            role: "tool".into(),
+            content: "raw tool stdout".into(),
+            raw_tool_summary: String::new(),
+            ts: now_iso.clone(),
+            ts_epoch: now_ep - 60,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "org-noise".into(),
+            source: "claude".into(),
+            session_id: "os1".into(),
+            project: "orgproj".into(),
+            project_path: "/work/orgproj".into(),
+            title: "Org Demo".into(),
+            role: "assistant".into(),
+            content: "我先复述一下你的需求，请确认无误后再继续。".into(),
+            raw_tool_summary: String::new(),
+            ts: now_iso.clone(),
+            ts_epoch: now_ep - 50,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "org-secret".into(),
+            source: "claude".into(),
+            session_id: "os1".into(),
+            project: "orgproj".into(),
+            project_path: "/work/orgproj".into(),
+            title: "Org Demo".into(),
+            role: "user".into(),
+            content: format!("决定迁移到 Rust SQLite WAL，token=sk-1234567890abcdefghijklmnop {}", "细节内容".repeat(120)),
+            raw_tool_summary: String::new(),
+            ts: now_iso.clone(),
+            ts_epoch: now_ep - 40,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "org-2".into(),
+            source: "codex".into(),
+            session_id: "os2".into(),
+            project: "orgproj".into(),
+            project_path: "/work/orgproj".into(),
+            title: "Second Session".into(),
+            role: "assistant".into(),
+            content: format!("第二条会话约定 {}", "测试信息".repeat(120)),
+            raw_tool_summary: String::new(),
+            ts: now_iso,
+            ts_epoch: now_ep - 80,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+    ])
+    .unwrap();
+    propose_memory(
+        &db,
+        &MemoryInput {
+            id: None,
+            scope: "project".into(),
+            project: "orgproj".into(),
+            tier: "l1".into(),
+            kind: "rule".into(),
+            title: "Existing Rule".into(),
+            summary: "s".into(),
+            body: "b".into(),
+            status: Some("active".into()),
+            auto_load: true,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: None,
+        },
+    )
+    .unwrap();
+
+    let preview = preview_organize_scope(
+        &db,
+        &OrganizeRequest {
+            project_key: "orgproj".into(),
+            token_cap: 1000,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(preview.session_count, 2);
+    assert_eq!(preview.excluded_noise_count, 2);
+    assert_eq!(preview.existing_memory_count, 1);
+    assert!(preview.will_truncate);
+    assert!(preview.estimated_input_tokens > 0);
+    assert!(preview.estimated_output_tokens > 0);
+    assert!(!preview.digest.contains("sk-1234567890abcdefghijklmnop"));
+    assert!(!preview.digest_preview.contains("sk-1234567890abcdefghijklmnop"));
+    assert_eq!(preview.sources_breakdown, vec![("claude".to_string(), 1)]);
+}
+
+#[test]
+fn parse_agent_organize_output_supports_all_formats() {
+    // 1. Claude envelope + usage + fenced json
+    let claude_out = json!({
+        "result": "```json\n{\"brief\":\"项目简报\",\"cards\":[{\"kind\":\"decision\",\"title\":\"使用 WAL\",\"content\":\"统一使用 WAL 模式\",\"confidence\":0.9,\"evidence_event_ids\":[1,2]}],\"obsolete_memory_ids\":[\"old-1\"]}\n```",
+        "usage": { "input_tokens": 1200, "output_tokens": 340 }
+    })
+    .to_string();
+    let p1 = parse_agent_organize_output("claude", &claude_out, None).unwrap();
+    assert_eq!(p1.actual_input_tokens, Some(1200));
+    assert_eq!(p1.actual_output_tokens, Some(340));
+    assert_eq!(p1.brief.as_deref(), Some("项目简报"));
+    assert_eq!(p1.cards.len(), 1);
+    assert_eq!(p1.cards[0].evidence_event_ids, vec![1, 2]);
+    assert_eq!(p1.obsolete_memory_ids, vec!["old-1"]);
+
+    // 2. OpenCode JSONL events
+    let oc_out = concat!(
+        r#"{"type":"text","part":{"text":"{\"brief\":\"OC 简报\",","tokens":{"input":50,"output":10}}}"#,
+        "\n",
+        r#"{"type":"text","part":{"text":"\"cards\":[],\"obsolete_memory_ids\":[]}","tokens":{"input":25,"output":15}}}"#,
+        "\n"
+    );
+    let p2 = parse_agent_organize_output("opencode", oc_out, None).unwrap();
+    assert_eq!(p2.brief.as_deref(), Some("OC 简报"));
+    assert_eq!(p2.actual_input_tokens, Some(75));
+    assert_eq!(p2.actual_output_tokens, Some(25));
+
+    // 3. Codex -o file preferred over stdout
+    let p3 = parse_agent_organize_output(
+        "codex",
+        "noisy stdout",
+        Some(r#"{"brief":"Codex 简报","cards":[],"obsolete_memory_ids":[]}"#),
+    )
+    .unwrap();
+    assert_eq!(p3.brief.as_deref(), Some("Codex 简报"));
+
+    // 4. Raw JSON
+    let p4 = parse_agent_organize_output(
+        "dsh",
+        r#"{"brief":null,"cards":[{"kind":"pitfall","title":"避免死锁","content":"不要嵌套事务","evidence_event_ids":[9]}],"obsolete_memory_ids":[]}"#,
+        None,
+    )
+    .unwrap();
+    assert!(p4.brief.is_none());
+    assert_eq!(p4.cards[0].kind, "pitfall");
+}
+
+#[test]
+fn organize_runner_modes_conflicts_obsolete_cancel_and_config_defaults() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    // Backwards-compatible AppConfig deserialization populates default OrganizePreferences
+    let old_cfg: AppConfig = serde_json::from_str(r#"{"privacy_paused":false}"#).unwrap();
+    assert_eq!(old_cfg.organize, OrganizePreferences::default());
+    assert_eq!(old_cfg.organize.write_mode, OrganizeWriteMode::PendingReview);
+
+    let db = MemoryDb::open_in_memory().unwrap();
+    write_l0(&db, "orgtest", "Original L0 Brief", Some("user")).unwrap();
+    let existing = propose_memory(
+        &db,
+        &MemoryInput {
+            id: None,
+            scope: "project".into(),
+            project: "orgtest".into(),
+            tier: "l1".into(),
+            kind: "decision".into(),
+            title: "Caching Strategy".into(),
+            summary: "Use Redis".into(),
+            body: "Use Redis cluster for cache.".into(),
+            status: Some("active".into()),
+            auto_load: true,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: None,
+        },
+    )
+    .unwrap();
+    let obsolete_target = propose_memory(
+        &db,
+        &MemoryInput {
+            id: None,
+            scope: "project".into(),
+            project: "orgtest".into(),
+            tier: "l1".into(),
+            kind: "rule".into(),
+            title: "Legacy Build Script".into(),
+            summary: "Use gulp".into(),
+            body: "Build with gulp.".into(),
+            status: Some("active".into()),
+            auto_load: true,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: None,
+        },
+    )
+    .unwrap();
+
+    let agent = CliAgentInfo {
+        id: "claude".into(),
+        label: "Claude Code".into(),
+        available: true,
+        executable_path: Some(PathBuf::from("/usr/local/bin/claude")),
+        launch_kind: CliLaunchKind::Direct,
+        models: vec!["default".into()],
+        efforts: vec!["medium".into()],
+        supports_effort: true,
+        default_model: "default".into(),
+        default_effort: "medium".into(),
+    };
+
+    // PendingReview must NOT overwrite L0 brief, queues new card as pending, ignores unknown obsolete ID
+    let mut stages = Vec::new();
+    let pending_res = run_agent_organize_with_runner(
+        &db,
+        &OrganizeRequest {
+            project_key: "orgtest".into(),
+            agent_id: "claude".into(),
+            write_mode: OrganizeWriteMode::PendingReview,
+            ..Default::default()
+        },
+        &agent,
+        Arc::new(AtomicBool::new(false)),
+        |_spec, _cancel, _cb| {
+            Ok(CliRunnerOutput {
+                stdout: json!({
+                    "result": json!({
+                        "brief": "Updated L0 Brief",
+                        "cards": [
+                            { "kind": "rule", "title": "Rust Formatting Rule", "content": "Run cargo fmt", "confidence": 0.9, "evidence_event_ids": [1] }
+                        ],
+                        "obsolete_memory_ids": [obsolete_target.id, "does-not-exist-id"]
+                    }).to_string(),
+                    "usage": { "input_tokens": 100, "output_tokens": 40 }
+                })
+                .to_string(),
+                exit_code: Some(0),
+                ..Default::default()
+            })
+        },
+        |p| stages.push(p.stage),
+    )
+    .unwrap();
+    assert!(!pending_res.brief_applied);
+    assert_eq!(pending_res.proposed_brief.as_deref(), Some("Updated L0 Brief"));
+    assert_eq!(memory_core::read_l0(&db, "orgtest").unwrap().unwrap().body, "Original L0 Brief");
+    assert_eq!(pending_res.cards[0].status, "pending");
+    assert_eq!(pending_res.obsolete_marked_count, 1);
+    assert_eq!(pending_res.obsolete_memory_ids, vec![obsolete_target.id.clone()]);
+    assert_eq!(
+        memory_core::get_memory(&db, &obsolete_target.id).unwrap().unwrap().status,
+        "stale"
+    );
+    assert!(stages.contains(&OrganizeStage::Done));
+
+    // DirectApply writes L0 brief, activates non-conflicting card, keeps conflicting card as `conflict`
+    let apply_res = run_agent_organize_with_runner(
+        &db,
+        &OrganizeRequest {
+            project_key: "orgtest".into(),
+            agent_id: "claude".into(),
+            write_mode: OrganizeWriteMode::DirectApply,
+            ..Default::default()
+        },
+        &agent,
+        Arc::new(AtomicBool::new(false)),
+        |_spec, _cancel, _cb| {
+            Ok(CliRunnerOutput {
+                stdout: json!({
+                    "result": json!({
+                        "brief": "Direct L0 Brief",
+                        "cards": [
+                            { "kind": "decision", "title": "Caching Strategy", "content": "Switch cache to SQLite mmap.", "confidence": 0.8, "evidence_event_ids": [2] },
+                            { "kind": "pitfall", "title": "Token Limit Guard", "content": "Cap digest tokens before spawn.", "confidence": 0.95, "evidence_event_ids": [3] }
+                        ],
+                        "obsolete_memory_ids": []
+                    }).to_string()
+                })
+                .to_string(),
+                exit_code: Some(0),
+                ..Default::default()
+            })
+        },
+        |_p| {},
+    )
+    .unwrap();
+    assert!(apply_res.brief_applied);
+    assert_eq!(memory_core::read_l0(&db, "orgtest").unwrap().unwrap().body, "Direct L0 Brief");
+    assert_eq!(apply_res.cards.len(), 2);
+    let conflict_card = apply_res.cards.iter().find(|c| c.title == "Caching Strategy").unwrap();
+    let active_card = apply_res.cards.iter().find(|c| c.title == "Token Limit Guard").unwrap();
+    assert_eq!(conflict_card.status, "conflict");
+    assert_eq!(active_card.status, "active");
+    assert_eq!(memory_core::get_memory(&db, &existing.id).unwrap().unwrap().status, "active");
+
+    // Cancel path returns promptly with Cancelled stage
+    let cancel = Arc::new(AtomicBool::new(true));
+    let mut cancel_stages = Vec::new();
+    let err = run_agent_organize_with_runner(
+        &db,
+        &OrganizeRequest {
+            project_key: "orgtest".into(),
+            agent_id: "claude".into(),
+            ..Default::default()
+        },
+        &agent,
+        cancel,
+        |_spec, _c, _cb| panic!("runner must not execute when already cancelled"),
+        |p| cancel_stages.push(p.stage),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("cancelled"));
+    assert!(cancel_stages.contains(&OrganizeStage::Cancelled));
 }

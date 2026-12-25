@@ -4,6 +4,8 @@ mod output;
 use std::collections::{BTreeSet, HashSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -15,12 +17,13 @@ use memory_core::{
     execute_readonly_sql, execute_uninstall, get_memory, get_project_context,
     inspect_uninstall_plan, install_skill, invalidate_memory, list_handoffs, list_hooks,
     list_memories, migrate_session_native, parse_date_bound, preview_mcp_patch,
-    project_name_from_path, propose_memory, read_l0, redact_with_count, resolve_conflict,
-    save_handoff, set_hook_enabled, set_hook_enabled_with_options, sync_all,
-    sync_project_markdown, sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots,
-    ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome,
-    MemoryInput, MemoryWatcher, MigrationRequest, MigrationSupport, SaveHandoffRequest,
-    SearchQuery, SessionFilter, SourceKind, TargetRoots, UninstallOptions,
+    preview_organize_scope, project_name_from_path, propose_memory, read_l0, redact_with_count,
+    resolve_conflict, run_agent_organize, save_handoff, set_hook_enabled,
+    set_hook_enabled_with_options, sync_all, sync_project_markdown, sync_source, test_mcp_binary,
+    upsert_memory, write_l0, AdapterRoots, ConflictResolution, ConnectScope, HandoffDraftRequest,
+    HomePaths, MemoryDb, MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest,
+    MigrationSupport, OrganizeRequest, OrganizeWriteMode, SaveHandoffRequest, SearchQuery,
+    SessionFilter, SourceKind, TargetRoots, UninstallOptions,
 };
 use memory_mcp::{run_stdio, McpScope};
 use serde_json::{json, Value};
@@ -63,6 +66,7 @@ fn main() -> Result<()> {
         Some(("install-hooks", sub)) => cmd_install_hooks(&home, sub, json_mode)?,
         Some(("uninstall", sub)) => cmd_uninstall(&home, sub, json_mode)?,
         Some(("distill", sub)) => cmd_distill(&home, global_project, sub, json_mode)?,
+        Some(("organize", sub)) => cmd_organize(&home, global_project, sub, json_mode)?,
         _ => unreachable!("subcommand_required is set"),
     }
     Ok(())
@@ -1553,6 +1557,69 @@ fn cmd_distill(
                 r.candidates_skipped
             );
         }
+    }
+    Ok(())
+}
+
+fn cmd_organize(
+    home: &MemoryHome,
+    global_project: Option<&str>,
+    sub: &ArgMatches,
+    json_mode: bool,
+) -> Result<()> {
+    let project_key = resolve_project_name(global_project);
+    let agent_id = sub.get_one::<String>("agent").unwrap().to_string();
+    let model = sub.get_one::<String>("model").cloned();
+    let effort = sub.get_one::<String>("effort").cloned();
+    let days = sub.get_one::<u32>("days").copied();
+    let sources: Vec<String> = sub
+        .get_many::<String>("source")
+        .map(|it| it.cloned().collect())
+        .unwrap_or_default();
+    let max_sessions = *sub.get_one::<usize>("max-sessions").unwrap_or(&25);
+    let token_cap = *sub.get_one::<usize>("token-cap").unwrap_or(&24_000);
+    let write_mode = if sub.get_flag("apply") {
+        OrganizeWriteMode::DirectApply
+    } else {
+        OrganizeWriteMode::PendingReview
+    };
+
+    let req = OrganizeRequest {
+        project_key,
+        agent_id,
+        model,
+        effort,
+        days,
+        sources,
+        max_sessions,
+        token_cap,
+        generate_brief: true,
+        extract_memories: true,
+        check_obsolete: true,
+        write_mode,
+    };
+
+    let db = MemoryDb::open_home(home)?;
+    if sub.get_flag("dry-run") {
+        let preview = preview_organize_scope(&db, &req)?;
+        if json_mode {
+            output::print_json(&preview)?;
+        } else {
+            output::print_organize_preview(&preview);
+        }
+        return Ok(());
+    }
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let res = run_agent_organize(&db, &req, cancel, |p| {
+        if !json_mode {
+            eprintln!("[{:>3}%] {:?}: {}", p.percent, p.stage, p.message);
+        }
+    })?;
+    if json_mode {
+        output::print_json(&res)?;
+    } else {
+        output::print_organize_result(&res);
     }
     Ok(())
 }
