@@ -1,7 +1,7 @@
 //! View 0 (Default Home): Autonomous Gateway Live Overview (`实时总览`).
 //!
 //! Answers what a coding-agent user cares about in 3 seconds:
-//! 1. Live Magpie (喜鹊) route graph showing which Agent + session is reading/writing which cache tier.
+//! 1. Live optical route graph showing which Agent + session is reading/writing which cache tier.
 //! 2. 4 native GPU charts: 7d trend AreaChart, per-Agent BarChart, L0/L1/L2 Donut, L2→L1→L0→Agent Sankey.
 //! 3. Compact readiness matrix + recent autonomous updates with 1-click rollback.
 

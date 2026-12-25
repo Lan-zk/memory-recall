@@ -1,10 +1,9 @@
-//! Magpie (喜鹊) Live Memory Route Canvas for `实时总览`.
+//! Live Optical Relay Route Canvas for `实时总览`.
 //!
 //! Visualizes real-time traffic between coding agents (+ their active sessions),
 //! the local Memory Recall gateway hub, and the L0 / L1 / L2 cache tiers using
-//! GPU-painted Bezier tracks and an animated flapping magpie silhouette.
+//! GPU-painted Bezier tracks and a directional fiber-optic data pulse.
 
-use std::f32::consts::PI;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -264,9 +263,9 @@ pub fn render_route_canvas(
                 .child(action_btn(
                     "rc-toggle-anim",
                     if app.route_replay_enabled {
-                        "暂停喜鹊"
+                        "暂停动效"
                     } else {
-                        "播放路由"
+                        "播放动效"
                     },
                     BtnKind::Ghost,
                     Some(if app.route_replay_enabled {
@@ -305,7 +304,7 @@ pub fn render_route_canvas(
     .absolute()
     .inset_0();
 
-    let magpie_layer: AnyElement = if let Some(flight) = active_flight.clone() {
+    let pulse_layer: AnyElement = if let Some(flight) = active_flight.clone() {
         let flight_static = flight.clone();
         if animate_live {
             div()
@@ -313,7 +312,7 @@ pub fn render_route_canvas(
                 .inset_0()
                 .with_animation(
                     SharedString::from(format!(
-                        "magpie-flight-{}-{}",
+                        "route-pulse-{}-{}",
                         active_ev.map(|e| e.id).unwrap_or(0),
                         app.route_replay_enabled
                     )),
@@ -326,7 +325,7 @@ pub fn render_route_canvas(
                             canvas(
                                 |bounds, _, _| bounds,
                                 move |bounds, _, window, _cx| {
-                                    paint_magpie_and_packet(
+                                    paint_route_pulse(
                                         bounds,
                                         agent_box_w,
                                         tier_box_w,
@@ -346,7 +345,7 @@ pub fn render_route_canvas(
             canvas(
                 |bounds, _, _| bounds,
                 move |bounds, _, window, _cx| {
-                    paint_magpie_and_packet(
+                    paint_route_pulse(
                         bounds,
                         agent_box_w,
                         tier_box_w,
@@ -555,7 +554,7 @@ pub fn render_route_canvas(
         .bg(rgb(pal().bg_soft))
         .overflow_hidden()
         .child(tracks_canvas)
-        .child(magpie_layer)
+        .child(pulse_layer)
         .child(
             h_flex()
                 .relative()
@@ -588,7 +587,7 @@ pub fn render_route_canvas(
                 .child(if let Some((_, b)) = scrub_bucket {
                     format!("{} 时段暂无缓存流转记录 — 点击其他柱状条或「回到实时」。", b.hour_label)
                 } else {
-                    "接通任一 Agent 后，喜鹊会实时往返展示「Agent / 会话 ↔ L0 / L1 / L2」的读写轨迹。".to_string()
+                    "接通任一 Agent 后，这里会实时展示「Agent / 会话 ↔ L0 / L1 / L2」的缓存流转轨迹。".to_string()
                 }),
         );
     } else {
@@ -1021,7 +1020,57 @@ fn paint_route_tracks(
     }
 }
 
-fn paint_magpie_and_packet(
+fn route_pos_and_tangent(
+    left_x: f32,
+    right_x: f32,
+    hub_x: f32,
+    hub_y: f32,
+    ay: f32,
+    ty: f32,
+    is_write: bool,
+    raw_t: f32,
+) -> ((f32, f32), (f32, f32)) {
+    // Direction: reads travel Right (Cache) -> Hub -> Left (Agent); writes travel Left -> Hub -> Right.
+    let t = raw_t.clamp(0.0, 1.0);
+    let seg_t = if t < 0.5 { t * 2.0 } else { (t - 0.5) * 2.0 };
+    if is_write {
+        if t < 0.5 {
+            let p0 = (left_x, ay);
+            let p3 = (hub_x, hub_y);
+            let mx = (p0.0 + p3.0) * 0.5;
+            (
+                bezier_point(p0, (mx, ay), (mx, hub_y), p3, seg_t),
+                bezier_tangent(p0, (mx, ay), (mx, hub_y), p3, seg_t),
+            )
+        } else {
+            let p0 = (hub_x, hub_y);
+            let p3 = (right_x, ty);
+            let mx = (p0.0 + p3.0) * 0.5;
+            (
+                bezier_point(p0, (mx, hub_y), (mx, ty), p3, seg_t),
+                bezier_tangent(p0, (mx, hub_y), (mx, ty), p3, seg_t),
+            )
+        }
+    } else if t < 0.5 {
+        let p0 = (right_x, ty);
+        let p3 = (hub_x, hub_y);
+        let mx = (p0.0 + p3.0) * 0.5;
+        (
+            bezier_point(p0, (mx, ty), (mx, hub_y), p3, seg_t),
+            bezier_tangent(p0, (mx, ty), (mx, hub_y), p3, seg_t),
+        )
+    } else {
+        let p0 = (hub_x, hub_y);
+        let p3 = (left_x, ay);
+        let mx = (p0.0 + p3.0) * 0.5;
+        (
+            bezier_point(p0, (mx, hub_y), (mx, ay), p3, seg_t),
+            bezier_tangent(p0, (mx, hub_y), (mx, ay), p3, seg_t),
+        )
+    }
+}
+
+fn paint_route_pulse(
     bounds: Bounds<Pixels>,
     agent_box_w: f32,
     tier_box_w: f32,
@@ -1036,115 +1085,111 @@ fn paint_magpie_and_packet(
     let ay = slot_y(bounds, f.agent_idx, f.agent_count);
     let ty = slot_y(bounds, f.tier_idx, f.tier_count);
 
-    // Direction: reads fly Right (Cache) -> Hub -> Left (Agent); writes fly Left -> Hub -> Right.
     let t = raw_t.clamp(0.0, 1.0);
-    let seg_t = if t < 0.5 { t * 2.0 } else { (t - 0.5) * 2.0 };
-    let (pos, tan) = if f.is_write {
-        if t < 0.5 {
-            let p0 = (left_x, ay);
-            let p3 = (hub_x, hub_y);
-            let mx = (p0.0 + p3.0) * 0.5;
-            (bezier_point(p0, (mx, ay), (mx, hub_y), p3, seg_t), bezier_tangent(p0, (mx, ay), (mx, hub_y), p3, seg_t))
-        } else {
-            let p0 = (hub_x, hub_y);
-            let p3 = (right_x, ty);
-            let mx = (p0.0 + p3.0) * 0.5;
-            (bezier_point(p0, (mx, hub_y), (mx, ty), p3, seg_t), bezier_tangent(p0, (mx, hub_y), (mx, ty), p3, seg_t))
-        }
-    } else if t < 0.5 {
-        let p0 = (right_x, ty);
-        let p3 = (hub_x, hub_y);
-        let mx = (p0.0 + p3.0) * 0.5;
-        (bezier_point(p0, (mx, ty), (mx, hub_y), p3, seg_t), bezier_tangent(p0, (mx, ty), (mx, hub_y), p3, seg_t))
-    } else {
-        let p0 = (hub_x, hub_y);
-        let p3 = (left_x, ay);
-        let mx = (p0.0 + p3.0) * 0.5;
-        (bezier_point(p0, (mx, hub_y), (mx, ay), p3, seg_t), bezier_tangent(p0, (mx, hub_y), (mx, ay), p3, seg_t))
-    };
-
-    // Subtle soft packet halo trailing the magpie
     let accent: Hsla = rgb(if f.hit || f.is_write {
         f.color_hex
     } else {
         pal().dot_idle
     })
     .into();
-    let halo = Hsla { a: 0.22, ..accent };
+
+    // 1. Center hub relay ripple when the packet passes through the gateway
+    let dist_hub = (t - 0.5).abs();
+    if dist_hub < 0.16 {
+        let progress = dist_hub / 0.16;
+        let radius = HUB_RADIUS + 4.0 + progress * 14.0;
+        let ring_col = Hsla {
+            a: (1.0 - progress) * 0.38,
+            ..accent
+        };
+        window.paint_quad(
+            outline(
+                Bounds::centered_at(
+                    point(px(hub_x), px(hub_y)),
+                    size(px(radius * 2.0), px(radius * 2.0)),
+                ),
+                ring_col,
+                BorderStyle::Solid,
+            )
+            .corner_radii(px(radius))
+            .border_widths(px(1.6)),
+        );
+    }
+
+    // 2. Tapered fiber-optic comet trail (10 smooth segments behind packet head)
+    const TRAIL_STEPS: usize = 10;
+    const STEP_DT: f32 = 0.015;
+    for i in 0..TRAIL_STEPS {
+        let t0 = (t - (i as f32) * STEP_DT).max(0.0);
+        let t1 = (t - ((i + 1) as f32) * STEP_DT).max(0.0);
+        if (t0 - t1).abs() < 1e-4 {
+            continue;
+        }
+        let (p0, _) = route_pos_and_tangent(left_x, right_x, hub_x, hub_y, ay, ty, f.is_write, t0);
+        let (p1, _) = route_pos_and_tangent(left_x, right_x, hub_x, hub_y, ay, ty, f.is_write, t1);
+        let frac = 1.0 - (i as f32 / TRAIL_STEPS as f32);
+        let width = 0.9 + frac * 2.5;
+        let seg_col = Hsla {
+            a: 0.05 + frac * 0.57,
+            ..accent
+        };
+        let mut pb = PathBuilder::stroke(px(width));
+        pb.move_to(point(px(p0.0), px(p0.1)));
+        pb.line_to(point(px(p1.0), px(p1.1)));
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, seg_col);
+        }
+    }
+
+    // 3. Subtle secondary harmonic bead for continuous rhythmic motion
+    if t > 0.35 {
+        let (sp, _) =
+            route_pos_and_tangent(left_x, right_x, hub_x, hub_y, ay, ty, f.is_write, t - 0.35);
+        window.paint_quad(
+            fill(
+                Bounds::centered_at(point(px(sp.0), px(sp.1)), size(px(6.0), px(6.0))),
+                Hsla { a: 0.42, ..accent },
+            )
+            .corner_radii(px(3.0)),
+        );
+    }
+
+    // 4. Directional folded-chevron optical packet head aligned to curve tangent
+    let (pos, tan) = route_pos_and_tangent(left_x, right_x, hub_x, hub_y, ay, ty, f.is_write, t);
     window.paint_quad(
         fill(
-            Bounds::centered_at(point(px(pos.0), px(pos.1)), size(px(36.0), px(36.0))),
-            halo,
+            Bounds::centered_at(point(px(pos.0), px(pos.1)), size(px(26.0), px(26.0))),
+            Hsla { a: 0.20, ..accent },
         )
-        .corner_radii(px(18.0)),
+        .corner_radii(px(13.0)),
     );
 
     let angle = tan.1.atan2(tan.0);
     let cos_a = angle.cos();
     let sin_a = angle.sin();
-    let wing_flap = (t * 6.0 * PI).sin() * 7.5;
-    let sc = 1.18_f32;
-
     let xf = |lx: f32, ly: f32| -> Point<Pixels> {
-        let sx = lx * sc;
-        let sy = ly * sc;
-        let rx = sx * cos_a - sy * sin_a;
-        let ry = sx * sin_a + sy * cos_a;
+        let rx = lx * cos_a - ly * sin_a;
+        let ry = lx * sin_a + ly * cos_a;
         point(px(pos.0 + rx), px(pos.1 + ry))
     };
 
-    // 1. Dark slate body, head, and signature long tapered magpie tail
-    let mut body = PathBuilder::fill();
-    body.move_to(xf(12.5, -1.0));   // beak base
-    body.line_to(xf(8.5, -5.2));    // head crown
-    body.line_to(xf(1.2, -5.6));    // upper back
-    body.line_to(xf(-19.5, -3.2));  // long tail top
-    body.line_to(xf(-17.5, 2.2));   // long tail bottom
-    body.line_to(xf(-2.0, 3.2));    // lower rump
-    body.line_to(xf(5.2, 4.6));     // breast
-    body.line_to(xf(10.5, 1.4));    // throat
-    body.close();
-    if let Ok(path) = body.build() {
-        window.paint_path(path, Hsla::from(rgb(pal().magpie_body)));
-    }
-
-    // 2. Animated flapping upper wing with crisp splayed contour
-    let mut wing_top = PathBuilder::fill();
-    wing_top.move_to(xf(3.2, -2.0));
-    wing_top.line_to(xf(-2.2, -13.5 - wing_flap));
-    wing_top.line_to(xf(-9.8, -8.8 - wing_flap * 0.7));
-    wing_top.line_to(xf(-5.2, -1.4));
-    wing_top.close();
-    if let Ok(path) = wing_top.build() {
-        window.paint_path(path, Hsla::from(rgb(pal().magpie_body)));
-    }
-
-    // 3. Signature white belly / shoulder patch of a magpie
-    let mut patch = PathBuilder::fill();
-    patch.move_to(xf(4.8, 0.2));
-    patch.line_to(xf(-4.2, -0.5));
-    patch.line_to(xf(-2.6, 3.6));
-    patch.line_to(xf(5.0, 3.9));
-    patch.close();
-    if let Ok(path) = patch.build() {
-        window.paint_path(path, Hsla::from(rgb(pal().magpie_patch)));
-    }
-
-    // 4. Semantic accent beak & wingtip flash carrying the cache tier color
-    let mut beak = PathBuilder::fill();
-    beak.move_to(xf(11.8, -1.5));
-    beak.line_to(xf(17.2, 0.0));
-    beak.line_to(xf(11.8, 1.2));
-    beak.close();
-    if let Ok(path) = beak.build() {
+    let mut head = PathBuilder::fill();
+    head.move_to(xf(9.5, 0.0));
+    head.line_to(xf(-5.0, -5.8));
+    head.line_to(xf(-1.8, 0.0));
+    head.line_to(xf(-5.0, 5.8));
+    head.close();
+    if let Ok(path) = head.build() {
         window.paint_path(path, accent);
     }
-    let mut tip = PathBuilder::fill();
-    tip.move_to(xf(-1.8, -12.4 - wing_flap));
-    tip.line_to(xf(-5.8, -10.8 - wing_flap * 0.85));
-    tip.line_to(xf(-2.8, -7.8 - wing_flap * 0.55));
-    tip.close();
-    if let Ok(path) = tip.build() {
-        window.paint_path(path, accent);
+
+    let mut core = PathBuilder::fill();
+    core.move_to(xf(4.8, 0.0));
+    core.line_to(xf(-1.4, -2.2));
+    core.line_to(xf(-0.2, 0.0));
+    core.line_to(xf(-1.4, 2.2));
+    core.close();
+    if let Ok(path) = core.build() {
+        window.paint_path(path, Hsla::from(rgb(pal().pulse_core)));
     }
 }

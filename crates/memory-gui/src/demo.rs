@@ -573,7 +573,7 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
         true,
     )?;
 
-    // Rich 7-day multi-tier cache hit + write telemetry for Magpie route canvas & 4 GPU charts.
+    // Rich 7-day multi-tier cache hit + write telemetry for live route canvas & 4 GPU charts.
     let (_, now_epoch) = memory_core::now_iso_and_epoch();
     let ce = |tier: &str, channel: &str, agent: &str, project: &str, sid: &str, stitle: &str, op: &str, action: &str, hit: bool, items: i64, tokens: i64, latency: i64, detail: &str, age_secs: i64| {
         let ep = now_epoch - age_secs;
@@ -633,7 +633,7 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
         ce("l1", "cli", "codex", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "read", "cli:context", true, 2, 260, 6, "cards=2", 4 * 3600),
         ce("l2", "mcp", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "mcp:memory_search", true, 4, 0, 7, "hits=4", 3 * 3600),
         ce("l0", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 1, 182, 4, "brief hit", 2 * 3600 + 600),
-        // Newest 5 feed the Magpie live hop strip!
+        // Newest 5 feed the live route hop strip!
         ce("l2", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:memory_search", true, 3, 0, 7, "hits=3 q=幂等", 3900),
         ce("l1", "cli", "codex", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "write", "organize:cards", true, 2, 0, 12, "applied=2", 2400),
         ce("l0", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:get_project_context", true, 1, 96, 5, "brief hit", 1500),

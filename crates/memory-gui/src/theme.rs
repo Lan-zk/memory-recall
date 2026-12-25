@@ -165,7 +165,7 @@ pub struct Palette {
     pub danger_solid_hover: u32,
     pub danger_solid_active: u32,
 
-    // Charts, chrome controls & magpie canvas
+    // Charts, chrome controls & route canvas
     pub tab_bar: u32,
     pub switch_off: u32,
     pub scroll_thumb_rgba: u32,
@@ -173,8 +173,7 @@ pub struct Palette {
     pub area_fill_1_rgba: u32,
     pub area_fill_2_rgba: u32,
     pub bar_palette: [u32; 6],
-    pub magpie_body: u32,
-    pub magpie_patch: u32,
+    pub pulse_core: u32,
     pub toast_undo_bg: u32,
     pub toast_undo_hover: u32,
     pub link_active: u32,
@@ -269,8 +268,7 @@ pub const LIGHT_PALETTE: Palette = Palette {
     area_fill_1_rgba: 0x4f46e524,
     area_fill_2_rgba: 0x0f766e22,
     bar_palette: [0x4f46e5, 0x0f766e, 0x0369a1, 0x7c3aed, 0xb45309, 0x64748b],
-    magpie_body: 0x0f172a,
-    magpie_patch: 0xffffff,
+    pulse_core: 0xffffff,
     toast_undo_bg: 0x334155,
     toast_undo_hover: 0x475569,
     link_active: 0x312e81,
@@ -365,8 +363,7 @@ pub const DARK_PALETTE: Palette = Palette {
     area_fill_1_rgba: 0x818cf830,
     area_fill_2_rgba: 0x2dd4bf2a,
     bar_palette: [0x818cf8, 0x2dd4bf, 0x38bdf8, 0xc084fc, 0xfbbf24, 0x94a3b8],
-    magpie_body: 0xe2e8f0,
-    magpie_patch: 0x0f172a,
+    pulse_core: 0xffffff,
     toast_undo_bg: 0x334155,
     toast_undo_hover: 0x475569,
     link_active: 0xc7d2fe,

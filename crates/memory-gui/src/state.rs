@@ -678,7 +678,7 @@ pub fn build_palette_items(
     let q = query.trim().to_lowercase();
     let actions = vec![
         PaletteItem {
-            label: "打开实时总览（喜鹊路由与图表）".into(),
+            label: "打开实时总览（实时路由与图表）".into(),
             subtitle: "查看实时流转动画、7 天趋势、Agent 对比与后台自治动态".into(),
             group: "快速操作",
             action: PaletteAction::SwitchView(ActiveView::Overview),
