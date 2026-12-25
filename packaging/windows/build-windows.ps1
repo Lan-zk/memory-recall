@@ -134,6 +134,7 @@ try {
     Write-Host "==> Building NSIS installer with $Makensis"
     & $Makensis `
         /V2 `
+        /INPUTCHARSET UTF8 `
         "/DVERSION=$Version" `
         "/DVIPRODUCTVERSION=$ViProductVersion" `
         "/DSOURCE_DIR=$StageAppDir" `
