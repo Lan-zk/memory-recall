@@ -20,7 +20,7 @@ Workspace crates:
 - `crates/memory-core`: SQLite/WAL storage, CJK+EN bigram tokenizer, secret redaction, read-only SQL executor, 6 built-in adapters + generic import, native migration, handoff builder, conflict detection, Markdown sync, connect/diff/hooks engine.
 - `crates/memory-mcp`: Stdio JSON-RPC 2.0 MCP server (newline-delimited & `Content-Length` framing, 14 tools, 4 resources, `mcp_traces` audit log).
 - `crates/memory-cli`: `mrecall` CLI wrapping `memory-core` and `memory-mcp`.
-- `crates/memory-gui`: Native macOS desktop app (`memory-recall-app`) built with `gpui-kit = "1.1.0"`.
+- `crates/memory-gui`: Native desktop app (`memory-recall-app`) built with `gpui-kit = "1.1.0"`.
 
 ---
 
@@ -138,6 +138,56 @@ Hook handlers (`mrecall hook session-start`, `stop`, `compact`) gracefully toler
 - **Read-only SQL guard**: `SQLITE_OPEN_READ_ONLY`, `PRAGMA query_only = ON`, `stmt.readonly()`, comment/literal stripping, multi-statement and write/ATTACH/PRAGMA blocking, 5s timeout, 200 default / 1000 max row cap.
 - **Dry-run by default** for `transfer` / `memory_transfer_native`.
 - **Privacy controls**: per-session `is_private` exclusion (`--private`) and global `privacy_paused` toggle.
+
+---
+
+## Packaging & Installation / 打包与安装
+
+Pre-built dual-platform release packages are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) on every `v*` tag push (or manual `workflow_dispatch`), and icons are generated from [`packaging/scripts/generate-icons.py`](packaging/scripts/generate-icons.py) into `packaging/assets/`.
+
+### macOS (`.app` / `.dmg`)
+
+```bash
+# Build, sign (ad-hoc by default, or $APPLE_SIGNING_IDENTITY), and package DMG
+bash packaging/macos/build-macos.sh --arch arm64
+# Also supports: --arch x86_64 | --arch universal | --version <ver> | --skip-build
+```
+
+Output: `dist/macos/Memory Recall.app`, `dist/Memory-Recall-<ver>-macos-<arch>.dmg`, and `dist/SHA256SUMS-macos-<arch>.txt`.
+
+Install:
+1. Drag **Memory Recall.app** into **Applications**.
+2. First launch on an ad-hoc signed build (if Gatekeeper blocks it):
+   ```bash
+   xattr -cr "/Applications/Memory Recall.app"
+   ```
+3. Optional — symlink `mrecall` CLI into `/usr/local/bin` (if writable) or `~/.local/bin`:
+   ```bash
+   bash "/Applications/Memory Recall.app/Contents/Resources/install-cli.sh"
+   ```
+
+### Windows (`-setup.exe` + `-portable.zip`)
+
+> **Why Windows builds run on Windows / `windows-latest`:**
+> `gpui_renderer_d3d11-0.3.0` invokes Windows-only **`fxc.exe`** (from the Windows SDK) during release builds to compile 16 HLSL shaders, so `.exe` release binaries are built natively on Windows or via GitHub Actions `windows-latest` rather than cross-compiled from macOS.
+
+```powershell
+# On Windows with Rust 1.101.0, MSVC Build Tools, Windows SDK (fxc.exe), and NSIS:
+pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-windows.ps1
+```
+
+Output: `dist\Memory-Recall-<ver>-windows-x86_64-setup.exe` (per-user MUI2 Unicode NSIS installer under `%LOCALAPPDATA%\Programs\Memory Recall`, bilingual Simplified Chinese + English, safe PowerShell User `PATH` add/remove without truncation), `dist\Memory-Recall-<ver>-windows-x86_64-portable.zip`, and `dist\SHA256SUMS-windows-x86_64.txt`.
+
+> Note: [`packaging/windows/app.rc`](packaging/windows/app.rc) embeds only `AppIcon.ico` and `VERSIONINFO` — it intentionally omits `RT_MANIFEST` because `gpui = "0.3.0"` already embeds `1 RT_MANIFEST` (prevents MSVC `CVT1100`).
+
+### Release Workflow / 发布流程
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Triggers `build-macos` (`macos-15`, arm64) and `build-windows` (`windows-latest`, native MSVC + `fxc.exe` + NSIS), runs `cargo test --workspace`, verifies SHA-256 checksums, and publishes all assets with a combined `SHA256SUMS.txt` on GitHub Releases.
 
 ---
 

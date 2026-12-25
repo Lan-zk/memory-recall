@@ -1,0 +1,56 @@
+// Win32 resource script for memory-recall-app.exe.
+//
+// IMPORTANT:
+//   Strictly DO NOT add RT_MANIFEST (resource type 24) here!
+//   `gpui = "0.3.0"` already embeds `1 RT_MANIFEST` (`gpui.manifest.xml`) when
+//   its `windows-manifest` feature is active. Adding a second manifest causes
+//   MSVC linker error CVT1100 (duplicate resource).
+
+#include <winver.h>
+
+#ifndef VER_MAJOR
+#define VER_MAJOR 0
+#endif
+#ifndef VER_MINOR
+#define VER_MINOR 1
+#endif
+#ifndef VER_PATCH
+#define VER_PATCH 0
+#endif
+#ifndef VER_BUILD
+#define VER_BUILD 0
+#endif
+#ifndef VER_STR
+#define VER_STR "0.1.0"
+#endif
+
+1 ICON "../assets/AppIcon.ico"
+
+1 VERSIONINFO
+FILEVERSION     VER_MAJOR,VER_MINOR,VER_PATCH,VER_BUILD
+PRODUCTVERSION  VER_MAJOR,VER_MINOR,VER_PATCH,VER_BUILD
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+FILEFLAGS       0
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "Memory Recall Contributors"
+            VALUE "FileDescription",  "Memory Recall Desktop Workbench"
+            VALUE "FileVersion",      VER_STR
+            VALUE "InternalName",     "memory-recall-app"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 Memory Recall Contributors. MIT License."
+            VALUE "OriginalFilename", "memory-recall-app.exe"
+            VALUE "ProductName",      "Memory Recall"
+            VALUE "ProductVersion",   VER_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 0x04B0
+    END
+END
