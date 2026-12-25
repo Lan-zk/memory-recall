@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use memory_core::{
-    is_noise_project_path, AgentConnectStatus, AppConfig, ConfigPatchPreview, ConnectScope,
-    EventRecord, McpTraceRecord, MemoryRecord, OverviewStats, ProjectSummary,
-    RegisteredSourceRecord, SessionDetail, SessionRecord, SourceStats, SqlQueryResult, TableSchema,
-    UninstallAgentItem, UninstallPlan,
+    is_noise_project_path, AgentConnectStatus, AppConfig, CliAgentInfo, ConfigPatchPreview,
+    ConnectScope, EventRecord, McpTraceRecord, MemoryRecord, NativeMemoryRecord, OrganizeStage,
+    OverviewStats, ProjectSummary, RegisteredSourceRecord, SessionDetail, SessionRecord,
+    SourceStats, SqlQueryResult, TableSchema, UninstallAgentItem, UninstallPlan,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +52,13 @@ pub enum DevTab {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrganizeModalPhase {
+    Config,
+    Running,
+    Result,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToastTone {
     Info,
     Ok,
@@ -88,6 +95,9 @@ pub struct Snapshot {
     pub schema_tables: Vec<TableSchema>,
     pub project_events: Vec<(SessionRecord, EventRecord)>,
     pub uninstall_plan: Option<UninstallPlan>,
+    pub project_native_memories: Vec<NativeMemoryRecord>,
+    pub global_native_memories: Vec<NativeMemoryRecord>,
+    pub cli_agents: Vec<CliAgentInfo>,
 }
 
 #[derive(Clone, Debug)]
@@ -137,6 +147,7 @@ pub struct InitialViewConfig {
     pub settings_uninstall_open: bool,
     pub settings_uninstall_agents_open: bool,
     pub project_brief_editing: bool,
+    pub organize_modal_phase: Option<OrganizeModalPhase>,
     pub palette_open: bool,
     pub project_picker_open: bool,
     pub project_picker_tab: ProjectPickerTab,
@@ -159,6 +170,7 @@ impl Default for InitialViewConfig {
             settings_uninstall_open: false,
             settings_uninstall_agents_open: false,
             project_brief_editing: false,
+            organize_modal_phase: None,
             palette_open: false,
             project_picker_open: false,
             project_picker_tab: ProjectPickerTab::Curated,
@@ -234,6 +246,16 @@ pub fn parse_initial_view(s: &str) -> InitialViewConfig {
             cfg.view = ActiveView::Project;
             cfg.project_tab = Some(ProjectTab::Context);
             cfg.project_brief_editing = true;
+        }
+        "project-organize" => {
+            cfg.view = ActiveView::Project;
+            cfg.project_tab = Some(ProjectTab::Context);
+            cfg.organize_modal_phase = Some(OrganizeModalPhase::Config);
+        }
+        "project-organize-running" => {
+            cfg.view = ActiveView::Project;
+            cfg.project_tab = Some(ProjectTab::Context);
+            cfg.organize_modal_phase = Some(OrganizeModalPhase::Running);
         }
         "settings-dev" | "dev" => {
             cfg.view = ActiveView::Settings;
@@ -746,6 +768,61 @@ pub fn uninstall_summary_subtitle(plan: Option<&UninstallPlan>) -> String {
     }
 }
 
+pub fn effort_label_zh(effort: &str) -> &'static str {
+    match effort.to_ascii_lowercase().as_str() {
+        "minimal" => "极简",
+        "low" => "低",
+        "medium" => "中",
+        "high" => "高",
+        "xhigh" | "max" => "极高",
+        _ => "中",
+    }
+}
+
+pub fn native_kind_label(kind: &str) -> &'static str {
+    match kind {
+        "preference" => "个人偏好",
+        "convention" => "约定",
+        "decision" => "已决定",
+        "pitfall" => "避坑",
+        _ => "事实",
+    }
+}
+
+pub fn native_kind_tone(kind: &str) -> crate::theme::PillTone {
+    match kind {
+        "preference" => crate::theme::PillTone::Teal,
+        "convention" => crate::theme::PillTone::Accent,
+        "decision" => crate::theme::PillTone::Ok,
+        "pitfall" => crate::theme::PillTone::Ochre,
+        _ => crate::theme::PillTone::Neutral,
+    }
+}
+
+pub fn short_origin_path(path: &str) -> String {
+    let norm = path.replace('\\', "/");
+    let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() <= 3 {
+        norm
+    } else {
+        format!("…/{}", parts[parts.len() - 3..].join("/"))
+    }
+}
+
+pub fn format_elapsed_s(ms: u64) -> String {
+    format!("{:.1}s", ms as f64 / 1000.0)
+}
+
+pub fn organize_step_index(stage: OrganizeStage) -> usize {
+    match stage {
+        OrganizeStage::Preparing => 0,
+        OrganizeStage::RunningAgent => 1,
+        OrganizeStage::Parsing => 2,
+        OrganizeStage::Applying | OrganizeStage::Done => 3,
+        OrganizeStage::Cancelled | OrganizeStage::Failed => 1,
+    }
+}
+
 pub fn format_sql_meta(res: &SqlQueryResult) -> String {
     if res.truncated {
         format!(
@@ -954,5 +1031,28 @@ mod tests {
         let cfg = parse_initial_view("settings-uninstall");
         assert_eq!(cfg.view, ActiveView::Settings);
         assert!(cfg.settings_uninstall_open);
+    }
+
+    #[test]
+    fn organize_and_native_memory_helpers() {
+        assert_eq!(effort_label_zh("low"), "低");
+        assert_eq!(effort_label_zh("medium"), "中");
+        assert_eq!(effort_label_zh("high"), "高");
+        assert_eq!(effort_label_zh("xhigh"), "极高");
+        assert_eq!(effort_label_zh("max"), "极高");
+        assert_eq!(native_kind_label("convention"), "约定");
+        assert_eq!(native_kind_label("preference"), "个人偏好");
+        assert_eq!(
+            short_origin_path("/Users/demo/.claude/projects/mr/memory/rule.md"),
+            "…/mr/memory/rule.md"
+        );
+        assert_eq!(format_elapsed_s(8400), "8.4s");
+        assert_eq!(organize_step_index(OrganizeStage::Preparing), 0);
+        assert_eq!(organize_step_index(OrganizeStage::RunningAgent), 1);
+        assert_eq!(organize_step_index(OrganizeStage::Parsing), 2);
+        assert_eq!(organize_step_index(OrganizeStage::Applying), 3);
+        let cfg = parse_initial_view("project-organize-running");
+        assert_eq!(cfg.view, ActiveView::Project);
+        assert_eq!(cfg.organize_modal_phase, Some(OrganizeModalPhase::Running));
     }
 }

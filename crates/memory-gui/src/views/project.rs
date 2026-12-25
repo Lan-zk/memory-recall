@@ -13,8 +13,8 @@ use memory_core::ConflictResolution;
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    compose_relay_draft, merge_projects_with_custom, next_relay_kind, relay_kind_label, ProjectTab,
-    ReviewScope,
+    compose_relay_draft, merge_projects_with_custom, native_kind_label, native_kind_tone,
+    next_relay_kind, relay_kind_label, short_origin_path, ProjectTab, ReviewScope,
 };
 use crate::theme::{
     action_btn, agent_chip, agent_short_name, card_surface, code_well, empty_state_card,
@@ -298,22 +298,6 @@ fn render_context_tab(
                         .items_center()
                         .gap(px(6.))
                         .flex_wrap()
-                        .child(spinner_action_btn(
-                            "pj-distill",
-                            if app.is_distilling {
-                                "筛选中…"
-                            } else {
-                                "筛候选"
-                            },
-                            BtnKind::Ghost,
-                            Some(IconName::ListFilter),
-                            true,
-                            app.is_distilling,
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                this.distill_active_project(cx);
-                            }),
-                        ))
                         .child(action_btn(
                             "pj-preview-open",
                             "预览",
@@ -336,30 +320,10 @@ fn render_context_tab(
                                 this.sync_project_markdown_action(cx);
                             }),
                         ))
-                        .child(spinner_action_btn(
-                            "pj-copy-prompt",
-                            if app.is_copying_prompt {
-                                "生成中…"
-                            } else {
-                                "让 Agent 总结"
-                            },
-                            BtnKind::Secondary,
-                            Some(IconName::Copy),
-                            true,
-                            app.is_copying_prompt,
-                            app.active_project.is_empty(),
-                            cx.listener(|this, _, _, cx| {
-                                this.copy_agent_summary_prompt(cx);
-                            }),
-                        ))
                         .child(action_btn(
                             "pj-add-mem",
                             "记一条",
-                            if has_cards {
-                                BtnKind::Primary
-                            } else {
-                                BtnKind::Secondary
-                            },
+                            BtnKind::Secondary,
                             Some(IconName::Plus),
                             true,
                             false,
@@ -374,6 +338,17 @@ fn render_context_tab(
                                     window,
                                     cx,
                                 );
+                            }),
+                        ))
+                        .child(action_btn(
+                            "pj-ai-organize",
+                            "AI 整理记忆",
+                            BtnKind::Primary,
+                            Some(IconName::Sparkles),
+                            true,
+                            app.active_project.is_empty(),
+                            cx.listener(|this, _, window, cx| {
+                                this.open_organize_modal(false, window, cx);
                             }),
                         )),
                 ),
@@ -506,7 +481,7 @@ fn render_context_tab(
                                 if app.is_copying_prompt {
                                     "生成中…"
                                 } else {
-                                    "让 Agent 更新"
+                                    "复制 Prompt"
                                 },
                                 BtnKind::Ghost,
                                 Some(IconName::Copy),
@@ -537,6 +512,17 @@ fn render_context_tab(
                                 false,
                                 cx.listener(|this, _, window, cx| {
                                     this.start_edit_project_brief(window, cx);
+                                }),
+                            ))
+                            .child(action_btn(
+                                "pj-brief-ai-update",
+                                "AI 更新",
+                                BtnKind::Secondary,
+                                Some(IconName::Sparkles),
+                                true,
+                                app.active_project.is_empty(),
+                                cx.listener(|this, _, window, cx| {
+                                    this.open_organize_modal(false, window, cx);
                                 }),
                             )),
                     ),
@@ -589,13 +575,13 @@ fn render_context_tab(
                             .gap(px(6.))
                             .flex_wrap()
                             .child(spinner_action_btn(
-                                "pj-brief-gen",
+                                "pj-brief-copy-prompt",
                                 if app.is_copying_prompt {
                                     "生成中…"
                                 } else {
-                                    "让 Agent 生成简报"
+                                    "复制 Prompt"
                                 },
-                                BtnKind::Secondary,
+                                BtnKind::Ghost,
                                 Some(IconName::Copy),
                                 true,
                                 app.is_copying_prompt,
@@ -613,6 +599,17 @@ fn render_context_tab(
                                 false,
                                 cx.listener(|this, _, window, cx| {
                                     this.start_edit_project_brief(window, cx);
+                                }),
+                            ))
+                            .child(action_btn(
+                                "pj-brief-gen",
+                                "AI 生成简报",
+                                BtnKind::Secondary,
+                                Some(IconName::Sparkles),
+                                true,
+                                app.active_project.is_empty(),
+                                cx.listener(|this, _, window, cx| {
+                                    this.open_organize_modal(false, window, cx);
                                 }),
                             )),
                     ),
@@ -646,41 +643,36 @@ fn render_context_tab(
         mem_section = mem_section.child(empty_state_card(
             IconName::BookmarkCheck,
             "暂无已确认记忆",
-            "可复制总结提示词交给 Agent 深度梳理，或从历史对话筛出候选记忆。",
+            "使用「AI 整理记忆」调用本地 CLI Agent 自动归纳项目简报与决策卡片，或手动新增。",
             Some(
                 h_flex()
                     .items_center()
                     .gap(px(8.))
+                    .child(action_btn(
+                        "pj-empty-ai-org",
+                        "AI 整理记忆",
+                        BtnKind::Primary,
+                        Some(IconName::Sparkles),
+                        false,
+                        app.active_project.is_empty(),
+                        cx.listener(|this, _, window, cx| {
+                            this.open_organize_modal(false, window, cx);
+                        }),
+                    ))
                     .child(spinner_action_btn(
-                        "pj-empty-agent-sum",
+                        "pj-empty-copy-prompt",
                         if app.is_copying_prompt {
                             "生成中…"
                         } else {
-                            "让 Agent 总结"
+                            "复制 Prompt"
                         },
-                        BtnKind::Primary,
+                        BtnKind::Secondary,
                         Some(IconName::Copy),
                         false,
                         app.is_copying_prompt,
                         app.active_project.is_empty(),
                         cx.listener(|this, _, _, cx| {
                             this.copy_agent_summary_prompt(cx);
-                        }),
-                    ))
-                    .child(spinner_action_btn(
-                        "pj-empty-distill",
-                        if app.is_distilling {
-                            "筛选中…"
-                        } else {
-                            "筛候选"
-                        },
-                        BtnKind::Secondary,
-                        Some(IconName::ListFilter),
-                        false,
-                        app.is_distilling,
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.distill_active_project(cx);
                         }),
                     ))
                     .into_any_element(),
@@ -826,7 +818,274 @@ fn render_context_tab(
         mem_section = mem_section.child(grid);
     }
 
-    // Global shared personal preferences card
+    let native_section = render_native_memories_section(app, compact, cx);
+    let globals_card = render_globals_card(app, cx);
+
+    let _ = has_cards;
+    v_flex()
+        .gap(px(14.))
+        .child(summary_bar)
+        .child(mem_section)
+        .child(brief_card)
+        .child(native_section)
+        .child(globals_card)
+}
+
+fn render_native_memories_section(
+    app: &MemoryRecallApp,
+    compact: bool,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let all_native = &app.snapshot.project_native_memories;
+    let total_cnt = all_native.len();
+
+    let mut agents_present: Vec<String> = all_native
+        .iter()
+        .map(|n| n.source_agent.clone())
+        .collect();
+    agents_present.sort();
+    agents_present.dedup();
+
+    let filtered: Vec<_> = all_native
+        .iter()
+        .filter(|n| match app.native_agent_filter.as_deref() {
+            Some(f) => n.source_agent == f,
+            None => true,
+        })
+        .collect();
+
+    let header = h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .flex_wrap()
+        .child(
+            div()
+                .id("pj-native-toggle")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(7.))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.native_section_open = !this.native_section_open;
+                    cx.notify();
+                }))
+                .child(
+                    Icon::new(if app.native_section_open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .small()
+                    .text_color(rgb(INK_MUTED)),
+                )
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(INK_FOCAL))
+                        .child(format!("各 Agent 原生记忆 ({total_cnt})")),
+                ),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(6.))
+                .child(action_btn(
+                    "pj-native-fuse",
+                    "AI 融合整合",
+                    BtnKind::Secondary,
+                    Some(IconName::Sparkles),
+                    true,
+                    app.active_project.is_empty(),
+                    cx.listener(|this, _, window, cx| {
+                        this.open_organize_modal(true, window, cx);
+                    }),
+                )),
+        );
+
+    let mut wrap = v_flex().w_full().gap(px(9.)).child(header);
+    if !app.native_section_open {
+        return wrap;
+    }
+
+    if total_cnt == 0 {
+        wrap = wrap.child(
+            tonal_well()
+                .bg(rgb(BG_SOFT))
+                .p(px(14.))
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SM))
+                        .text_color(rgb(INK_MUTED))
+                        .child("暂未在本项目发现 Claude Code / ZCode / Codex 等 Agent 的原生记忆文件。"),
+                ),
+        );
+        return wrap;
+    }
+
+    // Agent filter pills
+    let all_active = app.native_agent_filter.is_none();
+    let mut filter_bar = h_flex().items_center().gap(px(6.)).flex_wrap().child(
+        native_filter_pill(
+            "nm-flt-all",
+            "全部",
+            all_active,
+            cx.listener(|this, _, _, cx| {
+                this.native_agent_filter = None;
+                cx.notify();
+            }),
+        ),
+    );
+    for ag in agents_present {
+        let active = app.native_agent_filter.as_deref() == Some(ag.as_str());
+        let ag_c = ag.clone();
+        filter_bar = filter_bar.child(native_filter_pill(
+            SharedString::from(format!("nm-flt-{ag}")),
+            agent_short_name(&ag),
+            active,
+            cx.listener(move |this, _, _, cx| {
+                this.native_agent_filter = Some(ag_c.clone());
+                cx.notify();
+            }),
+        ));
+    }
+    wrap = wrap.child(filter_bar);
+
+    let cols = if compact { 2 } else { 3 };
+    let mut grid = v_flex().gap(px(10.));
+    let mut row = h_flex().w_full().items_stretch().gap(px(10.));
+
+    for (idx, nm) in filtered.iter().enumerate() {
+        let nid = nm.id.clone();
+        let nid_expand = nid.clone();
+        let nid_adopt = nid.clone();
+        let nid_dismiss = nid.clone();
+        let is_expanded = app.expanded_native_ids.contains(&nid);
+        let is_adopted = nm.adopted_memory_id.is_some();
+
+        let body_text = if is_expanded {
+            nm.body.clone()
+        } else {
+            memory_core::truncate_chars(&nm.summary, 84)
+        };
+
+        let mut card_top = v_flex()
+            .id(SharedString::from(format!("nm-body-{nid_expand}")))
+            .flex_1()
+            .gap(px(6.))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.expanded_native_ids.remove(&nid_expand) {
+                    this.expanded_native_ids.insert(nid_expand.clone());
+                }
+                cx.notify();
+            }))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .flex_wrap()
+                    .child(agent_chip(&nm.source_agent))
+                    .child(pill(native_kind_label(&nm.kind), native_kind_tone(&nm.kind)))
+                    .child(
+                        div()
+                            .ml_auto()
+                            .font_family(MONO_FONT)
+                            .text_size(px(FONT_MONO_META))
+                            .text_color(rgb(INK_MUTED))
+                            .child(format!("~{} tok", nm.token_estimate.max(1))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_CARD_TITLE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_height(px(18.))
+                    .text_color(rgb(INK))
+                    .child(nm.title.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SM))
+                    .line_height(px(18.))
+                    .text_color(rgb(INK_2))
+                    .child(body_text),
+            );
+
+        if is_expanded {
+            card_top = card_top.child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(FONT_MONO_META))
+                    .text_color(rgb(INK_MUTED))
+                    .truncate()
+                    .child(short_origin_path(&nm.origin_path)),
+            );
+        }
+
+        let left_action: AnyElement = if is_adopted {
+            pill_with_icon(IconName::Check, "已整合", PillTone::Ok).into_any_element()
+        } else {
+            action_btn(
+                SharedString::from(format!("nm-adopt-{nid_adopt}")),
+                "采纳为共享记忆",
+                BtnKind::Secondary,
+                Some(IconName::Plus),
+                true,
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.adopt_native_memory_action(nid_adopt.clone(), true, false, cx);
+                }),
+            )
+            .into_any_element()
+        };
+
+        let card = card_surface()
+            .flex_1()
+            .min_w(px(230.))
+            .p(px(12.))
+            .gap(px(8.))
+            .child(card_top)
+            .child(
+                h_flex()
+                    .pt(px(8.))
+                    .mt(px(2.))
+                    .border_t_1()
+                    .border_color(rgb(BORDER_SOFT))
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(left_action)
+                    .child(action_btn(
+                        SharedString::from(format!("nm-dismiss-{nid_dismiss}")),
+                        "忽略",
+                        BtnKind::Ghost,
+                        None,
+                        true,
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            this.dismiss_native_memory_action(nid_dismiss.clone(), cx);
+                        }),
+                    )),
+            );
+
+        row = row.child(card);
+        if (idx + 1) % cols == 0 || idx + 1 == filtered.len() {
+            grid = grid.child(row);
+            row = h_flex().w_full().items_stretch().gap(px(10.));
+        }
+    }
+
+    wrap.child(grid)
+}
+
+fn render_globals_card(
+    app: &MemoryRecallApp,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
     let mut pref_pills = h_flex().gap(px(6.)).flex_wrap();
     if app.snapshot.global_prefs.is_empty() {
         pref_pills = pref_pills.child(
@@ -848,7 +1107,10 @@ fn render_context_tab(
         }
     }
 
-    let globals_card = card_surface()
+    let global_native = &app.snapshot.global_native_memories;
+    let gn_cnt = global_native.len();
+
+    let mut card = card_surface()
         .gap(px(8.))
         .child(
             h_flex()
@@ -875,12 +1137,187 @@ fn render_context_tab(
         )
         .child(pref_pills);
 
-    v_flex()
-        .gap(px(14.))
-        .child(summary_bar)
-        .child(mem_section)
-        .child(brief_card)
-        .child(globals_card)
+    if gn_cnt > 0 {
+        let mut agent_tags: Vec<String> = global_native
+            .iter()
+            .map(|n| n.source_agent.clone())
+            .collect();
+        agent_tags.sort();
+        agent_tags.dedup();
+        let mut chips = h_flex().items_center().gap(px(4.)).flex_wrap();
+        for ag in agent_tags {
+            chips = chips.child(agent_chip(&ag));
+        }
+
+        let strip_header = div()
+            .id("pj-global-native-toggle")
+            .w_full()
+            .pt(px(8.))
+            .mt(px(2.))
+            .border_t_1()
+            .border_color(rgb(BORDER_SOFT))
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .flex_wrap()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.global_native_strip_open = !this.global_native_strip_open;
+                cx.notify();
+            }))
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        Icon::new(if app.global_native_strip_open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .xsmall()
+                        .text_color(rgb(INK_MUTED)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SM))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(INK_2))
+                            .child(format!("各 Agent 全局记忆与指令 ({gn_cnt})")),
+                    ),
+            )
+            .child(chips);
+
+        card = card.child(strip_header);
+
+        if app.global_native_strip_open {
+            let mut list = v_flex().w_full().gap(px(6.)).pt(px(4.));
+            for gn in global_native {
+                let gid = gn.id.clone();
+                let gid_adopt = gid.clone();
+                let gid_dismiss = gid.clone();
+                let adopted = gn.adopted_memory_id.is_some();
+
+                let right_el: AnyElement = if adopted {
+                    pill_with_icon(IconName::Check, "已整合", PillTone::Ok).into_any_element()
+                } else {
+                    action_btn(
+                        SharedString::from(format!("gn-adopt-{gid_adopt}")),
+                        "采纳为全局偏好",
+                        BtnKind::Secondary,
+                        Some(IconName::Plus),
+                        true,
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            this.adopt_native_memory_action(gid_adopt.clone(), true, true, cx);
+                        }),
+                    )
+                    .into_any_element()
+                };
+
+                list = list.child(
+                    h_flex()
+                        .w_full()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(8.))
+                        .bg(rgb(BG_SOFT))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .flex_wrap()
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w(px(220.))
+                                .items_center()
+                                .gap(px(8.))
+                                .child(agent_chip(&gn.source_agent))
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(1.))
+                                        .child(
+                                            div()
+                                                .text_size(px(FONT_UI_SM))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(INK))
+                                                .truncate()
+                                                .child(gn.title.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(FONT_CAPTION))
+                                                .text_color(rgb(INK_MUTED))
+                                                .truncate()
+                                                .child(gn.summary.clone()),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .flex_shrink_0()
+                                .child(right_el)
+                                .child(action_btn(
+                                    SharedString::from(format!("gn-dismiss-{gid_dismiss}")),
+                                    "忽略",
+                                    BtnKind::Ghost,
+                                    None,
+                                    true,
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.dismiss_native_memory_action(gid_dismiss.clone(), cx);
+                                    }),
+                                )),
+                        ),
+                );
+            }
+            card = card.child(list);
+        }
+    }
+
+    card
+}
+
+fn native_filter_pill(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id.into())
+        .h(px(24.))
+        .px(px(10.))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(if active { INDIGO_BORDER } else { BORDER }))
+        .bg(rgb(if active { INDIGO_WASH } else { BG_CARD }))
+        .text_color(rgb(if active { INDIGO_ACTIVE } else { INK_2 }))
+        .text_size(px(FONT_CAPTION))
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |s| {
+            if active {
+                s
+            } else {
+                s.bg(rgb(BG_HOVER))
+            }
+        })
+        .on_click(on_click)
+        .child(label.into())
 }
 
 fn render_handoff_tab(

@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -12,30 +14,37 @@ use gpui_kit::*;
 
 use memory_core::adapters::generic::import_generic_file;
 use memory_core::{
-    apply_mcp_patch, approve_memory, archive_memory, build_agent_summary_prompt, build_handoff_draft,
-    canonical_project_from_path, detect_agents, distill_project_memories, execute_readonly_sql,
+    adopt_native_memory, apply_mcp_patch, approve_memory, archive_memory,
+    build_agent_summary_prompt, build_handoff_draft, canonical_project_from_path, detect_agents,
+    detect_cli_agents, dismiss_native_memory, distill_project_memories, execute_readonly_sql,
     execute_uninstall, get_project_context, inspect_uninstall_plan, install_skill,
-    invalidate_memory, list_memories, migrate_session_native, preview_mcp_patch, read_l0,
-    resolve_conflict, save_handoff, set_hook_enabled_with_bin, sync_all, sync_project_markdown,
-    sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots, ConflictResolution,
-    ConnectScope, CustomProjectConfig, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome,
-    MemoryInput, MemoryWatcher, MigrationRequest, OverviewStats, SaveHandoffRequest, SearchQuery,
-    SessionFilter, SourceKind, SqlQueryResult, TargetRoots, UninstallOptions,
+    invalidate_memory, list_memories, list_native_memories, migrate_session_native,
+    preview_mcp_patch, preview_organize_scope, read_l0, resolve_conflict, run_agent_organize,
+    save_handoff, set_hook_enabled_with_bin, sync_all, sync_project_markdown, sync_source,
+    test_mcp_binary, upsert_memory, write_l0, AdapterRoots, ConflictResolution, ConnectScope,
+    CustomProjectConfig, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome, MemoryInput,
+    MemoryWatcher, MigrationRequest, OrganizePreferences, OrganizePreview, OrganizeProgress,
+    OrganizeRequest, OrganizeResult, OrganizeStage, OrganizeWriteMode, OverviewStats,
+    SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind, SqlQueryResult, TargetRoots,
+    UninstallOptions,
 };
 
 use crate::demo::{ensure_demo_skill_source, fake_home_if_seeded};
 use crate::paths::{resolve_bundled_mrecall, resolve_bundled_skill_path};
 use crate::state::{
     build_palette_items, filter_projects_for_tab, is_text_turn, merge_projects_with_custom,
-    parse_initial_view, ActiveView, ConnectPreviewData, DevTab, PaletteAction, ProjectPickerTab,
-    ProjectTab, ReviewScope, Snapshot, ToastState, ToastTone, TransferMode, TransferReceipt,
+    parse_initial_view, ActiveView, ConnectPreviewData, DevTab, OrganizeModalPhase, PaletteAction,
+    ProjectPickerTab, ProjectTab, ReviewScope, Snapshot, ToastState, ToastTone, TransferMode,
+    TransferReceipt,
 };
 use crate::theme::{
     ease_out_expo, BG_CANVAS, BG_CARD, BG_HOVER, BG_SIDEBAR, BORDER, FONT_CAPTION, FONT_MONO_META,
     FONT_UI_SM, INDIGO, INDIGO_ACTIVE, INDIGO_BORDER, INDIGO_SOFT, INK, INK_2, INK_MUTED,
     MONO_FONT, PALETTE_SHORTCUT_LABEL,
 };
-use crate::views::{connect, conversations, overlays, project, settings, sidebar, transfer};
+use crate::views::{
+    connect, conversations, organize, overlays, project, settings, sidebar, transfer,
+};
 
 gpui_kit::actions!(
     memory_recall,
@@ -88,6 +97,21 @@ pub struct MemoryRecallApp {
     pub review_scope: ReviewScope,
     pub is_distilling: bool,
     pub is_copying_prompt: bool,
+    pub native_section_open: bool,
+    pub native_agent_filter: Option<String>,
+    pub expanded_native_ids: BTreeSet<String>,
+    pub global_native_strip_open: bool,
+    pub organize_open: bool,
+    pub organize_phase: OrganizeModalPhase,
+    pub organize_req: OrganizeRequest,
+    pub organize_preview: Option<OrganizePreview>,
+    pub organize_preview_open: bool,
+    pub organize_preview_loading: bool,
+    pub organize_progress: Option<OrganizeProgress>,
+    pub organize_result: Option<OrganizeResult>,
+    pub organize_error: Option<String>,
+    pub organize_cancel: Option<Arc<AtomicBool>>,
+    pub organize_open_gen: u64,
     pub sidebar_sources_open: bool,
     pub sidebar_projects_open: bool,
     pub project_picker_open: bool,
@@ -140,6 +164,7 @@ pub struct MemoryRecallApp {
     pub palette_input: Entity<InputState>,
     pub project_picker_input: Entity<InputState>,
     pub add_project_path_input: Entity<InputState>,
+    pub organize_model_input: Entity<InputState>,
     pub focus_handle: FocusHandle,
     pub settings_scroll_handle: ScrollHandle,
     pending_settings_scroll_frames: u8,
@@ -282,6 +307,52 @@ impl MemoryRecallApp {
         let project_picker_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("筛选项目名称或目录路径…")
         });
+        let org_pref = &initial_snapshot.config.organize;
+        let initial_org_agent = if initial_snapshot
+            .cli_agents
+            .iter()
+            .any(|a| a.id == org_pref.agent_id && a.available)
+        {
+            org_pref.agent_id.clone()
+        } else {
+            initial_snapshot
+                .cli_agents
+                .iter()
+                .find(|a| a.available)
+                .map(|a| a.id.clone())
+                .unwrap_or_else(|| org_pref.agent_id.clone())
+        };
+        let initial_organize_req = OrganizeRequest {
+            project_key: initial_project.clone(),
+            agent_id: initial_org_agent,
+            model: org_pref.model.clone(),
+            effort: org_pref.effort.clone(),
+            days: if org_pref.days == 0 {
+                None
+            } else {
+                Some(org_pref.days)
+            },
+            sources: Vec::new(),
+            max_sessions: org_pref.max_sessions.max(10),
+            token_cap: org_pref.token_cap.max(8_000),
+            generate_brief: org_pref.generate_brief,
+            extract_memories: org_pref.extract_memories,
+            check_obsolete: org_pref.check_obsolete,
+            write_mode: org_pref.write_mode,
+            include_native_memories: org_pref.include_native_memories,
+        };
+        let init_model_str = initial_organize_req
+            .model
+            .clone()
+            .filter(|m| m != "default")
+            .unwrap_or_default();
+        let organize_model_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("自定义模型");
+            if !init_model_str.is_empty() {
+                st.set_value(init_model_str, window, cx);
+            }
+            st
+        });
         let add_project_path_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("输入本地项目目录绝对路径…")
         });
@@ -350,6 +421,14 @@ impl MemoryRecallApp {
                 let _ = this;
             }
         }));
+        subs.push(cx.subscribe(&organize_model_input, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let val = state.read(cx).value().trim().to_string();
+                this.organize_req.model = if val.is_empty() { None } else { Some(val) };
+                this.save_organize_prefs();
+                cx.notify();
+            }
+        }));
         let watcher = if initial_snapshot.config.watch_enabled
             && !initial_snapshot.config.privacy_paused
         {
@@ -394,6 +473,30 @@ impl MemoryRecallApp {
             review_scope: ReviewScope::CurrentProject,
             is_distilling: false,
             is_copying_prompt: false,
+            native_section_open: true,
+            native_agent_filter: None,
+            expanded_native_ids: BTreeSet::new(),
+            global_native_strip_open: false,
+            organize_open: init_cfg.organize_modal_phase.is_some(),
+            organize_phase: init_cfg.organize_modal_phase.unwrap_or(OrganizeModalPhase::Config),
+            organize_req: initial_organize_req,
+            organize_preview: None,
+            organize_preview_open: false,
+            organize_preview_loading: false,
+            organize_progress: if init_cfg.organize_modal_phase == Some(OrganizeModalPhase::Running) {
+                Some(OrganizeProgress {
+                    stage: OrganizeStage::RunningAgent,
+                    percent: 54,
+                    elapsed_ms: 8_400,
+                    message: "正在调用 CLI Agent 深度整理会话与原生记忆…".to_string(),
+                })
+            } else {
+                None
+            },
+            organize_result: None,
+            organize_error: None,
+            organize_cancel: None,
+            organize_open_gen: if init_cfg.organize_modal_phase.is_some() { 1 } else { 0 },
             sidebar_sources_open: init_cfg.sidebar_sources_open,
             sidebar_projects_open: init_cfg.sidebar_projects_open,
             project_picker_open: init_cfg.project_picker_open,
@@ -438,6 +541,7 @@ impl MemoryRecallApp {
             palette_input,
             project_picker_input,
             add_project_path_input,
+            organize_model_input,
             focus_handle: cx.focus_handle(),
             settings_scroll_handle: ScrollHandle::new(),
             pending_settings_scroll_frames: if init_cfg.dev_open || init_cfg.settings_uninstall_open {
@@ -460,6 +564,9 @@ impl MemoryRecallApp {
             }
         } else if init_cfg.settings_uninstall_open {
             app.settings_scroll_handle.scroll_to_bottom();
+        }
+        if init_cfg.organize_modal_phase.is_some() {
+            app.refresh_organize_preview(cx);
         }
         app.refresh_connect_preview(cx);
         app
@@ -587,6 +694,9 @@ impl MemoryRecallApp {
         if changed {
             self.brief_synced_project.clear();
             self.brief_editing = false;
+            self.native_agent_filter = None;
+            self.expanded_native_ids.clear();
+            self.organize_req.project_key = self.active_project.clone();
             self.relay_picked_ids.clear();
         }
         let home = self.home.clone();
@@ -1954,6 +2064,398 @@ impl MemoryRecallApp {
         self.show_toast_tone(format!("已添加并置顶项目 {name}"), ToastTone::Ok, cx);
     }
 
+    fn save_organize_prefs(&mut self) {
+        let mut cfg = self.snapshot.config.clone();
+        cfg.organize = OrganizePreferences {
+            agent_id: self.organize_req.agent_id.clone(),
+            model: self.organize_req.model.clone(),
+            effort: self.organize_req.effort.clone(),
+            days: self.organize_req.days.unwrap_or(0),
+            max_sessions: self.organize_req.max_sessions,
+            token_cap: self.organize_req.token_cap,
+            write_mode: self.organize_req.write_mode,
+            generate_brief: self.organize_req.generate_brief,
+            extract_memories: self.organize_req.extract_memories,
+            check_obsolete: self.organize_req.check_obsolete,
+            include_native_memories: self.organize_req.include_native_memories,
+        };
+        if self.home.save_config(&cfg).is_ok() {
+            self.snapshot.config = cfg;
+        }
+    }
+
+    pub fn open_organize_modal(
+        &mut self,
+        force_include_native: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette_open = false;
+        self.project_picker_open = false;
+        self.organize_req.project_key = self.active_project.clone();
+        if force_include_native {
+            self.organize_req.include_native_memories = true;
+        }
+        if !self
+            .snapshot
+            .cli_agents
+            .iter()
+            .any(|a| a.id == self.organize_req.agent_id && a.available)
+        {
+            if let Some(first_avail) = self.snapshot.cli_agents.iter().find(|a| a.available) {
+                self.organize_req.agent_id = first_avail.id.clone();
+                self.organize_req.effort = Some(first_avail.default_effort.clone());
+            }
+        }
+        let model_display = self
+            .organize_req
+            .model
+            .clone()
+            .filter(|m| m != "default")
+            .unwrap_or_default();
+        self.organize_model_input.update(cx, |s, cx| {
+            s.set_value(model_display, window, cx);
+        });
+        self.organize_open = true;
+        self.organize_open_gen += 1;
+        self.organize_phase = OrganizeModalPhase::Config;
+        self.organize_error = None;
+        self.organize_result = None;
+        self.organize_progress = None;
+        self.refresh_organize_preview(cx);
+        cx.notify();
+    }
+
+    pub fn close_organize_modal(&mut self, cx: &mut Context<Self>) {
+        if self.organize_phase == OrganizeModalPhase::Running {
+            return;
+        }
+        self.organize_open = false;
+        self.organize_error = None;
+        cx.notify();
+    }
+
+    pub fn select_organize_agent(
+        &mut self,
+        agent_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ag) = self.snapshot.cli_agents.iter().find(|a| a.id == agent_id) {
+            if !ag.available {
+                return;
+            }
+            self.organize_req.agent_id = ag.id.clone();
+            self.organize_req.model = None;
+            self.organize_req.effort = if ag.supports_effort {
+                Some(ag.default_effort.clone())
+            } else {
+                None
+            };
+        }
+        self.organize_model_input.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+        });
+        self.save_organize_prefs();
+        cx.notify();
+    }
+
+    pub fn set_organize_model(
+        &mut self,
+        model: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let is_default = model.trim().is_empty() || model == "default";
+        self.organize_req.model = if is_default { None } else { Some(model.clone()) };
+        self.organize_model_input.update(cx, |s, cx| {
+            s.set_value(if is_default { "" } else { &model }, window, cx);
+        });
+        self.save_organize_prefs();
+        cx.notify();
+    }
+
+    pub fn set_organize_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
+        self.organize_req.effort = effort;
+        self.save_organize_prefs();
+        cx.notify();
+    }
+
+    pub fn set_organize_days(&mut self, days: Option<u32>, cx: &mut Context<Self>) {
+        self.organize_req.days = days;
+        self.save_organize_prefs();
+        self.refresh_organize_preview(cx);
+    }
+
+    pub fn set_organize_max_sessions(&mut self, n: usize, cx: &mut Context<Self>) {
+        self.organize_req.max_sessions = n;
+        self.save_organize_prefs();
+        self.refresh_organize_preview(cx);
+    }
+
+    pub fn set_organize_token_cap(&mut self, cap: usize, cx: &mut Context<Self>) {
+        self.organize_req.token_cap = cap;
+        self.save_organize_prefs();
+        self.refresh_organize_preview(cx);
+    }
+
+    pub fn clear_organize_sources(&mut self, cx: &mut Context<Self>) {
+        self.organize_req.sources.clear();
+        self.refresh_organize_preview(cx);
+    }
+
+    pub fn toggle_organize_source(&mut self, src: String, cx: &mut Context<Self>) {
+        if let Some(pos) = self.organize_req.sources.iter().position(|s| s == &src) {
+            self.organize_req.sources.remove(pos);
+        } else {
+            self.organize_req.sources.push(src);
+        }
+        self.refresh_organize_preview(cx);
+    }
+
+    pub fn set_organize_flag(&mut self, key: &'static str, val: bool, cx: &mut Context<Self>) {
+        match key {
+            "native" => self.organize_req.include_native_memories = val,
+            "brief" => self.organize_req.generate_brief = val,
+            "cards" => self.organize_req.extract_memories = val,
+            "obsolete" => self.organize_req.check_obsolete = val,
+            _ => {}
+        }
+        self.save_organize_prefs();
+        self.refresh_organize_preview(cx);
+    }
+
+    pub fn set_organize_write_mode(&mut self, mode: OrganizeWriteMode, cx: &mut Context<Self>) {
+        self.organize_req.write_mode = mode;
+        self.save_organize_prefs();
+        cx.notify();
+    }
+
+    pub fn refresh_organize_preview(&mut self, cx: &mut Context<Self>) {
+        if self.active_project.trim().is_empty() {
+            return;
+        }
+        self.organize_req.project_key = self.active_project.clone();
+        self.organize_preview_loading = true;
+        cx.notify();
+
+        let home = self.home.clone();
+        let req = self.organize_req.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    preview_organize_scope(&db, &req)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.organize_preview_loading = false;
+                match res {
+                    Ok(prev) => {
+                        app.organize_preview = Some(prev);
+                        app.organize_error = None;
+                    }
+                    Err(e) => {
+                        app.organize_error = Some(format!("计算整理范围失败：{e}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn start_organize(&mut self, cx: &mut Context<Self>) {
+        if self.organize_phase == OrganizeModalPhase::Running {
+            return;
+        }
+        self.organize_req.project_key = self.active_project.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.organize_cancel = Some(cancel.clone());
+        self.organize_error = None;
+        self.organize_result = None;
+        self.organize_phase = OrganizeModalPhase::Running;
+        self.organize_progress = Some(OrganizeProgress {
+            stage: OrganizeStage::Preparing,
+            percent: 5,
+            elapsed_ms: 0,
+            message: "正在准备脱敏会话摘要与原生记忆…".to_string(),
+        });
+        cx.notify();
+
+        enum OrgEvent {
+            Progress(OrganizeProgress),
+            Done(memory_core::Result<OrganizeResult>),
+        }
+        let (tx, rx) = mpsc::channel::<OrgEvent>();
+        let home = self.home.clone();
+        let req = self.organize_req.clone();
+        let cancel_bg = cancel.clone();
+
+        std::thread::spawn(move || {
+            let tx_prog = tx.clone();
+            let res = MemoryDb::open_home(&home).and_then(|db| {
+                run_agent_organize(&db, &req, cancel_bg, move |prog| {
+                    let _ = tx_prog.send(OrgEvent::Progress(prog));
+                })
+            });
+            let _ = tx.send(OrgEvent::Done(res));
+        });
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let mut done: Option<memory_core::Result<OrganizeResult>> = None;
+                let mut latest_prog: Option<OrganizeProgress> = None;
+                while let Ok(ev) = rx.try_recv() {
+                    match ev {
+                        OrgEvent::Progress(p) => latest_prog = Some(p),
+                        OrgEvent::Done(r) => done = Some(r),
+                    }
+                }
+                let stop = this
+                    .update(cx, |app, cx| {
+                        if let Some(p) = latest_prog {
+                            app.organize_progress = Some(p);
+                            cx.notify();
+                        }
+                        if let Some(res) = done {
+                            let was_cancelled = cancel.load(Ordering::SeqCst);
+                            app.organize_cancel = None;
+                            match res {
+                                Ok(r) => {
+                                    app.organize_result = Some(r);
+                                    app.organize_phase = OrganizeModalPhase::Result;
+                                    app.reload_snapshot(cx);
+                                }
+                                Err(e) => {
+                                    app.organize_phase = OrganizeModalPhase::Config;
+                                    let msg = e.to_string();
+                                    if was_cancelled
+                                        || msg.to_ascii_lowercase().contains("cancel")
+                                    {
+                                        app.show_toast_tone(
+                                            "已停止 AI 整理，现有记忆未被覆盖",
+                                            ToastTone::Info,
+                                            cx,
+                                        );
+                                    } else {
+                                        app.organize_error = Some(format!("AI 整理失败：{msg}"));
+                                    }
+                                }
+                            }
+                            cx.notify();
+                            return true;
+                        }
+                        false
+                    })
+                    .unwrap_or(true);
+                if stop {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn cancel_organize(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref flag) = self.organize_cancel {
+            flag.store(true, Ordering::SeqCst);
+        }
+        if let Some(ref mut prog) = self.organize_progress {
+            prog.message = "正在停止 Agent 进程…".to_string();
+        }
+        cx.notify();
+    }
+
+    pub fn apply_proposed_brief(&mut self, brief: String, cx: &mut Context<Self>) {
+        let proj = self.active_project.clone();
+        let home = self.home.clone();
+        let agent = self.organize_req.agent_id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    write_l0(&db, &proj, &brief, Some(&agent))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(saved) => {
+                    if let Some(ref mut r) = app.organize_result {
+                        r.brief_applied = true;
+                    }
+                    app.pending_brief_text = Some(saved.body);
+                    app.brief_synced_project = app.active_project.clone();
+                    app.show_toast_tone("已采纳为项目简报", ToastTone::Ok, cx);
+                    app.reload_snapshot(cx);
+                    cx.notify();
+                }
+                Err(e) => app.show_toast_tone(format!("采纳简报失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn adopt_native_memory_action(
+        &mut self,
+        native_id: String,
+        auto_load: bool,
+        is_global: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    adopt_native_memory(&db, &native_id, auto_load)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => {
+                    app.show_toast_tone(
+                        if is_global {
+                            "已采纳为全局共享偏好"
+                        } else {
+                            "已采纳为项目共享记忆"
+                        },
+                        ToastTone::Ok,
+                        cx,
+                    );
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("采纳失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn dismiss_native_memory_action(&mut self, native_id: String, cx: &mut Context<Self>) {
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    dismiss_native_memory(&db, &native_id, true)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => {
+                    app.show_toast("已忽略该条原生记忆", cx);
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("忽略失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
     pub fn copy_agent_summary_prompt(&mut self, cx: &mut Context<Self>) {
         if self.is_copying_prompt || self.active_project.trim().is_empty() {
             return;
@@ -2114,8 +2616,9 @@ impl Render for MemoryRecallApp {
 
         let vp = window.viewport_size();
         let vp_w = f32::from(vp.width).max(320.0);
+        let vp_h = f32::from(vp.height).max(480.0);
         let compact = vp_w < 1120.0;
-        let short = f32::from(vp.height) <= 680.0;
+        let short = vp_h <= 680.0;
 
         let busy_label: Option<&'static str> = if self.is_syncing || self.syncing_source.is_some() {
             Some("同步中…")
@@ -2351,7 +2854,10 @@ impl Render for MemoryRecallApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ClosePalette, _, cx| {
-                if this.palette_open {
+                if this.organize_open && this.organize_phase != OrganizeModalPhase::Running {
+                    this.organize_open = false;
+                    cx.notify();
+                } else if this.palette_open {
                     this.palette_open = false;
                     cx.notify();
                 } else if this.project_picker_open {
@@ -2405,6 +2911,10 @@ impl Render for MemoryRecallApp {
 
         if self.project_picker_open {
             root = root.child(overlays::render_project_picker(self, cx));
+        }
+
+        if self.organize_open {
+            root = root.child(organize::render_organize_modal(self, vp_h, cx));
         }
 
         if let Some(toast_el) = overlays::render_toast(self, cx) {
@@ -2530,6 +3040,13 @@ fn load_snapshot_blocking(
         }
     }
 
+    let project_native_memories =
+        list_native_memories(&db, Some("project"), Some(&proj_name), None, false)
+            .unwrap_or_default();
+    let global_native_memories =
+        list_native_memories(&db, Some("global"), None, None, false).unwrap_or_default();
+    let cli_agents = detect_cli_agents();
+
     Ok(Snapshot {
         config,
         overview,
@@ -2549,6 +3066,9 @@ fn load_snapshot_blocking(
         schema_tables,
         project_events,
         uninstall_plan,
+        project_native_memories,
+        global_native_memories,
+        cli_agents,
     })
 }
 
@@ -2584,6 +3104,9 @@ fn empty_snapshot() -> Snapshot {
         schema_tables: vec![],
         project_events: vec![],
         uninstall_plan: None,
+        project_native_memories: vec![],
+        global_native_memories: vec![],
+        cli_agents: vec![],
     }
 }
 

@@ -8,8 +8,9 @@ use std::path::Path;
 
 use anyhow::{bail, Result};
 use memory_core::{
-    approve_memory, propose_memory, upsert_memory, write_l0, MemoryDb, MemoryHome, MemoryInput,
-    NewEvent,
+    adopt_native_memory, approve_memory, list_native_memories, propose_memory,
+    sync_native_memories, upsert_memory, write_l0, MemoryDb, MemoryHome, MemoryInput,
+    NativeMemoryRoots, NewEvent,
 };
 
 pub fn is_safe_isolated_home(home: &MemoryHome) -> bool {
@@ -433,25 +434,6 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
     upsert_memory(
         db,
         &MemoryInput {
-            id: Some("mem-dsh-zstd".into()),
-            scope: "project".into(),
-            project: "memory-recall".into(),
-            tier: "l1".into(),
-            kind: "pitfall".into(),
-            title: "DSH zstd 尾帧截断不得推进水位".into(),
-            summary: "按 28 b5 2f fd magic 切帧，保留未完成尾帧偏移".into(),
-            body: "增量读取 .jsonl.zstd 时若末帧未写完，必须停在完整帧末尾字节偏移，等下一轮同步补全，防止永久丢消息。".into(),
-            status: Some("active".into()),
-            auto_load: true,
-            source_session_id: Some("claude:3b7e9d10".into()),
-            source_event_id: ev_dsh_id,
-            source_agent: Some("claude".into()),
-        },
-    )?;
-
-    upsert_memory(
-        db,
-        &MemoryInput {
             id: Some("mem-fts-bigram".into()),
             scope: "project".into(),
             project: "memory-recall".into(),
@@ -625,6 +607,54 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
         last_rowid: 0,
         updated_at: now,
     })?;
+
+    // Seed realistic multi-agent native memory files under fake-home and run the real read-only indexer.
+    let claude_mem_dir = fake_home.join(".claude/projects/demo-memory-recall/memory");
+    fs::create_dir_all(&claude_mem_dir)?;
+    fs::write(
+        claude_mem_dir.join("dsh-zstd-frames.md"),
+        "---\nname: DSH zstd 帧水位保护\ndescription: 按 magic 切帧避免半帧推进偏移\ntype: project\noriginSessionId: claude:3b7e9d10\n---\n\nDSH 正在写入 .jsonl.zstd 时末帧可能未完成，必须按 28 b5 2f fd 边界逐帧解码并在不完整尾帧前停住 byte_offset。\n",
+    )?;
+    fs::write(
+        fake_home.join(".claude/CLAUDE.md"),
+        "## 回复偏好\n先给结论、改动文件与验证结果，避免重复客套。\n\n## 安全约束\n改写外部 Agent 配置前必须先备份到 `~/.memory-recall/backups/` 并展示 diff。\n",
+    )?;
+
+    let zcode_mem_dir = fake_home.join(".zcode/cli/memories/projects/memory-recall-0123456789abcdef/memory");
+    fs::create_dir_all(&zcode_mem_dir)?;
+    fs::write(
+        zcode_mem_dir.join("project-picker-3tabs.md"),
+        "---\nname: 项目选择器三页签过滤规则\ndescription: 默认展示常用项目，隐藏 Bot 与单次噪声目录\nmetadata:\n  type: feedback\n---\n\n项目选择器默认进入「常用项目」，将 .orca/bots/* 与单次会话归入「全部 · 含单次/Bot」，用户可置顶或隐藏任意项目。\n",
+    )?;
+
+    let codex_mem_dir = fake_home.join(".codex/memories");
+    fs::create_dir_all(&codex_mem_dir)?;
+    fs::write(
+        codex_mem_dir.join("memory_summary.md"),
+        format!(
+            "## User preferences\n偏好 Rust 强类型模块与最小 diff，提交前跑通测试且零警告。\n\n## General Tips\n在 macOS 上不要在测试中触碰真实 `~/.memory-recall`，始终通过 `MEMORY_RECALL_HOME` 隔离。\n\n## What's in Memory\n\n### {}\n已验证 SQLite WAL + FTS5 Bigram 分词可显著提升中文召回，标题权重高于正文。\n",
+            proj_mr.to_string_lossy()
+        ),
+    )?;
+
+    fs::write(
+        fake_home.join(".dsh/AGENTS.md"),
+        "## 代码审查准则\n修复 bug 时优先排查根因并补齐回归测试，不要添加兜底吞错逻辑。\n",
+    )?;
+    fs::write(
+        fake_home.join(".config/opencode/AGENTS.md"),
+        "## 文档规范\n面向用户的 UI 文案保持简洁中文，避免暴露内部术语（如 FTS5/WAL/L0/L1）。\n",
+    )?;
+
+    // `from_home` matches dotfile layout (`.claude`, `.zcode`, `.codex`, `.dsh`, `.config/opencode`).
+    let native_roots = NativeMemoryRoots::from_home(&fake_home);
+    let _ = sync_native_memories(&db, &native_roots)?;
+
+    // Mark one Claude native memory as already adopted so both「已整合」and「采纳为共享记忆」render.
+    let claude_items = list_native_memories(&db, Some("project"), Some("memory-recall"), Some("claude"), false)?;
+    if let Some(first_done) = claude_items.iter().find(|n| n.title.contains("zstd")) {
+        let _ = adopt_native_memory(&db, &first_done.id, true)?;
+    }
 
     Ok(())
 }
