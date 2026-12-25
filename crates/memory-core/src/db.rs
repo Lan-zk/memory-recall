@@ -6,9 +6,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::config::{backup_file, MemoryHome};
 use crate::error::{MemoryError, Result};
 use crate::models::{
-    EventRecord, McpTraceRecord, NewEvent, OverviewStats, ProjectSummary, RegisteredSourceRecord,
-    SearchHit, SearchQuery, SessionDetail, SessionFilter, SessionRecord, SourceKind, SourceStats,
-    WatermarkRecord,
+    AgentCacheUsage, CacheEventRecord, CacheTelemetrySummary, EventRecord, McpTraceRecord,
+    NewCacheEvent, NewEvent, OverviewStats, ProjectSummary, RegisteredSourceRecord, SearchHit,
+    SearchQuery, SessionDetail, SessionFilter, SessionRecord, SourceKind, SourceStats,
+    TierHitStats, WatermarkRecord,
 };
 use crate::text::{canonical_project_from_path, now_iso_and_epoch, snippet_around, truncate_chars};
 use crate::tokenizer::{build_fts_query, tokenize_for_fts};
@@ -275,6 +276,31 @@ impl MemoryDb {
                 ON organize_runs(created_epoch DESC);
             CREATE INDEX IF NOT EXISTS idx_organize_runs_project
                 ON organize_runs(project, created_epoch DESC);
+
+            CREATE TABLE IF NOT EXISTS cache_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tier TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                agent TEXT NOT NULL DEFAULT '',
+                project TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL,
+                hit INTEGER NOT NULL DEFAULT 0,
+                items_returned INTEGER NOT NULL DEFAULT 0,
+                tokens_served INTEGER NOT NULL DEFAULT 0,
+                latency_ms INTEGER NOT NULL DEFAULT 0,
+                detail TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                created_epoch INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_cache_events_epoch
+                ON cache_events(created_epoch DESC);
+            CREATE INDEX IF NOT EXISTS idx_cache_events_tier_epoch
+                ON cache_events(tier, created_epoch DESC);
+            CREATE INDEX IF NOT EXISTS idx_cache_events_agent_epoch
+                ON cache_events(agent, created_epoch DESC);
+            CREATE INDEX IF NOT EXISTS idx_cache_events_project_epoch
+                ON cache_events(project, created_epoch DESC);
             ",
         )?;
         Ok(())
@@ -1094,6 +1120,260 @@ impl MemoryDb {
     pub fn clear_mcp_traces(&self) -> Result<usize> {
         let rows = self.conn.execute("DELETE FROM mcp_traces", [])?;
         Ok(rows)
+    }
+
+    pub fn record_cache_event(&self, ev: &NewCacheEvent) -> Result<i64> {
+        let (now, epoch) = now_iso_and_epoch();
+        self.record_cache_event_at(ev, &now, epoch)
+    }
+
+    pub fn record_cache_event_at(
+        &self,
+        ev: &NewCacheEvent,
+        created_at: &str,
+        created_epoch: i64,
+    ) -> Result<i64> {
+        let tier = match ev.tier.trim().to_ascii_lowercase().as_str() {
+            "l0" => "l0",
+            "l1" => "l1",
+            _ => "l2",
+        };
+        let safe_detail = truncate_chars(&crate::redact::redact_secrets(&ev.detail), 240);
+        self.conn.execute(
+            "INSERT INTO cache_events (
+                tier, channel, agent, project, action, hit, items_returned,
+                tokens_served, latency_ms, detail, created_at, created_epoch
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                tier,
+                ev.channel.trim().to_ascii_lowercase(),
+                ev.agent.trim().to_ascii_lowercase(),
+                ev.project.trim(),
+                ev.action.trim(),
+                if ev.hit { 1 } else { 0 },
+                ev.items_returned.max(0),
+                ev.tokens_served.max(0),
+                ev.latency_ms.max(0),
+                safe_detail,
+                created_at,
+                created_epoch,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn list_cache_events(
+        &self,
+        project: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<CacheEventRecord>> {
+        let lim = limit.clamp(1, 500) as i64;
+        let proj = project.map(str::trim).filter(|s| !s.is_empty());
+        let mut out = Vec::new();
+        if let Some(p) = proj {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, tier, channel, agent, project, action, hit, items_returned,
+                        tokens_served, latency_ms, detail, created_at, created_epoch
+                 FROM cache_events WHERE project = ?1
+                 ORDER BY created_epoch DESC, id DESC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![p, lim], Self::map_cache_event_row)?;
+            for r in rows {
+                out.push(r?);
+            }
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, tier, channel, agent, project, action, hit, items_returned,
+                        tokens_served, latency_ms, detail, created_at, created_epoch
+                 FROM cache_events
+                 ORDER BY created_epoch DESC, id DESC LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![lim], Self::map_cache_event_row)?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn cache_telemetry_summary(
+        &self,
+        project: Option<&str>,
+        recent_limit: usize,
+    ) -> Result<CacheTelemetrySummary> {
+        let (_, now_epoch) = now_iso_and_epoch();
+        let cutoff_7d = now_epoch - 7 * 86_400;
+        let proj = project.map(str::trim).filter(|s| !s.is_empty());
+
+        let mut tiers: Vec<TierHitStats> = ["l0", "l1", "l2"]
+            .into_iter()
+            .map(|t| TierHitStats {
+                tier: t.to_string(),
+                ..Default::default()
+            })
+            .collect();
+
+        let mut total_calls_7d = 0i64;
+        let mut total_hits_7d = 0i64;
+        let mut total_calls_all = 0i64;
+        let mut total_hits_all = 0i64;
+        let mut tokens_served_7d = 0i64;
+
+        let mut agent_map: std::collections::BTreeMap<String, (AgentCacheUsage, BTreeSet<String>)> =
+            std::collections::BTreeMap::new();
+
+        let sql = if proj.is_some() {
+            "SELECT tier, channel, agent, hit, tokens_served, created_at, created_epoch
+             FROM cache_events WHERE project = ?1"
+        } else {
+            "SELECT tier, channel, agent, hit, tokens_served, created_at, created_epoch
+             FROM cache_events"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let mapper = |row: &rusqlite::Row<'_>| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)? != 0,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, i64>(6)?,
+            ))
+        };
+        let rows: Vec<_> = if let Some(p) = proj {
+            stmt.query_map(params![p], mapper)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        } else {
+            stmt.query_map([], mapper)?
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        drop(stmt);
+
+        for (tier_raw, channel, agent_raw, hit, tokens, created_at, created_epoch) in rows {
+            let tier = match tier_raw.as_str() {
+                "l0" => "l0",
+                "l1" => "l1",
+                _ => "l2",
+            };
+            let in_7d = created_epoch >= cutoff_7d;
+            total_calls_all += 1;
+            if hit {
+                total_hits_all += 1;
+            }
+            if in_7d {
+                total_calls_7d += 1;
+                if hit {
+                    total_hits_7d += 1;
+                    tokens_served_7d += tokens;
+                }
+            }
+
+            if let Some(ts) = tiers.iter_mut().find(|t| t.tier == tier) {
+                ts.calls_total += 1;
+                if hit {
+                    ts.hits_total += 1;
+                    if created_epoch >= ts.last_hit_epoch {
+                        ts.last_hit_epoch = created_epoch;
+                        ts.last_hit_at = Some(created_at.clone());
+                    }
+                }
+                if in_7d {
+                    ts.calls_7d += 1;
+                    if hit {
+                        ts.hits_7d += 1;
+                        ts.tokens_served_7d += tokens;
+                    }
+                }
+            }
+
+            let agent_key = if agent_raw.trim().is_empty() {
+                "cli".to_string()
+            } else {
+                agent_raw
+            };
+            let entry = agent_map.entry(agent_key.clone()).or_insert_with(|| {
+                (
+                    AgentCacheUsage {
+                        agent: agent_key,
+                        ..Default::default()
+                    },
+                    BTreeSet::new(),
+                )
+            });
+            let usage = &mut entry.0;
+            if !channel.trim().is_empty() {
+                entry.1.insert(channel);
+            }
+            usage.calls_total += 1;
+            if hit {
+                usage.hits_total += 1;
+            }
+            if in_7d {
+                usage.calls_7d += 1;
+                if hit {
+                    usage.hits_7d += 1;
+                    match tier {
+                        "l0" => usage.l0_hits_7d += 1,
+                        "l1" => usage.l1_hits_7d += 1,
+                        _ => usage.l2_hits_7d += 1,
+                    }
+                }
+            }
+            if created_epoch >= usage.last_active_epoch {
+                usage.last_active_epoch = created_epoch;
+                usage.last_active_at = Some(created_at);
+            }
+        }
+
+        let mut by_agent: Vec<AgentCacheUsage> = agent_map
+            .into_values()
+            .map(|(mut usage, channels)| {
+                usage.channels = channels.into_iter().collect();
+                usage
+            })
+            .collect();
+        by_agent.sort_by(|a, b| {
+            b.calls_7d
+                .cmp(&a.calls_7d)
+                .then_with(|| b.calls_total.cmp(&a.calls_total))
+                .then_with(|| a.agent.cmp(&b.agent))
+        });
+
+        let recent_events = self.list_cache_events(proj, recent_limit.clamp(1, 200))?;
+        Ok(CacheTelemetrySummary {
+            total_calls_7d,
+            total_hits_7d,
+            total_calls_all,
+            total_hits_all,
+            tokens_served_7d,
+            tiers,
+            by_agent,
+            recent_events,
+        })
+    }
+
+    pub fn clear_cache_events(&self) -> Result<usize> {
+        let rows = self.conn.execute("DELETE FROM cache_events", [])?;
+        Ok(rows)
+    }
+
+    fn map_cache_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CacheEventRecord> {
+        Ok(CacheEventRecord {
+            id: row.get(0)?,
+            tier: row.get(1)?,
+            channel: row.get(2)?,
+            agent: row.get(3)?,
+            project: row.get(4)?,
+            action: row.get(5)?,
+            hit: row.get::<_, i64>(6)? != 0,
+            items_returned: row.get(7)?,
+            tokens_served: row.get(8)?,
+            latency_ms: row.get(9)?,
+            detail: row.get(10)?,
+            created_at: row.get(11)?,
+            created_epoch: row.get(12)?,
+        })
     }
 
     /// Create a consistent SQLite backup file inside `backups_dir`.

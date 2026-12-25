@@ -6,25 +6,27 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use clap::ArgMatches;
 use memory_core::adapters::generic::{import_generic_file, save_turn, sync_generic_path};
 use memory_core::{
     adopt_native_memory, apply_mcp_patch, approve_memory, archive_memory, build_handoff_draft,
-    delete_memory, describe_schema, detect_agents, discover_by_needle, distill_project_memories,
+    delete_memory, describe_schema, detect_agents, detect_caller_agent_from_env,
+    discover_by_needle, distill_project_memories,
     evaluate_auto_organize_candidates, execute_readonly_sql, execute_uninstall,
     get_daily_organize_usage, get_memory, get_project_context, inspect_uninstall_plan,
     install_skill, invalidate_memory, list_handoffs, list_hooks, list_memories,
-    list_native_memories, list_organize_runs, migrate_session_native, now_iso_and_epoch,
+    list_native_memories, list_organize_runs, migrate_session_native, normalize_caller_agent,
+    now_iso_and_epoch,
     parse_date_bound, preview_mcp_patch, preview_organize_scope, project_name_from_path,
     propose_memory, read_l0, redact_with_count, resolve_conflict, rollback_organize_run_brief,
     run_agent_organize, run_auto_organize_tick, save_handoff, set_hook_enabled,
     set_hook_enabled_with_options, sync_all, sync_native_memories, sync_project_markdown,
     sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots, AutoOrganizeTickReport,
     ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome,
-    MemoryInput, MemoryWatcher, MigrationRequest, MigrationSupport, OrganizeRequest,
+    MemoryInput, MemoryWatcher, MigrationRequest, MigrationSupport, NewCacheEvent, OrganizeRequest,
     OrganizeWriteMode, SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind, TargetRoots,
     UninstallOptions,
 };
@@ -39,6 +41,7 @@ fn main() -> Result<()> {
         None => MemoryHome::resolve()?,
     };
     let global_project = matches.get_one::<String>("project").map(|s| s.as_str());
+    let caller = resolve_cli_caller(&matches);
 
     match matches.subcommand() {
         Some(("mcp", _)) => {
@@ -54,13 +57,13 @@ fn main() -> Result<()> {
         Some(("register", sub)) => cmd_register(&home, sub, json_mode)?,
         Some(("import", sub)) => cmd_import(&home, sub, json_mode)?,
         Some(("save", sub)) => cmd_save(&home, global_project, sub, json_mode)?,
-        Some(("search", sub)) => cmd_search(&home, global_project, sub, json_mode)?,
+        Some(("search", sub)) => cmd_search(&home, global_project, sub, &caller, json_mode)?,
         Some(("overview", sub)) => cmd_overview(&home, sub, json_mode)?,
-        Some(("session", sub)) => cmd_session(&home, global_project, sub, json_mode)?,
+        Some(("session", sub)) => cmd_session(&home, global_project, sub, &caller, json_mode)?,
         Some(("handoff", sub)) => cmd_handoff(&home, global_project, sub, json_mode)?,
         Some(("transfer", sub)) => cmd_transfer(&home, sub, json_mode)?,
-        Some(("context", sub)) => cmd_context(&home, global_project, sub, json_mode)?,
-        Some(("memory", sub)) => cmd_memory(&home, global_project, sub, json_mode)?,
+        Some(("context", sub)) => cmd_context(&home, global_project, sub, &caller, json_mode)?,
+        Some(("memory", sub)) => cmd_memory(&home, global_project, sub, &caller, json_mode)?,
         Some(("describe", _)) => cmd_describe(&home, json_mode)?,
         Some(("sql", sub)) => cmd_sql(&home, sub, json_mode)?,
         Some(("sync-md", sub)) => cmd_sync_md(&home, global_project, sub, json_mode)?,
@@ -71,9 +74,18 @@ fn main() -> Result<()> {
         Some(("distill", sub)) => cmd_distill(&home, global_project, sub, json_mode)?,
         Some(("organize", sub)) => cmd_organize(&home, global_project, sub, json_mode)?,
         Some(("native-memories", sub)) => cmd_native_memories(&home, global_project, sub, json_mode)?,
+        Some(("cache-stats", sub)) => cmd_cache_stats(&home, global_project, sub, json_mode)?,
         _ => unreachable!("subcommand_required is set"),
     }
     Ok(())
+}
+
+fn resolve_cli_caller(matches: &ArgMatches) -> String {
+    if let Some(raw) = matches.get_one::<String>("caller") {
+        normalize_caller_agent(Some(raw), "cli")
+    } else {
+        detect_caller_agent_from_env()
+    }
 }
 
 fn resolve_project_name(raw: Option<&str>) -> String {
@@ -387,6 +399,7 @@ fn cmd_search(
     home: &MemoryHome,
     global_project: Option<&str>,
     sub: &ArgMatches,
+    caller: &str,
     json_mode: bool,
 ) -> Result<()> {
     let query_text = sub.get_one::<String>("query").unwrap();
@@ -396,10 +409,11 @@ fn cmd_search(
         .get_one::<String>("sort")
         .map(|s| s == "time")
         .unwrap_or(false);
+    let project = resolve_optional_project_name(global_project);
     let q = SearchQuery {
         text: query_text.to_string(),
         source: sub.get_one::<String>("source").cloned(),
-        project: resolve_optional_project_name(global_project),
+        project: project.clone(),
         role: sub.get_one::<String>("role").cloned(),
         since_epoch,
         until_epoch,
@@ -408,7 +422,21 @@ fn cmd_search(
         sort_by_time,
     };
     let db = MemoryDb::open_home(home)?;
+    let start = Instant::now();
     let hits = db.search_events(&q)?;
+    let elapsed = start.elapsed().as_millis() as i64;
+    let _ = db.record_cache_event(&NewCacheEvent {
+        tier: "l2".into(),
+        channel: "cli".into(),
+        agent: caller.to_string(),
+        project: project.unwrap_or_default(),
+        action: "cli:search".into(),
+        hit: !hits.is_empty(),
+        items_returned: hits.len() as i64,
+        tokens_served: 0,
+        latency_ms: elapsed,
+        detail: format!("hits={} q={}", hits.len(), query_text),
+    });
     if json_mode {
         output::print_json(&hits)?;
     } else {
@@ -461,6 +489,7 @@ fn cmd_session(
     home: &MemoryHome,
     global_project: Option<&str>,
     sub: &ArgMatches,
+    caller: &str,
     json_mode: bool,
 ) -> Result<()> {
     let db = MemoryDb::open_home(home)?;
@@ -517,6 +546,7 @@ fn cmd_session(
         mutated = true;
     }
 
+    let start = Instant::now();
     let mut detail = db
         .get_session_detail(sid, 5000)?
         .with_context(|| format!("session not found: {sid}"))?;
@@ -553,6 +583,19 @@ fn cmd_session(
     let offset = *sub.get_one::<usize>("offset").unwrap_or(&0);
     let limit = *sub.get_one::<usize>("limit").unwrap_or(&100);
     detail.events = detail.events.into_iter().skip(offset).take(limit).collect();
+    let elapsed = start.elapsed().as_millis() as i64;
+    let _ = db.record_cache_event(&NewCacheEvent {
+        tier: "l2".into(),
+        channel: "cli".into(),
+        agent: caller.to_string(),
+        project: detail.session.project.clone(),
+        action: "cli:session".into(),
+        hit: !detail.events.is_empty(),
+        items_returned: detail.events.len() as i64,
+        tokens_served: 0,
+        latency_ms: elapsed,
+        detail: format!("session={sid} events={}", detail.events.len()),
+    });
 
     if json_mode {
         output::print_json(&json!({
@@ -731,6 +774,7 @@ fn cmd_context(
     home: &MemoryHome,
     global_project: Option<&str>,
     sub: &ArgMatches,
+    caller: &str,
     json_mode: bool,
 ) -> Result<()> {
     let project = resolve_project_name(global_project);
@@ -740,7 +784,41 @@ fn cmd_context(
         .unwrap_or(4000);
     let budget = sub.get_one::<usize>("budget").copied().unwrap_or(default_budget);
     let db = MemoryDb::open_home(home)?;
+    let start = Instant::now();
     let ctx = get_project_context(&db, &project, budget)?;
+    let elapsed = start.elapsed().as_millis() as i64;
+    let l0_hit = ctx.l0_summary.is_some();
+    let l0_tok = ctx
+        .l0_summary
+        .as_ref()
+        .map(|m| m.token_estimate)
+        .unwrap_or(0);
+    let _ = db.record_cache_event(&NewCacheEvent {
+        tier: "l0".into(),
+        channel: "cli".into(),
+        agent: caller.to_string(),
+        project: project.clone(),
+        action: "cli:context".into(),
+        hit: l0_hit,
+        items_returned: i64::from(l0_hit),
+        tokens_served: l0_tok,
+        latency_ms: elapsed,
+        detail: if l0_hit { "brief hit" } else { "no brief" }.into(),
+    });
+    let l1_items = (ctx.l1_cards.len() + usize::from(ctx.active_handoff.is_some())) as i64;
+    let l1_tok = (ctx.total_tokens as i64 - l0_tok).max(0);
+    let _ = db.record_cache_event(&NewCacheEvent {
+        tier: "l1".into(),
+        channel: "cli".into(),
+        agent: caller.to_string(),
+        project: project.clone(),
+        action: "cli:context".into(),
+        hit: l1_items > 0,
+        items_returned: l1_items,
+        tokens_served: if l1_items > 0 { l1_tok } else { 0 },
+        latency_ms: elapsed,
+        detail: format!("cards={} handoff={}", ctx.l1_cards.len(), ctx.active_handoff.is_some()),
+    });
     if json_mode {
         output::print_json(&ctx)?;
     } else {
@@ -753,6 +831,7 @@ fn cmd_memory(
     home: &MemoryHome,
     global_project: Option<&str>,
     sub: &ArgMatches,
+    caller: &str,
     json_mode: bool,
 ) -> Result<()> {
     let db = MemoryDb::open_home(home)?;
@@ -897,7 +976,23 @@ fn cmd_memory(
         }
         Some(("l0-read", _)) => {
             let project = resolve_project_name(global_project);
+            let start = Instant::now();
             let rec = read_l0(&db, &project)?;
+            let elapsed = start.elapsed().as_millis() as i64;
+            let hit = rec.is_some();
+            let tok = rec.as_ref().map(|m| m.token_estimate).unwrap_or(0);
+            let _ = db.record_cache_event(&NewCacheEvent {
+                tier: "l0".into(),
+                channel: "cli".into(),
+                agent: caller.to_string(),
+                project: project.clone(),
+                action: "cli:l0-read".into(),
+                hit,
+                items_returned: i64::from(hit),
+                tokens_served: tok,
+                latency_ms: elapsed,
+                detail: if hit { "l0 hit" } else { "no l0" }.into(),
+            });
             if json_mode {
                 output::print_json(&json!({ "project": project, "l0": rec }))?;
             } else if let Some(m) = rec {
@@ -922,8 +1017,25 @@ fn cmd_memory(
             }
         }
         Some(("l1-read", s)) => {
+            let start = Instant::now();
             if let Some(id) = s.get_one::<String>("id") {
                 let rec = get_memory(&db, id)?;
+                let elapsed = start.elapsed().as_millis() as i64;
+                let hit = rec.is_some();
+                let proj = rec.as_ref().map(|m| m.project.clone()).unwrap_or_default();
+                let tok = rec.as_ref().map(|m| m.token_estimate).unwrap_or(0);
+                let _ = db.record_cache_event(&NewCacheEvent {
+                    tier: "l1".into(),
+                    channel: "cli".into(),
+                    agent: caller.to_string(),
+                    project: proj,
+                    action: "cli:l1-read".into(),
+                    hit,
+                    items_returned: i64::from(hit),
+                    tokens_served: tok,
+                    latency_ms: elapsed,
+                    detail: format!("id={id}"),
+                });
                 if json_mode {
                     output::print_json(&rec)?;
                 } else if let Some(m) = rec {
@@ -945,6 +1057,19 @@ fn cmd_memory(
                     Some("l1"),
                     s.get_one::<String>("status").map(String::as_str),
                 )?;
+                let elapsed = start.elapsed().as_millis() as i64;
+                let _ = db.record_cache_event(&NewCacheEvent {
+                    tier: "l1".into(),
+                    channel: "cli".into(),
+                    agent: caller.to_string(),
+                    project: proj.clone().unwrap_or_default(),
+                    action: "cli:l1-read".into(),
+                    hit: !cards.is_empty(),
+                    items_returned: cards.len() as i64,
+                    tokens_served: 0,
+                    latency_ms: elapsed,
+                    detail: format!("cards={}", cards.len()),
+                });
                 if json_mode {
                     output::print_json(&cards)?;
                 } else {
@@ -1335,11 +1460,67 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
         .or_else(|| payload.get("project_dir"))
         .and_then(Value::as_str);
     let project = resolve_project_name(global_project.or(cwd_hint));
+    let sub_agent = sub
+        .subcommand()
+        .and_then(|(_, m)| m.get_one::<String>("agent"))
+        .or_else(|| sub.get_one::<String>("agent"))
+        .map(String::as_str);
+    let payload_agent = payload
+        .get("agent")
+        .or_else(|| payload.get("client"))
+        .or_else(|| payload.get("client_name"))
+        .and_then(Value::as_str);
+    let env_agent = detect_caller_agent_from_env();
+    let raw_agent = sub_agent
+        .or(payload_agent)
+        .or_else(|| (env_agent != "cli").then_some(env_agent.as_str()));
+    let hook_agent = normalize_caller_agent(raw_agent, "hook");
     let db = MemoryDb::open_home(home)?;
 
     match sub.subcommand() {
         Some(("session-start", _)) => {
+            let start = Instant::now();
             let ctx = get_project_context(&db, &project, 2000)?;
+            let elapsed = start.elapsed().as_millis() as i64;
+            let l0_hit = ctx.l0_summary.is_some();
+            let l0_tok = ctx
+                .l0_summary
+                .as_ref()
+                .map(|m| m.token_estimate)
+                .unwrap_or(0);
+            let _ = db.record_cache_event(&NewCacheEvent {
+                tier: "l0".into(),
+                channel: "hook".into(),
+                agent: hook_agent.clone(),
+                project: project.clone(),
+                action: "hook:session-start".into(),
+                hit: l0_hit,
+                items_returned: i64::from(l0_hit),
+                tokens_served: l0_tok,
+                latency_ms: elapsed,
+                detail: if l0_hit { "brief injected" } else { "no brief" }.into(),
+            });
+            if !ctx.l1_cards.is_empty() || ctx.active_handoff.is_some() {
+                let l1_items =
+                    (ctx.l1_cards.len() + usize::from(ctx.active_handoff.is_some())) as i64;
+                let l1_tok = (ctx.total_tokens as i64 - l0_tok).max(0);
+                let _ = db.record_cache_event(&NewCacheEvent {
+                    tier: "l1".into(),
+                    channel: "hook".into(),
+                    agent: hook_agent,
+                    project: project.clone(),
+                    action: "hook:session-start".into(),
+                    hit: true,
+                    items_returned: l1_items,
+                    tokens_served: l1_tok,
+                    latency_ms: elapsed,
+                    detail: format!(
+                        "cards={} handoff={}",
+                        ctx.l1_cards.len(),
+                        ctx.active_handoff.is_some()
+                    ),
+                });
+            }
             let mut summary = String::new();
             if let Some(ref l0) = ctx.l0_summary {
                 summary.push_str(&format!("Project brief ({project}): {}\n", l0.summary));
@@ -1364,6 +1545,7 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
             }))?;
         }
         Some(("user-prompt-submit", _)) => {
+            let start = Instant::now();
             let prompt = payload
                 .get("prompt")
                 .or_else(|| payload.get("user_prompt"))
@@ -1403,6 +1585,19 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                     }
                 }
             }
+            let elapsed = start.elapsed().as_millis() as i64;
+            let _ = db.record_cache_event(&NewCacheEvent {
+                tier: "l2".into(),
+                channel: "hook".into(),
+                agent: hook_agent,
+                project: project.clone(),
+                action: "hook:user-prompt-submit".into(),
+                hit: !hits.is_empty(),
+                items_returned: hits.len() as i64,
+                tokens_served: 0,
+                latency_ms: elapsed,
+                detail: format!("terms={}", terms.join(",")),
+            });
             let mut reminder_parts = Vec::new();
             if !hits.is_empty() {
                 let lines: Vec<String> = hits
@@ -1447,7 +1642,41 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
             }))?;
         }
         Some(("compact", _)) => {
+            let start = Instant::now();
             let ctx = get_project_context(&db, &project, 1200)?;
+            let elapsed = start.elapsed().as_millis() as i64;
+            let l0_hit = ctx.l0_summary.is_some();
+            let l0_tok = ctx
+                .l0_summary
+                .as_ref()
+                .map(|m| m.token_estimate)
+                .unwrap_or(0);
+            let _ = db.record_cache_event(&NewCacheEvent {
+                tier: "l0".into(),
+                channel: "hook".into(),
+                agent: hook_agent.clone(),
+                project: project.clone(),
+                action: "hook:compact".into(),
+                hit: l0_hit,
+                items_returned: i64::from(l0_hit),
+                tokens_served: l0_tok,
+                latency_ms: elapsed,
+                detail: if l0_hit { "compact brief" } else { "no brief" }.into(),
+            });
+            if !ctx.l1_cards.is_empty() {
+                let _ = db.record_cache_event(&NewCacheEvent {
+                    tier: "l1".into(),
+                    channel: "hook".into(),
+                    agent: hook_agent,
+                    project: project.clone(),
+                    action: "hook:compact".into(),
+                    hit: true,
+                    items_returned: ctx.l1_cards.len() as i64,
+                    tokens_served: (ctx.total_tokens as i64 - l0_tok).max(0),
+                    latency_ms: elapsed,
+                    detail: format!("cards={}", ctx.l1_cards.len()),
+                });
+            }
             let mut reminder = format!("[memory-recall] Project `{project}`");
             if let Some(ref l0) = ctx.l0_summary {
                 reminder.push_str(&format!(" | Brief: {}", l0.summary));
@@ -1466,6 +1695,24 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
             }))?;
         }
         _ => unreachable!(),
+    }
+    Ok(())
+}
+
+fn cmd_cache_stats(
+    home: &MemoryHome,
+    global_project: Option<&str>,
+    sub: &ArgMatches,
+    json_mode: bool,
+) -> Result<()> {
+    let db = MemoryDb::open_home(home)?;
+    let proj = resolve_optional_project_name(global_project);
+    let recent = *sub.get_one::<usize>("recent").unwrap_or(&10);
+    let summary = db.cache_telemetry_summary(proj.as_deref(), recent)?;
+    if json_mode {
+        output::print_json(&summary)?;
+    } else {
+        output::print_cache_stats(&summary);
     }
     Ok(())
 }

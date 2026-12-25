@@ -426,6 +426,35 @@ pub fn render_sidebar(
                     v_flex()
                         .gap(px(1.))
                         .child(nav_row(
+                            "nav-overview",
+                            app.active_view == ActiveView::Overview,
+                            false,
+                            Icon::new(IconName::Layers)
+                                .small()
+                                .text_color(rgb(if app.active_view == ActiveView::Overview {
+                                    INDIGO_ACTIVE
+                                } else {
+                                    INK_2
+                                }))
+                                .flex_shrink_0()
+                                .into_any_element(),
+                            "缓存总览",
+                            false,
+                            if app.snapshot.cache_telemetry.total_hits_7d > 0 {
+                                Some(quiet_count(
+                                    format!("{} 命中", app.snapshot.cache_telemetry.total_hits_7d),
+                                    false,
+                                ))
+                            } else {
+                                None
+                            },
+                            cx.listener(|this, _, _, cx| {
+                                this.set_view(ActiveView::Overview);
+                                this.reload_snapshot(cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(nav_row(
                             "nav-all-conv",
                             is_all_active,
                             false,

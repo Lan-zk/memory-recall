@@ -1,5 +1,6 @@
 use memory_core::{
-    truncate_chars, AgentConnectStatus, AutoOrganizeTickReport, HandoffRecord, HookStatus,
+    truncate_chars, AgentConnectStatus, AutoOrganizeTickReport, CacheTelemetrySummary,
+    HandoffRecord, HookStatus,
     McpPingResult, MemoryRecord, NativeMemoryRecord, NeedleMatch, OrganizePreview, OrganizeResult,
     OrganizeRunRecord, OverviewStats, ProjectContext, ProjectSummary, SearchHit, SessionDetail,
     SessionRecord, SqlQueryResult, SyncReport, TableSchema, UninstallPlan, UninstallReport,
@@ -516,5 +517,67 @@ pub fn print_native_memories(items: &[NativeMemoryRecord]) {
         );
         println!("    {}", m.summary);
         println!("    origin: {}", m.origin_path);
+    }
+}
+
+pub fn print_cache_stats(summary: &CacheTelemetrySummary) {
+    let rate_7d = if summary.total_calls_7d > 0 {
+        format!(
+            "{}%",
+            ((summary.total_hits_7d as f64 / summary.total_calls_7d as f64) * 100.0).round() as u32
+        )
+    } else {
+        "-".to_string()
+    };
+    println!(
+        "Cache Telemetry: 7d {}/{} hits ({rate_7d}), ~{} tokens served | all-time {}/{}",
+        summary.total_hits_7d,
+        summary.total_calls_7d,
+        summary.tokens_served_7d,
+        summary.total_hits_all,
+        summary.total_calls_all
+    );
+    println!("  Tiers:");
+    for t in &summary.tiers {
+        println!(
+            "    {:<3} 7d={}/{} all={}/{} tokens_7d={}",
+            t.tier.to_ascii_uppercase(),
+            t.hits_7d,
+            t.calls_7d,
+            t.hits_total,
+            t.calls_total,
+            t.tokens_served_7d
+        );
+    }
+    if !summary.by_agent.is_empty() {
+        println!("  Agents:");
+        for a in &summary.by_agent {
+            println!(
+                "    {:<12} 7d={}/{} (L0:{} L1:{} L2:{}) channels=[{}]",
+                a.agent,
+                a.hits_7d,
+                a.calls_7d,
+                a.l0_hits_7d,
+                a.l1_hits_7d,
+                a.l2_hits_7d,
+                a.channels.join(",")
+            );
+        }
+    }
+    if !summary.recent_events.is_empty() {
+        println!("  Recent ({}):", summary.recent_events.len());
+        for e in &summary.recent_events {
+            println!(
+                "    [{}|{}|{}] {} {} hit={} items={} {}",
+                e.tier.to_ascii_uppercase(),
+                e.channel,
+                e.agent,
+                e.project,
+                e.action,
+                e.hit,
+                e.items_returned,
+                e.created_at
+            );
+        }
     }
 }

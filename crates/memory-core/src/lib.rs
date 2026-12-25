@@ -37,14 +37,15 @@ pub use config::{
     OrganizePreferences, UiPreferences,
 };
 pub use connect::{
-    apply_mcp_patch, detect_agents, format_hook_command, format_hook_command_for, install_skill,
-    list_hooks, preview_mcp_patch, remove_mcp_config, remove_skill, set_hook_enabled,
-    set_hook_enabled_with_bin, set_hook_enabled_with_options, test_mcp_binary, HomePaths,
+    apply_mcp_patch, detect_agents, format_hook_command, format_hook_command_for,
+    format_hook_command_for_agent, install_skill, list_hooks, preview_mcp_patch, remove_mcp_config,
+    remove_skill, set_hook_enabled, set_hook_enabled_with_bin, set_hook_enabled_with_options,
+    test_mcp_binary, HomePaths,
 };
 pub use db::MemoryDb;
 pub use distill::{build_agent_summary_prompt, distill_project_memories};
 pub use error::{MemoryError, Result};
-pub use markdown_sync::sync_project_markdown;
+pub use markdown_sync::{has_static_ai_memory_sync, sync_project_markdown};
 pub use memory_mgr::{
     approve_memory, archive_memory, delete_memory, get_memory, get_project_context,
     invalidate_memory, list_memories, propose_memory, read_l0, resolve_conflict, upsert_memory,
@@ -66,8 +67,9 @@ pub use redact::{contains_secret, redact_secrets, redact_with_count};
 pub use sql_exec::{describe_schema, execute_readonly_sql, DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT};
 pub use sync::{sync_all, sync_source};
 pub use text::{
-    canonical_project_from_path, compact_whitespace, encode_claude_project_dir, estimate_tokens,
-    is_cjk, is_noise_project_path, normalize_timestamp, now_iso_and_epoch, parse_date_bound,
+    canonical_project_from_path, compact_whitespace, detect_caller_agent_from_env,
+    encode_claude_project_dir, estimate_tokens, is_cjk, is_noise_project_path,
+    normalize_caller_agent, normalize_timestamp, now_iso_and_epoch, parse_date_bound,
     project_name_from_path, slice_chars, slugify, snippet_around, truncate_chars,
 };
 pub use tokenizer::{build_fts_query, build_fts_query_any, tokenize_for_fts};

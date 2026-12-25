@@ -3,20 +3,33 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use memory_core::{
-    is_noise_project_path, AgentConnectStatus, AppConfig, AutoOrganizeMode, CliAgentInfo,
-    ConfigPatchPreview, ConnectScope, DailyOrganizeUsage, EventRecord, McpTraceRecord,
-    MemoryRecord, NativeMemoryRecord, OrganizeRunRecord, OrganizeStage, OverviewStats,
-    ProjectDeltaCandidate, ProjectSummary, RegisteredSourceRecord, SessionDetail, SessionRecord,
-    SourceStats, SqlQueryResult, TableSchema, UninstallAgentItem, UninstallPlan,
+    is_noise_project_path, AgentConnectStatus, AppConfig, AutoOrganizeMode, CacheTelemetrySummary,
+    CliAgentInfo, ConfigPatchPreview, ConnectScope, DailyOrganizeUsage, EventRecord,
+    McpTraceRecord, MemoryRecord, NativeMemoryRecord, OrganizeRunRecord, OrganizeStage,
+    OverviewStats, ProjectDeltaCandidate, ProjectSummary, RegisteredSourceRecord, SessionDetail,
+    SessionRecord, SourceStats, SqlQueryResult, TableSchema, UninstallAgentItem, UninstallPlan,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActiveView {
+    Overview,
     Conversations,
     Transfer,
     Project,
     Connect,
     Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverviewContentScope {
+    Project,
+    All,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverviewStatsWindow {
+    Days7,
+    AllTime,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +118,8 @@ pub struct Snapshot {
     pub auto_organize_candidates: Vec<ProjectDeltaCandidate>,
     pub recent_organize_runs: Vec<OrganizeRunRecord>,
     pub daily_organize_usage: DailyOrganizeUsage,
+    pub cache_telemetry: CacheTelemetrySummary,
+    pub active_project_static_synced: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -147,6 +162,7 @@ pub enum PaletteAction {
 #[derive(Clone, Debug)]
 pub struct InitialViewConfig {
     pub view: ActiveView,
+    pub overview_content_scope: OverviewContentScope,
     pub transfer_mode: Option<TransferMode>,
     pub project_tab: Option<ProjectTab>,
     pub dev_open: bool,
@@ -170,7 +186,8 @@ pub struct InitialViewConfig {
 impl Default for InitialViewConfig {
     fn default() -> Self {
         Self {
-            view: ActiveView::Conversations,
+            view: ActiveView::Overview,
+            overview_content_scope: OverviewContentScope::Project,
             transfer_mode: None,
             project_tab: None,
             dev_open: false,
@@ -196,6 +213,17 @@ impl Default for InitialViewConfig {
 pub fn parse_initial_view(s: &str) -> InitialViewConfig {
     let mut cfg = InitialViewConfig::default();
     match s.trim().to_ascii_lowercase().as_str() {
+        "overview" | "home" | "cache" => {
+            cfg.view = ActiveView::Overview;
+            cfg.overview_content_scope = OverviewContentScope::Project;
+        }
+        "overview-global" | "overview-all" => {
+            cfg.view = ActiveView::Overview;
+            cfg.overview_content_scope = OverviewContentScope::All;
+        }
+        "conversations" | "conv" => {
+            cfg.view = ActiveView::Conversations;
+        }
         "transfer" | "conv-transfer" => {
             cfg.view = ActiveView::Transfer;
             cfg.transfer_mode = Some(TransferMode::Native);
@@ -647,6 +675,12 @@ pub fn build_palette_items(
     let q = query.trim().to_lowercase();
     let actions = vec![
         PaletteItem {
+            label: "前往缓存总览（多级缓存与命中）".into(),
+            subtitle: "查看 L0/L1/L2 生效状态、Agent 覆盖与真实调用命中".into(),
+            group: "快速操作",
+            action: PaletteAction::SwitchView(ActiveView::Overview),
+        },
+        PaletteItem {
             label: "前往 Agent 接入中心".into(),
             subtitle: "配置 MCP、CLI Skill 与会话 Hooks".into(),
             group: "快速操作",
@@ -1068,6 +1102,66 @@ pub fn format_sql_meta(res: &SqlQueryResult) -> String {
     }
 }
 
+pub fn hit_rate_pct(hits: i64, calls: i64) -> Option<u32> {
+    if calls <= 0 {
+        return None;
+    }
+    let clamped = hits.clamp(0, calls);
+    Some(((clamped as f64 / calls as f64) * 100.0).round() as u32)
+}
+
+pub fn format_relative_age(epoch: i64, now_epoch: i64) -> String {
+    if epoch <= 0 {
+        return "—".to_string();
+    }
+    let delta = (now_epoch - epoch).max(0);
+    if delta < 60 {
+        "刚刚".to_string()
+    } else if delta < 3600 {
+        format!("{} 分钟前", delta / 60)
+    } else if delta < 86_400 {
+        format!("{} 小时前", delta / 3600)
+    } else {
+        format!("{} 天前", delta / 86_400)
+    }
+}
+
+pub fn cache_tier_label(tier: &str) -> &'static str {
+    match tier.to_ascii_lowercase().as_str() {
+        "l0" => "L0",
+        "l1" => "L1",
+        _ => "L2",
+    }
+}
+
+pub fn cache_channel_label(channel: &str) -> &'static str {
+    match channel.to_ascii_lowercase().as_str() {
+        "hook" => "Hook",
+        "mcp" => "MCP",
+        _ => "CLI",
+    }
+}
+
+/// Returns `(label, has_connected_agent, has_cached_l0_or_l1)`.
+pub fn overall_cache_readiness(
+    agents: &[AgentConnectStatus],
+    l0_cnt: usize,
+    l1_cnt: usize,
+) -> (&'static str, bool, bool) {
+    let connected = agents
+        .iter()
+        .any(|a| a.detected && (a.mcp_configured || a.hook_enabled || a.skill_installed));
+    let populated = l0_cnt > 0 || l1_cnt > 0;
+    let label = if connected && populated {
+        "多级缓存已生效"
+    } else if connected {
+        "已接入待充实"
+    } else {
+        "待接入 Agent"
+    };
+    (label, connected, populated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1427,5 +1521,39 @@ mod tests {
         let cfg = parse_initial_view("project-organize-running");
         assert_eq!(cfg.view, ActiveView::Project);
         assert_eq!(cfg.organize_modal_phase, Some(OrganizeModalPhase::Running));
+    }
+
+    #[test]
+    fn overview_cache_helpers_and_routes() {
+        assert_eq!(parse_initial_view("overview").view, ActiveView::Overview);
+        assert_eq!(
+            parse_initial_view("overview-global").overview_content_scope,
+            OverviewContentScope::All
+        );
+        assert_eq!(parse_initial_view("conversations").view, ActiveView::Conversations);
+        assert_eq!(hit_rate_pct(0, 0), None);
+        assert_eq!(hit_rate_pct(3, 4), Some(75));
+        assert_eq!(format_relative_age(1000, 1020), "刚刚");
+        assert_eq!(format_relative_age(1000, 1300), "5 分钟前");
+        assert_eq!(format_relative_age(1000, 8200), "2 小时前");
+        assert_eq!(format_relative_age(1000, 1000 + 3 * 86_400), "3 天前");
+        assert_eq!(cache_tier_label("l0"), "L0");
+        assert_eq!(cache_channel_label("hook"), "Hook");
+        assert_eq!(overall_cache_readiness(&[], 0, 0).0, "待接入 Agent");
+        let wired = vec![AgentConnectStatus {
+            agent: "claude".into(),
+            display_name: "Claude Code".into(),
+            detected: true,
+            config_path: String::new(),
+            config_exists: true,
+            mcp_configured: true,
+            configured_scope: None,
+            hook_supported: true,
+            hook_enabled: true,
+            prompt_recall_enabled: false,
+            skill_installed: true,
+        }];
+        assert_eq!(overall_cache_readiness(&wired, 0, 0).0, "已接入待充实");
+        assert_eq!(overall_cache_readiness(&wired, 1, 2).0, "多级缓存已生效");
     }
 }

@@ -17,16 +17,16 @@ use memory_core::{
     adopt_native_memory, apply_mcp_patch, approve_memory, archive_memory,
     build_agent_summary_prompt, build_handoff_draft, canonical_project_from_path, detect_agents,
     detect_cli_agents, dismiss_native_memory, distill_project_memories, execute_readonly_sql,
-    execute_uninstall, get_project_context, inspect_uninstall_plan, install_skill,
-    invalidate_memory, list_memories, list_native_memories, migrate_session_native,
+    execute_uninstall, get_project_context, has_static_ai_memory_sync, inspect_uninstall_plan,
+    install_skill, invalidate_memory, list_memories, list_native_memories, migrate_session_native,
     preview_mcp_patch, preview_organize_scope, read_l0, resolve_conflict, run_agent_organize,
     save_handoff, set_hook_enabled_with_bin, sync_all, sync_project_markdown, sync_source,
-    test_mcp_binary, upsert_memory, write_l0, AdapterRoots, ConflictResolution, ConnectScope,
-    CustomProjectConfig, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome, MemoryInput,
-    MemoryWatcher, MigrationRequest, OrganizePreferences, OrganizePreview, OrganizeProgress,
-    OrganizeRequest, OrganizeResult, OrganizeStage, OrganizeWriteMode, OverviewStats,
-    SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind, SqlQueryResult, TargetRoots,
-    UninstallOptions,
+    test_mcp_binary, upsert_memory, write_l0, AdapterRoots, CacheTelemetrySummary,
+    ConflictResolution, ConnectScope, CustomProjectConfig, HandoffDraftRequest, HomePaths,
+    MemoryDb, MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest, OrganizePreferences,
+    OrganizePreview, OrganizeProgress, OrganizeRequest, OrganizeResult, OrganizeStage,
+    OrganizeWriteMode, OverviewStats, SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind,
+    SqlQueryResult, TargetRoots, UninstallOptions,
 };
 
 use memory_core::{
@@ -41,9 +41,9 @@ use crate::paths::{resolve_bundled_mrecall, resolve_bundled_skill_path};
 use crate::state::{
     build_palette_items, filter_projects_for_tab, humanize_auto_skip_reason, is_text_turn,
     merge_projects_with_custom, organize_run_summary, parse_initial_view,
-    summarize_native_memories, ActiveView, ConnectPreviewData, DevTab, OrganizeModalPhase, PaletteAction,
-    ProjectPickerTab, ProjectTab, ReviewScope, Snapshot, ToastState, ToastTone, TransferMode,
-    TransferReceipt,
+    summarize_native_memories, ActiveView, ConnectPreviewData, DevTab, OrganizeModalPhase,
+    OverviewContentScope, OverviewStatsWindow, PaletteAction, ProjectPickerTab, ProjectTab,
+    ReviewScope, Snapshot, ToastState, ToastTone, TransferMode, TransferReceipt,
 };
 use crate::theme::{
     ease_out_expo, BG_CANVAS, BG_CARD, BG_HOVER, BG_SIDEBAR, BORDER, FONT_CAPTION, FONT_MONO_META,
@@ -51,7 +51,7 @@ use crate::theme::{
     MONO_FONT, PALETTE_SHORTCUT_LABEL,
 };
 use crate::views::{
-    connect, conversations, organize, overlays, project, settings, sidebar, transfer,
+    connect, conversations, organize, overlays, overview, project, settings, sidebar, transfer,
 };
 
 gpui_kit::actions!(
@@ -73,6 +73,8 @@ pub struct MemoryRecallApp {
 
     pub snapshot: Snapshot,
     pub active_view: ActiveView,
+    pub overview_content_scope: OverviewContentScope,
+    pub overview_stats_window: OverviewStatsWindow,
     pub show_onboarding: bool,
     pub onboarding_transferred: bool,
 
@@ -501,6 +503,8 @@ impl MemoryRecallApp {
             home_paths,
             snapshot: initial_snapshot,
             active_view: init_cfg.view,
+            overview_content_scope: init_cfg.overview_content_scope,
+            overview_stats_window: OverviewStatsWindow::Days7,
             show_onboarding: initial_connected_cnt == 0,
             onboarding_transferred: false,
             conv_search_query: String::new(),
@@ -852,6 +856,41 @@ impl MemoryRecallApp {
             }
         })
         .detach();
+        cx.notify();
+    }
+
+    pub fn focus_overview_project(&mut self, project_id: String, cx: &mut Context<Self>) {
+        self.active_project = project_id;
+        self.project_picker_open = false;
+        self.overview_content_scope = OverviewContentScope::Project;
+        self.brief_synced_project.clear();
+        self.native_agent_filter = None;
+        self.expanded_native_ids.clear();
+        self.organize_req.project_key = self.active_project.clone();
+        self.reload_snapshot(cx);
+        cx.notify();
+    }
+
+    pub fn open_connect_agent(&mut self, agent_id: String, cx: &mut Context<Self>) {
+        self.connect_agent_id = agent_id;
+        self.connect_ping = None;
+        self.set_view(ActiveView::Connect);
+        self.refresh_connect_preview(cx);
+        cx.notify();
+    }
+
+    pub fn open_project_brief_editor(&mut self, project_id: String, cx: &mut Context<Self>) {
+        self.open_project(project_id, ProjectTab::Context, cx);
+        self.brief_editing = true;
+        cx.notify();
+    }
+
+    pub fn open_dev_mcp_log(&mut self, cx: &mut Context<Self>) {
+        self.set_view(ActiveView::Settings);
+        self.dev_inspector_open = true;
+        self.dev_tab = DevTab::Mcp;
+        self.request_settings_scroll_bottom();
+        self.reload_snapshot(cx);
         cx.notify();
     }
 
@@ -2966,7 +3005,11 @@ impl MemoryRecallApp {
         );
         if let Some(proj) = filtered.get(self.project_picker_selected.min(filtered.len().saturating_sub(1))) {
             let pid = proj.project.clone();
-            self.open_project(pid, self.project_tab, cx);
+            if self.active_view == ActiveView::Overview {
+                self.focus_overview_project(pid, cx);
+            } else {
+                self.open_project(pid, self.project_tab, cx);
+            }
         }
     }
 
@@ -3113,6 +3156,7 @@ impl Render for MemoryRecallApp {
         };
 
         let breadcrumb = match self.active_view {
+            ActiveView::Overview => "缓存总览".to_string(),
             ActiveView::Conversations => {
                 if self.conv_starred_only {
                     "我的收藏".to_string()
@@ -3237,6 +3281,9 @@ impl Render for MemoryRecallApp {
             .child(tb_right);
 
         let main_view: AnyElement = match self.active_view {
+            ActiveView::Overview => {
+                overview::render_overview_view(self, compact, cx).into_any_element()
+            }
             ActiveView::Conversations => {
                 conversations::render_conversations_view(self, compact, short, cx).into_any_element()
             }
@@ -3513,6 +3560,13 @@ fn load_snapshot_blocking(
     let connect_agents = detect_agents(home_paths);
     let registered_sources = db.list_registered_sources()?;
     let mcp_traces = db.list_mcp_traces(50)?;
+    let cache_telemetry = db.cache_telemetry_summary(None, 25).unwrap_or_default();
+    let active_proj_path = projects
+        .iter()
+        .find(|p| p.project == proj_name)
+        .map(|p| p.project_path.as_str())
+        .unwrap_or("");
+    let active_project_static_synced = has_static_ai_memory_sync(active_proj_path);
     let schema_tables = memory_core::describe_schema(&home.db_path()).unwrap_or_default();
     // `uninstall_plan` is intentionally NOT inspected here (it can spawn `powershell.exe` on
     // Windows). `apply_snapshot` preserves the cached plan; see `refresh_uninstall_plan`.
@@ -3572,6 +3626,8 @@ fn load_snapshot_blocking(
         auto_organize_candidates,
         recent_organize_runs,
         daily_organize_usage,
+        cache_telemetry,
+        active_project_static_synced,
     })
 }
 
@@ -3638,6 +3694,8 @@ fn empty_snapshot() -> Snapshot {
         auto_organize_candidates: vec![],
         recent_organize_runs: vec![],
         daily_organize_usage: zero_usage(&AutoOrganizeConfig::default()),
+        cache_telemetry: CacheTelemetrySummary::default(),
+        active_project_static_synced: false,
     }
 }
 

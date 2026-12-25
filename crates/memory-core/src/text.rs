@@ -410,3 +410,65 @@ pub fn parse_date_bound(s: &str, end_of_day: bool) -> Option<i64> {
     }
     None
 }
+
+/// Normalize a raw client/caller identifier into a canonical agent key.
+pub fn normalize_caller_agent(raw: Option<&str>, fallback: &str) -> String {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return fallback.to_string();
+    };
+    let lower = s.to_ascii_lowercase();
+    if lower.contains("claude") {
+        "claude".to_string()
+    } else if lower.contains("codex") {
+        "codex".to_string()
+    } else if lower.contains("zcode") {
+        "zcode".to_string()
+    } else if lower.contains("opencode") || lower.contains("open-code") {
+        "opencode".to_string()
+    } else if lower.contains("antigravity")
+        || lower.contains("orca")
+        || lower.contains("gemini")
+        || lower.contains("agy")
+    {
+        "antigravity".to_string()
+    } else if lower.contains("dsh") || lower.contains("deepseek") {
+        "dsh".to_string()
+    } else if lower.contains("cli") {
+        "cli".to_string()
+    } else if lower.contains("mcp") {
+        "mcp".to_string()
+    } else if lower.contains("hook") {
+        "hook".to_string()
+    } else {
+        fallback.to_string()
+    }
+}
+
+/// Detect the calling coding agent from standard environment variables, falling back to `"cli"`.
+pub fn detect_caller_agent_from_env() -> String {
+    if let Ok(explicit) = std::env::var("MEMORY_RECALL_AGENT") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return normalize_caller_agent(Some(trimmed), "cli");
+        }
+    }
+    let has = |keys: &[&str]| {
+        keys.iter()
+            .any(|k| std::env::var_os(k).map(|v| !v.is_empty()).unwrap_or(false))
+    };
+    if has(&["CLAUDECODE", "CLAUDE_CODE", "CLAUDE_PROJECT_DIR", "CLAUDE_SESSION_ID"]) {
+        "claude".to_string()
+    } else if has(&["CODEX_CI", "CODEX_SESSION_ID", "CODEX_HOME", "CODEX_SANDBOX"]) {
+        "codex".to_string()
+    } else if has(&["ZCODE_SESSION_ID", "ZCODE_HOME", "ZCODE_CLI"]) {
+        "zcode".to_string()
+    } else if has(&["OPENCODE", "OPENCODE_SESSION_ID"]) {
+        "opencode".to_string()
+    } else if has(&["DSH_SESSION_ID", "DSH_HOME"]) {
+        "dsh".to_string()
+    } else if has(&["ANTIGRAVITY_SESSION_ID", "ORCA_SESSION_ID", "GEMINI_CLI"]) {
+        "antigravity".to_string()
+    } else {
+        "cli".to_string()
+    }
+}

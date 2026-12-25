@@ -481,3 +481,76 @@ fn project_scope_isolation() {
         .unwrap();
     assert_eq!(resp["error"]["code"], -32602);
 }
+
+#[test]
+fn mcp_records_cache_events_with_client_agent() {
+    let (_dir, server, _) = setup_server(McpScope::Archive);
+    let init = server
+        .handle_message(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "claude-code", "version": "1.0" }
+            }
+        }))
+        .unwrap();
+    assert!(init["result"].is_object());
+
+    // Populate L0 and L1 (writes should not emit cache_events)
+    let (err, _) = call_tool(
+        &server,
+        2,
+        "memory_l0_write",
+        json!({"project": "alpha", "body": "Alpha brief for hit telemetry."}),
+    );
+    assert!(!err);
+    let (err, _) = call_tool(
+        &server,
+        3,
+        "memory_l1_write",
+        json!({"project": "alpha", "title": "Hit Card", "body": "Indexed decision card."}),
+    );
+    assert!(!err);
+    assert!(server.db.list_cache_events(None, 20).unwrap().is_empty());
+
+    // Reads emit L0/L1/L2 telemetry tagged with agent="claude"
+    let (err, _) = call_tool(
+        &server,
+        4,
+        "get_project_context",
+        json!({"project": "alpha", "budget_tokens": 2000}),
+    );
+    assert!(!err);
+    let (err, _) = call_tool(&server, 5, "memory_search", json!({"query": "全文检索"}));
+    assert!(!err);
+    let (err, _) = call_tool(&server, 6, "memory_search", json!({"query": "nonexistenttermxyz"}));
+    assert!(!err);
+    let res = server
+        .handle_message(&json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "resources/read",
+            "params": { "uri": "memory://l0/hot" }
+        }))
+        .unwrap();
+    assert!(res["result"]["contents"][0]["text"].is_string());
+
+    let summary = server.db.cache_telemetry_summary(None, 20).unwrap();
+    assert_eq!(summary.total_calls_7d, 5);
+    assert_eq!(summary.total_hits_7d, 4);
+    assert_eq!(summary.by_agent.len(), 1);
+    assert_eq!(summary.by_agent[0].agent, "claude");
+    assert_eq!(summary.by_agent[0].l0_hits_7d, 2);
+    assert_eq!(summary.by_agent[0].l1_hits_7d, 1);
+    assert_eq!(summary.by_agent[0].l2_hits_7d, 1);
+    assert_eq!(summary.by_agent[0].channels, vec!["mcp".to_string()]);
+    assert!(server
+        .db
+        .list_mcp_traces(20)
+        .unwrap()
+        .iter()
+        .any(|t| t.tool_name == "resource:memory://l0/hot" && !t.is_error));
+}

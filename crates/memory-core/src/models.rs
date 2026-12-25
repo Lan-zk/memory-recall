@@ -525,6 +525,8 @@ pub struct AgentConnectStatus {
     pub configured_scope: Option<String>,
     pub hook_supported: bool,
     pub hook_enabled: bool,
+    #[serde(default)]
+    pub prompt_recall_enabled: bool,
     pub skill_installed: bool,
 }
 
@@ -582,4 +584,74 @@ pub struct DistillReport {
     pub candidates_created: usize,
     pub candidates_skipped: usize,
     pub sessions_scanned: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NewCacheEvent {
+    pub tier: String,
+    pub channel: String,
+    pub agent: String,
+    pub project: String,
+    pub action: String,
+    pub hit: bool,
+    pub items_returned: i64,
+    pub tokens_served: i64,
+    pub latency_ms: i64,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CacheEventRecord {
+    pub id: i64,
+    pub tier: String,
+    pub channel: String,
+    pub agent: String,
+    pub project: String,
+    pub action: String,
+    pub hit: bool,
+    pub items_returned: i64,
+    pub tokens_served: i64,
+    pub latency_ms: i64,
+    pub detail: String,
+    pub created_at: String,
+    pub created_epoch: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TierHitStats {
+    pub tier: String,
+    pub calls_7d: i64,
+    pub hits_7d: i64,
+    pub calls_total: i64,
+    pub hits_total: i64,
+    pub tokens_served_7d: i64,
+    pub last_hit_at: Option<String>,
+    pub last_hit_epoch: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AgentCacheUsage {
+    pub agent: String,
+    pub calls_7d: i64,
+    pub hits_7d: i64,
+    pub calls_total: i64,
+    pub hits_total: i64,
+    pub l0_hits_7d: i64,
+    pub l1_hits_7d: i64,
+    pub l2_hits_7d: i64,
+    pub last_active_at: Option<String>,
+    pub last_active_epoch: i64,
+    pub channels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CacheTelemetrySummary {
+    pub total_calls_7d: i64,
+    pub total_hits_7d: i64,
+    pub total_calls_all: i64,
+    pub total_hits_all: i64,
+    pub tokens_served_7d: i64,
+    pub tiers: Vec<TierHitStats>,
+    pub by_agent: Vec<AgentCacheUsage>,
+    pub recent_events: Vec<CacheEventRecord>,
 }

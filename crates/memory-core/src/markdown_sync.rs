@@ -99,3 +99,9 @@ pub fn sync_project_markdown(
         card_count: all_active_l1.len(),
     })
 }
+
+/// Return true if `<project_path>/.ai-memory/L0.md` exists (static file sync, untracked by call telemetry).
+pub fn has_static_ai_memory_sync(project_path: &str) -> bool {
+    let trimmed = project_path.trim();
+    !trimmed.is_empty() && Path::new(trimmed).join(".ai-memory/L0.md").is_file()
+}

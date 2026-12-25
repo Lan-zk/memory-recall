@@ -28,6 +28,13 @@ pub fn build_cli() -> Command {
                 .action(ArgAction::SetTrue)
                 .help("Emit structured JSON output"),
         )
+        .arg(
+            Arg::new("caller")
+                .long("caller")
+                .value_name("AGENT")
+                .global(true)
+                .help("Tag caller agent name for cache hit telemetry (auto-detected if omitted)"),
+        )
         .subcommand(
             Command::new("sync")
                 .about("Run incremental watermark sync across agent session stores")
@@ -496,6 +503,13 @@ pub fn build_cli() -> Command {
             Command::new("hook")
                 .about("Agent lifecycle hook handlers (reads optional JSON payload on stdin)")
                 .subcommand_required(true)
+                .arg(
+                    Arg::new("agent")
+                        .long("agent")
+                        .value_name("ID")
+                        .global(true)
+                        .help("Caller agent ID (claude, codex, zcode, etc.) for cache hit telemetry"),
+                )
                 .subcommand(Command::new("session-start").about("Load compact project context on session start"))
                 .subcommand(
                     Command::new("user-prompt-submit")
@@ -672,6 +686,18 @@ pub fn build_cli() -> Command {
                         .long("auto-load")
                         .action(ArgAction::SetTrue)
                         .help("Set auto_load=true when adopting a native memory"),
+                ),
+        )
+        .subcommand(
+            Command::new("cache-stats")
+                .about("Show multi-tier cache hit counts, per-agent coverage, and recent telemetry events")
+                .arg(
+                    Arg::new("recent")
+                        .long("recent")
+                        .value_name("N")
+                        .value_parser(clap::value_parser!(usize))
+                        .default_value("10")
+                        .help("Maximum recent telemetry events to include"),
                 ),
         )
         .subcommand(Command::new("mcp").about("Run the stdio JSON-RPC 2.0 MCP server"))

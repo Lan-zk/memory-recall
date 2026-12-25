@@ -9,10 +9,12 @@ pub mod tools;
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use memory_core::{
-    project_name_from_path, redact_secrets, truncate_chars, MemoryDb, MemoryHome, TargetRoots,
+    normalize_caller_agent, project_name_from_path, redact_secrets, truncate_chars, MemoryDb,
+    MemoryHome, NewCacheEvent, TargetRoots,
 };
 use serde_json::{json, Value};
 
@@ -70,6 +72,7 @@ pub struct McpServer {
     pub home: MemoryHome,
     pub scope: McpScope,
     pub targets: TargetRoots,
+    client_agent: Mutex<Option<String>>,
 }
 
 impl McpServer {
@@ -79,7 +82,16 @@ impl McpServer {
             home,
             scope,
             targets: TargetRoots::default_local(),
+            client_agent: Mutex::new(None),
         }
+    }
+
+    fn caller_agent(&self) -> String {
+        self.client_agent
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_else(|| "mcp".to_string())
     }
 
     pub fn with_targets(mut self, targets: TargetRoots) -> Self {
@@ -132,6 +144,18 @@ impl McpServer {
     }
 
     fn handle_initialize(&self, params: &Value) -> Result<Value, (i64, String)> {
+        if let Some(raw_name) = params
+            .get("clientInfo")
+            .and_then(|c| c.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("memory-recall-test"))
+        {
+            let norm = normalize_caller_agent(Some(raw_name), "mcp");
+            if let Ok(mut guard) = self.client_agent.lock() {
+                *guard = Some(norm);
+            }
+        }
         let requested = params.get("protocolVersion").and_then(Value::as_str);
         let version = requested
             .filter(|v| SUPPORTED_PROTOCOL_VERSIONS.contains(v))
@@ -193,14 +217,18 @@ impl McpServer {
 
         let outcome = tools::dispatch_tool(&self.db, &self.home, &self.scope, &self.targets, name, &args);
         let elapsed = start.elapsed().as_millis() as i64;
+        let trace_project = outcome.project.as_deref().or_else(|| self.scope.project());
         let _ = self.db.record_mcp_trace(
             name,
-            outcome.project.as_deref().or_else(|| self.scope.project()),
+            trace_project,
             &safe_args_str,
             &redact_secrets(&outcome.summary),
             elapsed,
             outcome.is_error,
         );
+        if !outcome.is_error {
+            self.record_tool_cache_events(name, &outcome.payload, trace_project, elapsed);
+        }
 
         let text = serde_json::to_string_pretty(&outcome.payload)
             .unwrap_or_else(|_| "{}".to_string());
@@ -211,6 +239,331 @@ impl McpServer {
             }],
             "isError": outcome.is_error,
         }))
+    }
+
+    fn record_tool_cache_events(
+        &self,
+        name: &str,
+        payload: &Value,
+        project: Option<&str>,
+        latency_ms: i64,
+    ) {
+        let agent = self.caller_agent();
+        let proj = project.unwrap_or("").to_string();
+        let action = format!("mcp:{name}");
+        match name {
+            "get_project_context" => {
+                let l0_obj = payload.get("l0_summary").filter(|v| v.is_object());
+                let l0_hit = l0_obj.is_some();
+                let l0_tok = l0_obj
+                    .and_then(|v| v.get("token_estimate"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let _ = self.db.record_cache_event(&NewCacheEvent {
+                    tier: "l0".into(),
+                    channel: "mcp".into(),
+                    agent: agent.clone(),
+                    project: proj.clone(),
+                    action: action.clone(),
+                    hit: l0_hit,
+                    items_returned: if l0_hit { 1 } else { 0 },
+                    tokens_served: l0_tok,
+                    latency_ms,
+                    detail: if l0_hit { "brief hit" } else { "no brief" }.into(),
+                });
+
+                let l1_count = payload
+                    .get("l1_cards")
+                    .and_then(Value::as_array)
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                let has_handoff = payload
+                    .get("active_handoff")
+                    .map(Value::is_object)
+                    .unwrap_or(false);
+                let l1_items = (l1_count + usize::from(has_handoff)) as i64;
+                let total_tok = payload
+                    .get("total_tokens")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let l1_tok = (total_tok - l0_tok).max(0);
+                let _ = self.db.record_cache_event(&NewCacheEvent {
+                    tier: "l1".into(),
+                    channel: "mcp".into(),
+                    agent,
+                    project: proj,
+                    action,
+                    hit: l1_items > 0,
+                    items_returned: l1_items,
+                    tokens_served: if l1_items > 0 { l1_tok } else { 0 },
+                    latency_ms,
+                    detail: format!("cards={l1_count} handoff={has_handoff}"),
+                });
+            }
+            "memory_l0_read" => {
+                let l0_obj = payload.get("l0").filter(|v| v.is_object());
+                let hit = l0_obj.is_some();
+                let tok = l0_obj
+                    .and_then(|v| v.get("token_estimate"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let _ = self.db.record_cache_event(&NewCacheEvent {
+                    tier: "l0".into(),
+                    channel: "mcp".into(),
+                    agent,
+                    project: proj,
+                    action,
+                    hit,
+                    items_returned: if hit { 1 } else { 0 },
+                    tokens_served: tok,
+                    latency_ms,
+                    detail: if hit { "l0 hit" } else { "no l0" }.into(),
+                });
+            }
+            "memory_l1_read" => {
+                let items = if payload.get("card").map(Value::is_object).unwrap_or(false) {
+                    1
+                } else {
+                    payload.get("count").and_then(Value::as_i64).unwrap_or(0)
+                };
+                let _ = self.db.record_cache_event(&NewCacheEvent {
+                    tier: "l1".into(),
+                    channel: "mcp".into(),
+                    agent,
+                    project: proj,
+                    action,
+                    hit: items > 0,
+                    items_returned: items,
+                    tokens_served: 0,
+                    latency_ms,
+                    detail: format!("cards={items}"),
+                });
+            }
+            "memory_list_native_memories" => {
+                let items = payload.get("count").and_then(Value::as_i64).unwrap_or(0);
+                let _ = self.db.record_cache_event(&NewCacheEvent {
+                    tier: "l1".into(),
+                    channel: "mcp".into(),
+                    agent,
+                    project: proj,
+                    action,
+                    hit: items > 0,
+                    items_returned: items,
+                    tokens_served: 0,
+                    latency_ms,
+                    detail: format!("native={items}"),
+                });
+            }
+            "memory_search" => {
+                let items = payload.get("count").and_then(Value::as_i64).unwrap_or(0);
+                let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
+                let _ = self.db.record_cache_event(&NewCacheEvent {
+                    tier: "l2".into(),
+                    channel: "mcp".into(),
+                    agent,
+                    project: proj,
+                    action,
+                    hit: items > 0,
+                    items_returned: items,
+                    tokens_served: 0,
+                    latency_ms,
+                    detail: format!("hits={items} q={q}"),
+                });
+            }
+            "memory_session_read" => {
+                let items = payload.get("returned").and_then(Value::as_i64).unwrap_or(0);
+                let _ = self.db.record_cache_event(&NewCacheEvent {
+                    tier: "l2".into(),
+                    channel: "mcp".into(),
+                    agent,
+                    project: proj,
+                    action,
+                    hit: items > 0,
+                    items_returned: items,
+                    tokens_served: 0,
+                    latency_ms,
+                    detail: format!("events={items}"),
+                });
+            }
+            "memory_sql_query" => {
+                let items = payload.get("row_count").and_then(Value::as_i64).unwrap_or(0);
+                let _ = self.db.record_cache_event(&NewCacheEvent {
+                    tier: "l2".into(),
+                    channel: "mcp".into(),
+                    agent,
+                    project: proj,
+                    action,
+                    hit: items > 0,
+                    items_returned: items,
+                    tokens_served: 0,
+                    latency_ms,
+                    detail: format!("rows={items}"),
+                });
+            }
+            "memory_overview" => {
+                let items = payload
+                    .get("recent_sessions")
+                    .and_then(Value::as_array)
+                    .map(|a| a.len() as i64)
+                    .unwrap_or(0);
+                let _ = self.db.record_cache_event(&NewCacheEvent {
+                    tier: "l2".into(),
+                    channel: "mcp".into(),
+                    agent,
+                    project: proj,
+                    action,
+                    hit: items > 0,
+                    items_returned: items,
+                    tokens_served: 0,
+                    latency_ms,
+                    detail: format!("sessions={items}"),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn record_resource_cache_events(&self, uri: &str, result_val: &Value, latency_ms: i64) {
+        let Some(text) = result_val
+            .get("contents")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|item| item.get("text"))
+            .and_then(Value::as_str)
+        else {
+            return;
+        };
+        let Ok(payload) = serde_json::from_str::<Value>(text) else {
+            return;
+        };
+        let agent = self.caller_agent();
+        let action = format!("mcp:resource:{uri}");
+        if uri == resources::URI_L0_HOT {
+            let l0_arr = payload.get("l0_briefs").and_then(Value::as_array);
+            let items = l0_arr.map(|a| a.len() as i64).unwrap_or(0);
+            let tokens: i64 = l0_arr
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.get("token_estimate").and_then(Value::as_i64))
+                        .sum()
+                })
+                .unwrap_or(0);
+            let _ = self.db.record_cache_event(&NewCacheEvent {
+                tier: "l0".into(),
+                channel: "mcp".into(),
+                agent,
+                project: self.scope.project().unwrap_or("").to_string(),
+                action,
+                hit: items > 0,
+                items_returned: items,
+                tokens_served: tokens,
+                latency_ms,
+                detail: format!("briefs={items}"),
+            });
+            return;
+        }
+        if uri == resources::URI_PROJECTS {
+            let items = payload
+                .get("projects")
+                .and_then(Value::as_array)
+                .map(|a| a.len() as i64)
+                .unwrap_or(0);
+            let _ = self.db.record_cache_event(&NewCacheEvent {
+                tier: "l2".into(),
+                channel: "mcp".into(),
+                agent,
+                project: self.scope.project().unwrap_or("").to_string(),
+                action,
+                hit: items > 0,
+                items_returned: items,
+                tokens_served: 0,
+                latency_ms,
+                detail: format!("projects={items}"),
+            });
+            return;
+        }
+        if let Some(rest) = uri.strip_prefix("memory://project/") {
+            let mut parts = rest.splitn(2, '/');
+            let raw_name = parts.next().unwrap_or("");
+            let kind = parts.next().unwrap_or("");
+            let proj = payload
+                .get("project")
+                .and_then(Value::as_str)
+                .unwrap_or(raw_name)
+                .to_string();
+            match kind {
+                "context" => {
+                    let l0_obj = payload.get("l0_summary").filter(|v| v.is_object());
+                    let l0_hit = l0_obj.is_some();
+                    let l0_tok = l0_obj
+                        .and_then(|v| v.get("token_estimate"))
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    let _ = self.db.record_cache_event(&NewCacheEvent {
+                        tier: "l0".into(),
+                        channel: "mcp".into(),
+                        agent: agent.clone(),
+                        project: proj.clone(),
+                        action: action.clone(),
+                        hit: l0_hit,
+                        items_returned: if l0_hit { 1 } else { 0 },
+                        tokens_served: l0_tok,
+                        latency_ms,
+                        detail: if l0_hit { "brief hit" } else { "no brief" }.into(),
+                    });
+                    let l1_count = payload
+                        .get("l1_cards")
+                        .and_then(Value::as_array)
+                        .map(|a| a.len())
+                        .unwrap_or(0);
+                    let has_handoff = payload
+                        .get("active_handoff")
+                        .map(Value::is_object)
+                        .unwrap_or(false);
+                    let l1_items = (l1_count + usize::from(has_handoff)) as i64;
+                    let total_tok = payload
+                        .get("total_tokens")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    let l1_tok = (total_tok - l0_tok).max(0);
+                    let _ = self.db.record_cache_event(&NewCacheEvent {
+                        tier: "l1".into(),
+                        channel: "mcp".into(),
+                        agent,
+                        project: proj,
+                        action,
+                        hit: l1_items > 0,
+                        items_returned: l1_items,
+                        tokens_served: if l1_items > 0 { l1_tok } else { 0 },
+                        latency_ms,
+                        detail: format!("cards={l1_count} handoff={has_handoff}"),
+                    });
+                }
+                "handoff" => {
+                    let hit = payload
+                        .get("active_handoff")
+                        .map(Value::is_object)
+                        .unwrap_or(false)
+                        || payload
+                            .get("latest_handoff")
+                            .map(Value::is_object)
+                            .unwrap_or(false);
+                    let _ = self.db.record_cache_event(&NewCacheEvent {
+                        tier: "l1".into(),
+                        channel: "mcp".into(),
+                        agent,
+                        project: proj,
+                        action,
+                        hit,
+                        items_returned: if hit { 1 } else { 0 },
+                        tokens_served: 0,
+                        latency_ms,
+                        detail: if hit { "handoff hit" } else { "no handoff" }.into(),
+                    });
+                }
+                _ => {}
+            }
+        }
     }
 
     fn handle_resource_read(&self, params: &Value) -> Result<Value, (i64, String)> {
@@ -227,11 +580,57 @@ impl McpServer {
             .load_config()
             .map(|c| c.ui.context_token_budget)
             .unwrap_or(4000);
-        match resources::read_resource(&self.db, &self.scope, uri, default_budget) {
-            Ok(val) => Ok(val),
-            Err(ResourceReadError::NotFound(msg)) => Err((ERR_RESOURCE_NOT_FOUND, msg)),
-            Err(ResourceReadError::InvalidScope(msg)) => Err((ERR_INVALID_PARAMS, msg)),
-            Err(ResourceReadError::Internal(msg)) => Err((ERR_INTERNAL, msg)),
+        let start = Instant::now();
+        let res = resources::read_resource(&self.db, &self.scope, uri, default_budget);
+        let elapsed = start.elapsed().as_millis() as i64;
+        let trace_name = format!("resource:{uri}");
+        let safe_args = truncate_chars(&redact_secrets(&json!({ "uri": uri }).to_string()), 600);
+        match res {
+            Ok(val) => {
+                let _ = self.db.record_mcp_trace(
+                    &trace_name,
+                    self.scope.project(),
+                    &safe_args,
+                    "ok",
+                    elapsed,
+                    false,
+                );
+                self.record_resource_cache_events(uri, &val, elapsed);
+                Ok(val)
+            }
+            Err(ResourceReadError::NotFound(msg)) => {
+                let _ = self.db.record_mcp_trace(
+                    &trace_name,
+                    self.scope.project(),
+                    &safe_args,
+                    &msg,
+                    elapsed,
+                    true,
+                );
+                Err((ERR_RESOURCE_NOT_FOUND, msg))
+            }
+            Err(ResourceReadError::InvalidScope(msg)) => {
+                let _ = self.db.record_mcp_trace(
+                    &trace_name,
+                    self.scope.project(),
+                    &safe_args,
+                    &msg,
+                    elapsed,
+                    true,
+                );
+                Err((ERR_INVALID_PARAMS, msg))
+            }
+            Err(ResourceReadError::Internal(msg)) => {
+                let _ = self.db.record_mcp_trace(
+                    &trace_name,
+                    self.scope.project(),
+                    &safe_args,
+                    &msg,
+                    elapsed,
+                    true,
+                );
+                Err((ERR_INTERNAL, msg))
+            }
         }
     }
 }

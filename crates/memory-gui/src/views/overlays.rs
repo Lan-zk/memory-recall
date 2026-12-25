@@ -409,7 +409,11 @@ pub fn render_project_picker(
                         }
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_project(pid.clone(), this.project_tab, cx);
+                        if this.active_view == crate::state::ActiveView::Overview {
+                            this.focus_overview_project(pid.clone(), cx);
+                        } else {
+                            this.open_project(pid.clone(), this.project_tab, cx);
+                        }
                     }))
                     .child(status_dot(if is_cur { INDIGO } else { 0x94a3b8 }))
                     .child(

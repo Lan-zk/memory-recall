@@ -114,14 +114,19 @@ pub fn detect_agents(paths: &HomePaths) -> Vec<AgentConnectStatus> {
             } else {
                 (false, None)
             };
-            let hook_enabled = if hook_supported {
+            let (hook_enabled, prompt_recall_enabled) = if hook_supported {
                 paths
                     .hook_config_path(id)
                     .ok()
-                    .map(|p| has_managed_hooks(&p))
-                    .unwrap_or(false)
+                    .map(|p| {
+                        (
+                            has_managed_hooks(&p),
+                            has_managed_hook_event(&p, "UserPromptSubmit"),
+                        )
+                    })
+                    .unwrap_or((false, false))
             } else {
-                false
+                (false, false)
             };
             let skill_installed = paths
                 .skill_target_path(id)
@@ -138,6 +143,7 @@ pub fn detect_agents(paths: &HomePaths) -> Vec<AgentConnectStatus> {
                 configured_scope,
                 hook_supported,
                 hook_enabled,
+                prompt_recall_enabled,
                 skill_installed,
             }
         })
@@ -452,6 +458,15 @@ pub fn format_hook_command_for(binary_path: &str, hook_subcmd: &str) -> String {
     }
 }
 
+/// Format a hook command string for a specific `mrecall hook <subcommand>` tagged with `--agent`.
+pub fn format_hook_command_for_agent(
+    binary_path: &str,
+    hook_subcmd: &str,
+    agent: &str,
+) -> String {
+    format!("{} --agent {agent}", format_hook_command_for(binary_path, hook_subcmd))
+}
+
 /// Install or remove memory-recall hooks for `claude`, `codex`, or `zcode` WITHOUT clobbering
 /// existing user hooks.
 pub fn set_hook_enabled(
@@ -523,7 +538,7 @@ pub fn set_hook_enabled_with_options(
     // Strip any existing managed entries across all hook events first so toggling options is clean.
     strip_managed_hooks_from_obj(hooks_obj);
 
-    let session_start_cmd = format_hook_command_for(binary_path, "session-start");
+    let session_start_cmd = format_hook_command_for_agent(binary_path, "session-start", agent);
     let session_arr = hooks_obj
         .entry("SessionStart")
         .or_insert_with(|| Value::Array(Vec::new()))
@@ -539,7 +554,7 @@ pub fn set_hook_enabled_with_options(
     }));
 
     if include_prompt_recall {
-        let prompt_cmd = format_hook_command_for(binary_path, "user-prompt-submit");
+        let prompt_cmd = format_hook_command_for_agent(binary_path, "user-prompt-submit", agent);
         let prompt_arr = hooks_obj
             .entry("UserPromptSubmit")
             .or_insert_with(|| Value::Array(Vec::new()))
@@ -658,6 +673,21 @@ pub(crate) fn has_managed_hooks(cfg_path: &Path) -> bool {
             .map(|arr| arr.iter().any(is_managed_hook_entry))
             .unwrap_or(false)
     })
+}
+
+pub(crate) fn has_managed_hook_event(cfg_path: &Path, event_key: &str) -> bool {
+    let Ok(raw) = fs::read_to_string(cfg_path) else {
+        return false;
+    };
+    let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    doc.get("hooks")
+        .and_then(Value::as_object)
+        .and_then(|hooks_obj| hooks_obj.get(event_key))
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().any(is_managed_hook_entry))
+        .unwrap_or(false)
 }
 
 pub(crate) fn has_mcp_config(cfg_path: &Path, agent: &str) -> bool {

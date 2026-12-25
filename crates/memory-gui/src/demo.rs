@@ -595,6 +595,45 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
         true,
     )?;
 
+    // Realistic multi-tier cache hit telemetry for the Overview home screen.
+    let (_, now_epoch) = memory_core::now_iso_and_epoch();
+    let ce = |tier: &str, channel: &str, agent: &str, project: &str, action: &str, hit: bool, items: i64, tokens: i64, latency: i64, detail: &str, age_secs: i64| {
+        let ep = now_epoch - age_secs;
+        let iso = memory_core::text::epoch_to_iso_and_secs(ep).0;
+        let ev = memory_core::NewCacheEvent {
+            tier: tier.into(),
+            channel: channel.into(),
+            agent: agent.into(),
+            project: project.into(),
+            action: action.into(),
+            hit,
+            items_returned: items,
+            tokens_served: tokens,
+            latency_ms: latency,
+            detail: detail.into(),
+        };
+        (ev, iso, ep)
+    };
+    for (ev, iso, ep) in [
+        ce("l0", "hook", "claude", "memory-recall", "hook:session-start", true, 1, 182, 4, "brief injected", 420),
+        ce("l1", "hook", "claude", "memory-recall", "hook:session-start", true, 3, 410, 4, "cards=3 handoff=false", 420),
+        ce("l0", "mcp", "claude", "memory-recall", "mcp:get_project_context", true, 1, 182, 5, "brief hit", 2400),
+        ce("l1", "mcp", "claude", "memory-recall", "mcp:get_project_context", true, 2, 290, 5, "cards=2 handoff=false", 2400),
+        ce("l2", "mcp", "claude", "memory-recall", "mcp:memory_search", true, 4, 0, 8, "hits=4 q=FTS5", 3900),
+        ce("l0", "hook", "claude", "personal-dotfiles", "hook:session-start", false, 0, 0, 3, "no brief", 9200),
+        ce("l0", "mcp", "opencode", "atlas-billing", "mcp:get_project_context", true, 1, 96, 5, "brief hit", 900),
+        ce("l1", "mcp", "opencode", "atlas-billing", "mcp:get_project_context", true, 1, 120, 5, "cards=1 handoff=false", 900),
+        ce("l2", "mcp", "opencode", "atlas-billing", "mcp:memory_search", true, 2, 0, 7, "hits=2 q=幂等", 1500),
+        ce("l0", "cli", "codex", "memory-recall", "cli:context", true, 1, 182, 6, "brief hit", 1100),
+        ce("l1", "cli", "codex", "memory-recall", "cli:context", true, 3, 390, 6, "cards=3 handoff=false", 1100),
+        ce("l2", "cli", "codex", "memory-recall", "cli:search", false, 0, 0, 10, "hits=0 q=grpc", 14200),
+        // Older than 7 days to exercise the 7d vs All-Time toggle
+        ce("l0", "hook", "claude", "memory-recall", "hook:session-start", true, 1, 175, 4, "brief injected", 10 * 86_400),
+        ce("l2", "mcp", "opencode", "atlas-billing", "mcp:memory_search", true, 3, 0, 9, "hits=3 q=retry", 12 * 86_400),
+    ] {
+        db.record_cache_event_at(&ev, &iso, ep)?;
+    }
+
     // Mark watermarks so "上次同步" displays cleanly
     let now = memory_core::now_iso_and_epoch().0;
     db.set_watermark(&memory_core::WatermarkRecord {

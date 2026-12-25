@@ -11,10 +11,12 @@ use memory_core::{
     adopt_native_memory, apply_mcp_patch, build_cli_command_spec, build_fts_query,
     build_handoff_draft, build_organize_prompt, describe_schema, detect_agents, discover_by_needle,
     dismiss_native_memory, evaluate_auto_organize_candidates, execute_readonly_sql,
-    format_hook_command, format_hook_command_for, get_daily_organize_usage, get_native_memory,
+    format_hook_command, format_hook_command_for, format_hook_command_for_agent,
+    get_daily_organize_usage, get_native_memory,
     get_organize_watermark, get_project_context, install_skill, invalidate_memory,
     is_quota_or_auth_error, list_handoffs, list_hooks, list_memories, list_native_memories,
-    list_organize_runs, migrate_session_native, parse_agent_organize_output, parse_date_bound,
+    list_organize_runs, migrate_session_native, normalize_caller_agent,
+    parse_agent_organize_output, parse_date_bound,
     preview_mcp_patch, preview_organize_scope, propose_memory, redact_secrets, remove_mcp_config,
     remove_skill, resolve_conflict, rollback_organize_run_brief, run_agent_organize_with_runner,
     run_auto_organize_tick_with_runner, save_handoff, set_hook_enabled, set_hook_enabled_with_bin,
@@ -23,8 +25,8 @@ use memory_core::{
     AppConfig, AutoOrganizeMode, AutoOrganizeScope, CliAgentInfo,
     CliLaunchKind, CliRunnerOutput, ConflictResolution, ConnectScope, HandoffDraftRequest,
     HomePaths, MemoryDb, MemoryHome, MemoryInput, MigrationRequest, MigrationSupport,
-    NativeMemoryRoots, OrganizePreferences, OrganizeRequest, OrganizeStage, OrganizeWriteMode,
-    SaveHandoffRequest, SearchQuery, SessionFilter, TargetRoots,
+    NativeMemoryRoots, NewCacheEvent, OrganizePreferences, OrganizeRequest, OrganizeStage,
+    OrganizeWriteMode, SaveHandoffRequest, SearchQuery, SessionFilter, TargetRoots,
 };
 #[cfg(unix)]
 use memory_core::{execute_uninstall, inspect_uninstall_plan, UninstallOptions};
@@ -919,7 +921,7 @@ fn hook_command_quotes_paths_with_spaces_and_preserves_existing_hooks() {
     assert_eq!(arr[0]["hooks"][0]["command"], "echo keep");
     assert_eq!(
         arr[1]["hooks"][0]["command"],
-        "\"/Applications/Memory Recall.app/Contents/MacOS/mrecall\" hook session-start"
+        "\"/Applications/Memory Recall.app/Contents/MacOS/mrecall\" hook session-start --agent claude"
     );
 
     set_hook_enabled_with_bin(&paths, &backups, "claude", true, win_bin).unwrap();
@@ -929,7 +931,7 @@ fn hook_command_quotes_paths_with_spaces_and_preserves_existing_hooks() {
     assert_eq!(arr2.len(), 2);
     assert_eq!(
         arr2[1]["hooks"][0]["command"],
-        "\"C:\\Program Files\\Memory Recall\\mrecall.exe\" hook session-start"
+        "\"C:\\Program Files\\Memory Recall\\mrecall.exe\" hook session-start --agent claude"
     );
 
     set_hook_enabled(&paths, &backups, "claude", false).unwrap();
@@ -3543,4 +3545,130 @@ fn bitter_lesson_l0_prompt_guard_and_windows_native_matching() {
         matched_items.iter().find(|m| m.title == "DBX Note").unwrap().project,
         "dbx"
     );
+}
+
+#[test]
+fn normalize_caller_agent_maps_known_clients() {
+    assert_eq!(normalize_caller_agent(Some("Claude Code"), "cli"), "claude");
+    assert_eq!(normalize_caller_agent(Some("openai-codex"), "mcp"), "codex");
+    assert_eq!(normalize_caller_agent(Some("ZCode CLI"), "cli"), "zcode");
+    assert_eq!(normalize_caller_agent(Some("open-code-desktop"), "mcp"), "opencode");
+    assert_eq!(normalize_caller_agent(Some("Antigravity IDE"), "mcp"), "antigravity");
+    assert_eq!(normalize_caller_agent(Some("orca-agent"), "mcp"), "antigravity");
+    assert_eq!(normalize_caller_agent(Some("DeepSeek Harness"), "cli"), "dsh");
+    assert_eq!(normalize_caller_agent(Some("unknown-tool"), "mcp"), "mcp");
+    assert_eq!(normalize_caller_agent(None, "cli"), "cli");
+    assert_eq!(
+        format_hook_command_for_agent("/opt/My App/mrecall", "session-start", "codex"),
+        "\"/opt/My App/mrecall\" hook session-start --agent codex"
+    );
+}
+
+#[test]
+fn cache_events_summary_aggregates_7d_all_time_tiers_and_agents() {
+    let db = MemoryDb::open_in_memory().unwrap();
+    let (now_iso, now_epoch) = memory_core::now_iso_and_epoch();
+    let old_epoch = now_epoch - 10 * 86_400;
+    let old_iso = "2026-12-01T00:00:00Z";
+
+    db.record_cache_event_at(
+        &NewCacheEvent {
+            tier: "l0".into(),
+            channel: "hook".into(),
+            agent: "claude".into(),
+            project: "alpha".into(),
+            action: "hook:session-start".into(),
+            hit: true,
+            items_returned: 1,
+            tokens_served: 180,
+            latency_ms: 4,
+            detail: "token=sk-1234567890abcdefghijklmnop".into(),
+        },
+        &now_iso,
+        now_epoch - 300,
+    )
+    .unwrap();
+    db.record_cache_event_at(
+        &NewCacheEvent {
+            tier: "l1".into(),
+            channel: "mcp".into(),
+            agent: "claude".into(),
+            project: "alpha".into(),
+            action: "mcp:get_project_context".into(),
+            hit: true,
+            items_returned: 3,
+            tokens_served: 420,
+            latency_ms: 7,
+            detail: "cards=3".into(),
+        },
+        &now_iso,
+        now_epoch - 120,
+    )
+    .unwrap();
+    db.record_cache_event_at(
+        &NewCacheEvent {
+            tier: "l2".into(),
+            channel: "cli".into(),
+            agent: "codex".into(),
+            project: "beta".into(),
+            action: "cli:search".into(),
+            hit: false,
+            items_returned: 0,
+            tokens_served: 0,
+            latency_ms: 9,
+            detail: "q=missing".into(),
+        },
+        &now_iso,
+        now_epoch - 60,
+    )
+    .unwrap();
+    db.record_cache_event_at(
+        &NewCacheEvent {
+            tier: "l0".into(),
+            channel: "hook".into(),
+            agent: "claude".into(),
+            project: "alpha".into(),
+            action: "hook:session-start".into(),
+            hit: true,
+            items_returned: 1,
+            tokens_served: 200,
+            latency_ms: 3,
+            detail: "old hit".into(),
+        },
+        old_iso,
+        old_epoch,
+    )
+    .unwrap();
+
+    let all = db.cache_telemetry_summary(None, 10).unwrap();
+    assert_eq!(all.total_calls_7d, 3);
+    assert_eq!(all.total_hits_7d, 2);
+    assert_eq!(all.total_calls_all, 4);
+    assert_eq!(all.total_hits_all, 3);
+    assert_eq!(all.tokens_served_7d, 600);
+    assert_eq!(all.tiers.len(), 3);
+    assert_eq!(all.tiers[0].tier, "l0");
+    assert_eq!(all.tiers[0].calls_7d, 1);
+    assert_eq!(all.tiers[0].calls_total, 2);
+    assert_eq!(all.tiers[1].tier, "l1");
+    assert_eq!(all.tiers[1].hits_7d, 1);
+    assert_eq!(all.tiers[2].tier, "l2");
+    assert_eq!(all.tiers[2].calls_7d, 1);
+    assert_eq!(all.tiers[2].hits_7d, 0);
+    assert_eq!(all.by_agent[0].agent, "claude");
+    assert_eq!(all.by_agent[0].channels, vec!["hook".to_string(), "mcp".to_string()]);
+    assert_eq!(all.by_agent[0].l0_hits_7d, 1);
+    assert_eq!(all.by_agent[0].l1_hits_7d, 1);
+    assert!(
+        !all.recent_events
+            .iter()
+            .any(|e| e.detail.contains("sk-1234567890abcdefghijklmnop")),
+        "cache event detail must redact secrets"
+    );
+
+    let alpha_only = db.cache_telemetry_summary(Some("alpha"), 10).unwrap();
+    assert_eq!(alpha_only.total_calls_7d, 2);
+    assert_eq!(alpha_only.total_calls_all, 3);
+    assert_eq!(db.clear_cache_events().unwrap(), 4);
+    assert_eq!(db.cache_telemetry_summary(None, 10).unwrap().total_calls_all, 0);
 }
