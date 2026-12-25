@@ -1,0 +1,509 @@
+use std::collections::HashSet;
+
+use rusqlite::{params, OptionalExtension};
+
+use crate::db::MemoryDb;
+use crate::error::{MemoryError, Result};
+use crate::models::{
+    ConflictResolution, HandoffRecord, MemoryInput, MemoryRecord, ProjectContext,
+};
+use crate::redact::redact_secrets;
+use crate::text::{estimate_tokens, now_iso_and_epoch, truncate_chars};
+use crate::tokenizer::tokenize_for_fts;
+
+/// Upsert a memory record directly (without overlap conflict gating).
+pub fn upsert_memory(db: &MemoryDb, input: &MemoryInput) -> Result<MemoryRecord> {
+    let id = input
+        .id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let (now, _) = now_iso_and_epoch();
+    let scope = normalize_scope(&input.scope);
+    let tier = normalize_tier(&input.tier);
+    let status = input
+        .status
+        .as_deref()
+        .map(normalize_status)
+        .unwrap_or_else(|| "active".to_string());
+    let project = if scope == "global" {
+        String::new()
+    } else {
+        input.project.trim().to_string()
+    };
+    let title = input.title.trim().to_string();
+    if title.is_empty() {
+        return Err(MemoryError::InvalidInput("memory title cannot be empty".into()));
+    }
+    let body = redact_secrets(input.body.trim());
+    let summary = if input.summary.trim().is_empty() {
+        truncate_chars(&body.lines().next().unwrap_or(&body), 160)
+    } else {
+        redact_secrets(input.summary.trim())
+    };
+    let token_estimate = estimate_tokens(&format!("{title}\n{summary}\n{body}")) as i64;
+    let invalidated_at: Option<String> = if matches!(status.as_str(), "stale" | "archived") {
+        Some(now.clone())
+    } else {
+        None
+    };
+
+    db.conn().execute(
+        "INSERT INTO memories (
+            id, scope, project, tier, kind, title, summary, body, status,
+            conflict_with_id, auto_load, source_session_id, source_event_id,
+            source_agent, token_estimate, created_at, updated_at, invalidated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16)
+        ON CONFLICT(id) DO UPDATE SET
+            scope = excluded.scope,
+            project = excluded.project,
+            tier = excluded.tier,
+            kind = excluded.kind,
+            title = excluded.title,
+            summary = excluded.summary,
+            body = excluded.body,
+            status = excluded.status,
+            auto_load = excluded.auto_load,
+            source_session_id = COALESCE(excluded.source_session_id, memories.source_session_id),
+            source_event_id = COALESCE(excluded.source_event_id, memories.source_event_id),
+            source_agent = COALESCE(excluded.source_agent, memories.source_agent),
+            token_estimate = excluded.token_estimate,
+            updated_at = excluded.updated_at,
+            invalidated_at = excluded.invalidated_at",
+        params![
+            id,
+            scope,
+            project,
+            tier,
+            input.kind.trim(),
+            title,
+            summary,
+            body,
+            status,
+            if input.auto_load { 1 } else { 0 },
+            input.source_session_id,
+            input.source_event_id,
+            input.source_agent,
+            token_estimate,
+            now,
+            invalidated_at,
+        ],
+    )?;
+
+    get_memory(db, &id)?.ok_or_else(|| MemoryError::NotFound(format!("memory {id}")))
+}
+
+/// Propose a new memory card; detects overlap against existing active memories in the same
+/// scope+project. If overlap >= 0.5 and body differs, records `status = "conflict"` linking
+/// `conflict_with_id`. Otherwise saves as `"pending"` (or caller-requested status).
+pub fn propose_memory(db: &MemoryDb, input: &MemoryInput) -> Result<MemoryRecord> {
+    let scope = normalize_scope(&input.scope);
+    let project = if scope == "global" {
+        String::new()
+    } else {
+        input.project.trim().to_string()
+    };
+    let title = input.title.trim().to_string();
+    if title.is_empty() {
+        return Err(MemoryError::InvalidInput("memory title cannot be empty".into()));
+    }
+    let body = redact_secrets(input.body.trim());
+    let summary = if input.summary.trim().is_empty() {
+        truncate_chars(&body.lines().next().unwrap_or(&body), 160)
+    } else {
+        redact_secrets(input.summary.trim())
+    };
+
+    let existing = list_memories(db, Some(&scope), Some(&project), None, Some("active"))?;
+    let mut conflict_with_id: Option<String> = None;
+    for card in &existing {
+        let overlap = title_overlap_score(&title, &card.title);
+        if overlap >= 0.5 && card.body.trim() != body.trim() {
+            conflict_with_id = Some(card.id.clone());
+            break;
+        }
+    }
+
+    let status = if conflict_with_id.is_some() {
+        "conflict".to_string()
+    } else {
+        input
+            .status
+            .as_deref()
+            .map(normalize_status)
+            .unwrap_or_else(|| "pending".to_string())
+    };
+
+    let id = input
+        .id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let (now, _) = now_iso_and_epoch();
+    let tier = normalize_tier(&input.tier);
+    let token_estimate = estimate_tokens(&format!("{title}\n{summary}\n{body}")) as i64;
+
+    db.conn().execute(
+        "INSERT INTO memories (
+            id, scope, project, tier, kind, title, summary, body, status,
+            conflict_with_id, auto_load, source_session_id, source_event_id,
+            source_agent, token_estimate, created_at, updated_at, invalidated_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, NULL)",
+        params![
+            id,
+            scope,
+            project,
+            tier,
+            input.kind.trim(),
+            title,
+            summary,
+            body,
+            status,
+            conflict_with_id,
+            if input.auto_load { 1 } else { 0 },
+            input.source_session_id,
+            input.source_event_id,
+            input.source_agent,
+            token_estimate,
+            now,
+        ],
+    )?;
+
+    get_memory(db, &id)?.ok_or_else(|| MemoryError::NotFound(format!("memory {id}")))
+}
+
+/// Resolve a conflicting memory proposal (`keep_existing`, `replace`, or `merge`).
+pub fn resolve_conflict(
+    db: &MemoryDb,
+    memory_id: &str,
+    resolution: ConflictResolution,
+    merged_body: Option<&str>,
+) -> Result<MemoryRecord> {
+    let incoming = get_memory(db, memory_id)?
+        .ok_or_else(|| MemoryError::NotFound(format!("memory {memory_id}")))?;
+    let existing_id = incoming.conflict_with_id.clone();
+    let (now, _) = now_iso_and_epoch();
+
+    match resolution {
+        ConflictResolution::KeepExisting => {
+            db.conn().execute(
+                "UPDATE memories SET status = 'archived', invalidated_at = ?2, updated_at = ?2 WHERE id = ?1",
+                params![memory_id, now],
+            )?;
+            if let Some(eid) = existing_id {
+                if let Some(card) = get_memory(db, &eid)? {
+                    return Ok(card);
+                }
+            }
+            get_memory(db, memory_id)?.ok_or_else(|| MemoryError::NotFound(memory_id.to_string()))
+        }
+        ConflictResolution::Replace => {
+            if let Some(eid) = existing_id {
+                db.conn().execute(
+                    "UPDATE memories SET status = 'stale', invalidated_at = ?2, updated_at = ?2 WHERE id = ?1",
+                    params![eid, now],
+                )?;
+            }
+            db.conn().execute(
+                "UPDATE memories SET status = 'active', conflict_with_id = NULL, updated_at = ?2, invalidated_at = NULL WHERE id = ?1",
+                params![memory_id, now],
+            )?;
+            get_memory(db, memory_id)?.ok_or_else(|| MemoryError::NotFound(memory_id.to_string()))
+        }
+        ConflictResolution::Merge => {
+            let target_id = existing_id.unwrap_or_else(|| incoming.id.clone());
+            let target = get_memory(db, &target_id)?
+                .ok_or_else(|| MemoryError::NotFound(format!("memory {target_id}")))?;
+            let new_body = match merged_body.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(b) => redact_secrets(b),
+                None => {
+                    if target_id == incoming.id {
+                        incoming.body.clone()
+                    } else {
+                        redact_secrets(&format!("{}\n\n---\n\n{}", target.body.trim(), incoming.body.trim()))
+                    }
+                }
+            };
+            let new_summary = truncate_chars(&new_body.lines().next().unwrap_or(&new_body), 160);
+            let tok = estimate_tokens(&format!("{}\n{}\n{}", target.title, new_summary, new_body)) as i64;
+            db.conn().execute(
+                "UPDATE memories
+                 SET body = ?2, summary = ?3, token_estimate = ?4, status = 'active',
+                     conflict_with_id = NULL, updated_at = ?5, invalidated_at = NULL
+                 WHERE id = ?1",
+                params![target_id, new_body, new_summary, tok, now],
+            )?;
+            if target_id != incoming.id {
+                db.conn().execute(
+                    "UPDATE memories SET status = 'archived', invalidated_at = ?2, updated_at = ?2 WHERE id = ?1",
+                    params![incoming.id, now],
+                )?;
+            }
+            get_memory(db, &target_id)?.ok_or_else(|| MemoryError::NotFound(target_id))
+        }
+    }
+}
+
+pub fn approve_memory(db: &MemoryDb, memory_id: &str) -> Result<MemoryRecord> {
+    let (now, _) = now_iso_and_epoch();
+    let rows = db.conn().execute(
+        "UPDATE memories SET status = 'active', conflict_with_id = NULL, invalidated_at = NULL, updated_at = ?2 WHERE id = ?1",
+        params![memory_id, now],
+    )?;
+    if rows == 0 {
+        return Err(MemoryError::NotFound(format!("memory {memory_id}")));
+    }
+    get_memory(db, memory_id)?.ok_or_else(|| MemoryError::NotFound(memory_id.to_string()))
+}
+
+pub fn invalidate_memory(db: &MemoryDb, memory_id: &str) -> Result<MemoryRecord> {
+    let (now, _) = now_iso_and_epoch();
+    let rows = db.conn().execute(
+        "UPDATE memories SET status = 'stale', invalidated_at = ?2, updated_at = ?2 WHERE id = ?1",
+        params![memory_id, now],
+    )?;
+    if rows == 0 {
+        return Err(MemoryError::NotFound(format!("memory {memory_id}")));
+    }
+    get_memory(db, memory_id)?.ok_or_else(|| MemoryError::NotFound(memory_id.to_string()))
+}
+
+pub fn archive_memory(db: &MemoryDb, memory_id: &str) -> Result<MemoryRecord> {
+    let (now, _) = now_iso_and_epoch();
+    let rows = db.conn().execute(
+        "UPDATE memories SET status = 'archived', invalidated_at = ?2, updated_at = ?2 WHERE id = ?1",
+        params![memory_id, now],
+    )?;
+    if rows == 0 {
+        return Err(MemoryError::NotFound(format!("memory {memory_id}")));
+    }
+    get_memory(db, memory_id)?.ok_or_else(|| MemoryError::NotFound(memory_id.to_string()))
+}
+
+pub fn delete_memory(db: &MemoryDb, memory_id: &str) -> Result<bool> {
+    let rows = db
+        .conn()
+        .execute("DELETE FROM memories WHERE id = ?1", params![memory_id])?;
+    Ok(rows > 0)
+}
+
+pub fn get_memory(db: &MemoryDb, memory_id: &str) -> Result<Option<MemoryRecord>> {
+    db.conn()
+        .query_row(
+            "SELECT id, scope, project, tier, kind, title, summary, body, status,
+                    conflict_with_id, auto_load, source_session_id, source_event_id,
+                    source_agent, token_estimate, created_at, updated_at, invalidated_at
+             FROM memories WHERE id = ?1",
+            params![memory_id],
+            map_memory_row,
+        )
+        .optional()
+        .map_err(Into::into)
+}
+
+pub fn list_memories(
+    db: &MemoryDb,
+    scope: Option<&str>,
+    project: Option<&str>,
+    tier: Option<&str>,
+    status: Option<&str>,
+) -> Result<Vec<MemoryRecord>> {
+    let mut sql = String::from(
+        "SELECT id, scope, project, tier, kind, title, summary, body, status,
+                conflict_with_id, auto_load, source_session_id, source_event_id,
+                source_agent, token_estimate, created_at, updated_at, invalidated_at
+         FROM memories WHERE 1=1",
+    );
+    let mut params_vec: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(s) = scope.map(str::trim).filter(|s| !s.is_empty()) {
+        params_vec.push(rusqlite::types::Value::Text(normalize_scope(s)));
+        sql.push_str(&format!(" AND scope = ?{}", params_vec.len()));
+    }
+    if let Some(p) = project {
+        params_vec.push(rusqlite::types::Value::Text(p.trim().to_string()));
+        sql.push_str(&format!(" AND project = ?{}", params_vec.len()));
+    }
+    if let Some(t) = tier.map(str::trim).filter(|s| !s.is_empty()) {
+        params_vec.push(rusqlite::types::Value::Text(normalize_tier(t)));
+        sql.push_str(&format!(" AND tier = ?{}", params_vec.len()));
+    }
+    if let Some(st) = status.map(str::trim).filter(|s| !s.is_empty()) {
+        params_vec.push(rusqlite::types::Value::Text(normalize_status(st)));
+        sql.push_str(&format!(" AND status = ?{}", params_vec.len()));
+    }
+    sql.push_str(" ORDER BY auto_load DESC, updated_at DESC");
+
+    let mut stmt = db.conn().prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(params_vec), map_memory_row)?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+pub fn read_l0(db: &MemoryDb, project: &str) -> Result<Option<MemoryRecord>> {
+    list_memories(db, Some("project"), Some(project), Some("l0"), Some("active"))
+        .map(|mut v| v.drain(..).next())
+}
+
+pub fn write_l0(db: &MemoryDb, project: &str, body: &str, source_agent: Option<&str>) -> Result<MemoryRecord> {
+    let existing = read_l0(db, project)?;
+    let input = MemoryInput {
+        id: existing.map(|m| m.id),
+        scope: "project".to_string(),
+        project: project.to_string(),
+        tier: "l0".to_string(),
+        kind: "brief".to_string(),
+        title: format!("{project} Project Brief"),
+        summary: truncate_chars(body.trim(), 160),
+        body: body.to_string(),
+        status: Some("active".to_string()),
+        auto_load: true,
+        source_session_id: None,
+        source_event_id: None,
+        source_agent: source_agent.map(str::to_string),
+    };
+    upsert_memory(db, &input)
+}
+
+/// Aggregate project context within a token budget: global preferences, project L0 brief,
+/// active handoff, and budget-trimmed L1 cards plus pending/conflict counts.
+pub fn get_project_context(
+    db: &MemoryDb,
+    project: &str,
+    budget_tokens: usize,
+) -> Result<ProjectContext> {
+    let budget = budget_tokens.max(200);
+    let global_preferences = list_memories(db, Some("global"), None, None, Some("active"))?;
+    let l0_summary = read_l0(db, project)?;
+    let active_handoff: Option<HandoffRecord> = db
+        .conn()
+        .query_row(
+            "SELECT id, project, title, mode, target_agent, source_session_ids_json,
+                    selected_memory_ids_json, content_md, resume_command, backup_path,
+                    is_active_next, created_at
+             FROM handoffs
+             WHERE project = ?1 AND is_active_next = 1
+             ORDER BY created_at DESC LIMIT 1",
+            params![project],
+            crate::transfer::map_handoff_row,
+        )
+        .optional()?;
+
+    let mut total_tokens = 0usize;
+    let mut kept_globals = Vec::new();
+    for g in global_preferences {
+        let tok = g.token_estimate.max(1) as usize;
+        if total_tokens + tok <= budget || kept_globals.is_empty() {
+            total_tokens += tok;
+            kept_globals.push(g);
+        }
+    }
+    if let Some(ref l0) = l0_summary {
+        total_tokens += l0.token_estimate.max(1) as usize;
+    }
+    if let Some(ref ho) = active_handoff {
+        total_tokens += estimate_tokens(&ho.content_md);
+    }
+
+    let all_l1 = list_memories(db, Some("project"), Some(project), Some("l1"), Some("active"))?;
+    let mut l1_cards = Vec::new();
+    let mut truncated_cards = 0usize;
+    for card in all_l1 {
+        let tok = card.token_estimate.max(1) as usize;
+        if total_tokens + tok <= budget {
+            total_tokens += tok;
+            l1_cards.push(card);
+        } else {
+            truncated_cards += 1;
+        }
+    }
+
+    let (pending_count, conflict_count): (i64, i64) = db.conn().query_row(
+        "SELECT
+            COUNT(CASE WHEN status = 'pending' THEN 1 END),
+            COUNT(CASE WHEN status = 'conflict' THEN 1 END)
+         FROM memories WHERE scope = 'project' AND project = ?1",
+        params![project],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+
+    Ok(ProjectContext {
+        project: project.to_string(),
+        global_preferences: kept_globals,
+        l0_summary,
+        active_handoff,
+        l1_cards,
+        pending_count: pending_count as usize,
+        conflict_count: conflict_count as usize,
+        budget_tokens: budget,
+        total_tokens,
+        truncated_cards,
+    })
+}
+
+fn title_overlap_score(a: &str, b: &str) -> f64 {
+    let ta: HashSet<String> = tokenize_for_fts(a)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let tb: HashSet<String> = tokenize_for_fts(b)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    if ta.is_empty() || tb.is_empty() {
+        return 0.0;
+    }
+    let inter = ta.intersection(&tb).count() as f64;
+    let union = ta.union(&tb).count() as f64;
+    if union == 0.0 {
+        0.0
+    } else {
+        inter / union
+    }
+}
+
+fn normalize_scope(s: &str) -> String {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "global" => "global".to_string(),
+        _ => "project".to_string(),
+    }
+}
+
+fn normalize_tier(s: &str) -> String {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "l0" => "l0".to_string(),
+        _ => "l1".to_string(),
+    }
+}
+
+fn normalize_status(s: &str) -> String {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "active" | "pending" | "conflict" | "stale" | "archived" => s.trim().to_ascii_lowercase(),
+        _ => "pending".to_string(),
+    }
+}
+
+fn map_memory_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRecord> {
+    Ok(MemoryRecord {
+        id: row.get(0)?,
+        scope: row.get(1)?,
+        project: row.get(2)?,
+        tier: row.get(3)?,
+        kind: row.get(4)?,
+        title: row.get(5)?,
+        summary: row.get(6)?,
+        body: row.get(7)?,
+        status: row.get(8)?,
+        conflict_with_id: row.get(9)?,
+        auto_load: row.get::<_, i64>(10)? != 0,
+        source_session_id: row.get(11)?,
+        source_event_id: row.get(12)?,
+        source_agent: row.get(13)?,
+        token_estimate: row.get(14)?,
+        created_at: row.get(15)?,
+        updated_at: row.get(16)?,
+        invalidated_at: row.get(17)?,
+    })
+}

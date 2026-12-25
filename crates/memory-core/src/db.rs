@@ -1,0 +1,1042 @@
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::config::{backup_file, MemoryHome};
+use crate::error::{MemoryError, Result};
+use crate::models::{
+    EventRecord, McpTraceRecord, NewEvent, OverviewStats, ProjectSummary, RegisteredSourceRecord,
+    SearchHit, SearchQuery, SessionDetail, SessionFilter, SessionRecord, SourceKind, SourceStats,
+    WatermarkRecord,
+};
+use crate::text::{now_iso_and_epoch, snippet_around, truncate_chars};
+use crate::tokenizer::{build_fts_query, tokenize_for_fts};
+
+pub struct MemoryDb {
+    conn: Connection,
+    path: Option<PathBuf>,
+}
+
+impl MemoryDb {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(&path)?;
+        let db = Self {
+            conn,
+            path: Some(path),
+        };
+        db.init_pragmas_and_schema()?;
+        Ok(db)
+    }
+
+    pub fn open_home(home: &MemoryHome) -> Result<Self> {
+        home.ensure_dirs()?;
+        Self::open(home.db_path())
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        let db = Self { conn, path: None };
+        db.init_pragmas_and_schema()?;
+        Ok(db)
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    fn init_pragmas_and_schema(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA foreign_keys = ON;
+             PRAGMA synchronous = NORMAL;",
+        )?;
+
+        self.conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_uid TEXT NOT NULL UNIQUE,
+                source TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                project TEXT NOT NULL,
+                project_path TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                raw_tool_summary TEXT NOT NULL DEFAULT '',
+                ts TEXT NOT NULL,
+                ts_epoch INTEGER NOT NULL,
+                search_text TEXT NOT NULL,
+                search_title TEXT NOT NULL,
+                meta_json TEXT NOT NULL DEFAULT '{}'
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id, ts_epoch, id);
+            CREATE INDEX IF NOT EXISTS idx_events_project_ts ON events(project, ts_epoch DESC);
+            CREATE INDEX IF NOT EXISTS idx_events_source_ts ON events(source, ts_epoch DESC);
+            CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts_epoch DESC);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+                search_text,
+                search_title,
+                project,
+                content='events',
+                content_rowid='id',
+                tokenize='unicode61 remove_diacritics 2'
+            );
+
+            CREATE TRIGGER IF NOT EXISTS events_ai AFTER INSERT ON events BEGIN
+                INSERT INTO events_fts(rowid, search_text, search_title, project)
+                VALUES (new.id, new.search_text, new.search_title, new.project);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS events_ad AFTER DELETE ON events BEGIN
+                INSERT INTO events_fts(events_fts, rowid, search_text, search_title, project)
+                VALUES ('delete', old.id, old.search_text, old.search_title, old.project);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS events_au AFTER UPDATE ON events BEGIN
+                INSERT INTO events_fts(events_fts, rowid, search_text, search_title, project)
+                VALUES ('delete', old.id, old.search_text, old.search_title, old.project);
+                INSERT INTO events_fts(rowid, search_text, search_title, project)
+                VALUES (new.id, new.search_text, new.search_title, new.project);
+            END;
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                session_id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                project TEXT NOT NULL,
+                project_path TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                summary TEXT NOT NULL DEFAULT '',
+                first_ts TEXT NOT NULL,
+                last_ts TEXT NOT NULL,
+                last_ts_epoch INTEGER NOT NULL,
+                turn_count INTEGER NOT NULL DEFAULT 0,
+                event_count INTEGER NOT NULL DEFAULT 0,
+                is_starred INTEGER NOT NULL DEFAULT 0,
+                is_private INTEGER NOT NULL DEFAULT 0,
+                origin_path TEXT NOT NULL DEFAULT '',
+                tags_json TEXT NOT NULL DEFAULT '[]'
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sessions_last_ts ON sessions(last_ts_epoch DESC);
+            CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project, last_ts_epoch DESC);
+            CREATE INDEX IF NOT EXISTS idx_sessions_source ON sessions(source, last_ts_epoch DESC);
+
+            CREATE TABLE IF NOT EXISTS watermarks (
+                source_key TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                path TEXT NOT NULL,
+                mtime INTEGER NOT NULL DEFAULT 0,
+                size INTEGER NOT NULL DEFAULT 0,
+                byte_offset INTEGER NOT NULL DEFAULT 0,
+                last_rowid INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS memories (
+                id TEXT PRIMARY KEY,
+                scope TEXT NOT NULL DEFAULT 'project',
+                project TEXT NOT NULL DEFAULT '',
+                tier TEXT NOT NULL DEFAULT 'l1',
+                kind TEXT NOT NULL DEFAULT 'decision',
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                conflict_with_id TEXT,
+                auto_load INTEGER NOT NULL DEFAULT 0,
+                source_session_id TEXT,
+                source_event_id INTEGER,
+                source_agent TEXT,
+                token_estimate INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                invalidated_at TEXT
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_memories_scope_proj ON memories(scope, project, status, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS handoffs (
+                id TEXT PRIMARY KEY,
+                project TEXT NOT NULL,
+                title TEXT NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'selective_handoff',
+                target_agent TEXT NOT NULL,
+                source_session_ids_json TEXT NOT NULL DEFAULT '[]',
+                selected_memory_ids_json TEXT NOT NULL DEFAULT '[]',
+                content_md TEXT NOT NULL,
+                resume_command TEXT NOT NULL DEFAULT '',
+                backup_path TEXT,
+                is_active_next INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_handoffs_project ON handoffs(project, is_active_next DESC, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS registered_sources (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                path TEXT NOT NULL UNIQUE,
+                format TEXT NOT NULL DEFAULT 'jsonl',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_synced_at TEXT,
+                event_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS mcp_traces (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                tool_name TEXT NOT NULL,
+                project TEXT,
+                args_json TEXT NOT NULL DEFAULT '{}',
+                result_summary TEXT NOT NULL DEFAULT '',
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                is_error INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_mcp_traces_created ON mcp_traces(id DESC);
+            ",
+        )?;
+        Ok(())
+    }
+
+    /// Insert a single event via `INSERT OR IGNORE`, returning `true` if newly inserted.
+    pub fn insert_event(&self, ev: &NewEvent) -> Result<bool> {
+        let search_text = if ev.raw_tool_summary.is_empty() {
+            tokenize_for_fts(&ev.content)
+        } else {
+            tokenize_for_fts(&format!("{} {}", ev.content, ev.raw_tool_summary))
+        };
+        let search_title = tokenize_for_fts(&ev.title);
+
+        let rows = self.conn.execute(
+            "INSERT OR IGNORE INTO events (
+                event_uid, source, session_id, project, project_path, title, role,
+                content, raw_tool_summary, ts, ts_epoch, search_text, search_title, meta_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                ev.event_uid,
+                ev.source,
+                ev.session_id,
+                ev.project,
+                ev.project_path,
+                ev.title,
+                ev.role,
+                ev.content,
+                ev.raw_tool_summary,
+                ev.ts,
+                ev.ts_epoch,
+                search_text,
+                search_title,
+                ev.meta_json,
+            ],
+        )?;
+        Ok(rows > 0)
+    }
+
+    /// Batch-insert events inside a single transaction and refresh affected session rollups.
+    /// Returns `(inserted_count, ignored_count)`.
+    pub fn insert_events_batch(&self, events: &[NewEvent]) -> Result<(usize, usize)> {
+        if events.is_empty() {
+            return Ok((0, 0));
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut inserted = 0usize;
+        let mut ignored = 0usize;
+        let mut touched_sessions: BTreeSet<(String, String)> = BTreeSet::new();
+
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR IGNORE INTO events (
+                    event_uid, source, session_id, project, project_path, title, role,
+                    content, raw_tool_summary, ts, ts_epoch, search_text, search_title, meta_json
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            )?;
+
+            for ev in events {
+                let search_text = if ev.raw_tool_summary.is_empty() {
+                    tokenize_for_fts(&ev.content)
+                } else {
+                    tokenize_for_fts(&format!("{} {}", ev.content, ev.raw_tool_summary))
+                };
+                let search_title = tokenize_for_fts(&ev.title);
+
+                let rows = stmt.execute(params![
+                    ev.event_uid,
+                    ev.source,
+                    ev.session_id,
+                    ev.project,
+                    ev.project_path,
+                    ev.title,
+                    ev.role,
+                    ev.content,
+                    ev.raw_tool_summary,
+                    ev.ts,
+                    ev.ts_epoch,
+                    search_text,
+                    search_title,
+                    ev.meta_json,
+                ])?;
+                if rows > 0 {
+                    inserted += 1;
+                    touched_sessions.insert((ev.session_id.clone(), ev.origin_path.clone()));
+                } else {
+                    ignored += 1;
+                }
+            }
+        }
+
+        for (sid, origin_path) in &touched_sessions {
+            Self::refresh_session_rollup_with_conn(&tx, sid, origin_path)?;
+        }
+
+        tx.commit()?;
+        Ok((inserted, ignored))
+    }
+
+    pub fn refresh_session_rollup(&self, session_id: &str, origin_path: &str) -> Result<()> {
+        Self::refresh_session_rollup_with_conn(&self.conn, session_id, origin_path)
+    }
+
+    fn refresh_session_rollup_with_conn(
+        conn: &Connection,
+        session_id: &str,
+        origin_path: &str,
+    ) -> Result<()> {
+        let stats: Option<(String, String, String, String, String, i64, i64, i64)> = conn
+            .query_row(
+                "SELECT
+                    source,
+                    project,
+                    project_path,
+                    MIN(ts),
+                    MAX(ts),
+                    MAX(ts_epoch),
+                    COUNT(*),
+                    SUM(CASE WHEN role IN ('user', 'assistant') THEN 1 ELSE 0 END)
+                 FROM events WHERE session_id = ?1",
+                params![session_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        let Some((source, project, project_path, first_ts, last_ts, last_ts_epoch, event_count, turn_count)) = stats else {
+            return Ok(());
+        };
+        if event_count == 0 {
+            return Ok(());
+        }
+
+        let explicit_title: Option<String> = conn
+            .query_row(
+                "SELECT title FROM events
+                 WHERE session_id = ?1 AND title != ''
+                 ORDER BY id DESC LIMIT 1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let first_user_content: Option<String> = conn
+            .query_row(
+                "SELECT content FROM events
+                 WHERE session_id = ?1 AND role = 'user' AND TRIM(content) != ''
+                 ORDER BY ts_epoch ASC, id ASC LIMIT 1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let last_summary_content: Option<String> = conn
+            .query_row(
+                "SELECT content FROM events
+                 WHERE session_id = ?1 AND role IN ('assistant', 'user') AND TRIM(content) != ''
+                 ORDER BY ts_epoch DESC, id DESC LIMIT 1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let title = explicit_title
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| {
+                first_user_content
+                    .as_deref()
+                    .map(|s| truncate_chars(&s.lines().next().unwrap_or(s).trim(), 72))
+            })
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| format!("{} session", source));
+
+        let summary = last_summary_content
+            .or(first_user_content)
+            .map(|s| truncate_chars(&s.split_whitespace().collect::<Vec<_>>().join(" "), 160))
+            .unwrap_or_default();
+
+        conn.execute(
+            "INSERT INTO sessions (
+                session_id, source, project, project_path, title, summary,
+                first_ts, last_ts, last_ts_epoch, turn_count, event_count,
+                is_starred, is_private, origin_path, tags_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, 0, ?12, '[]')
+            ON CONFLICT(session_id) DO UPDATE SET
+                project = CASE WHEN excluded.project != '' THEN excluded.project ELSE sessions.project END,
+                project_path = CASE WHEN excluded.project_path != '' THEN excluded.project_path ELSE sessions.project_path END,
+                title = CASE WHEN excluded.title != '' THEN excluded.title ELSE sessions.title END,
+                summary = CASE WHEN excluded.summary != '' THEN excluded.summary ELSE sessions.summary END,
+                first_ts = excluded.first_ts,
+                last_ts = excluded.last_ts,
+                last_ts_epoch = excluded.last_ts_epoch,
+                turn_count = excluded.turn_count,
+                event_count = excluded.event_count,
+                origin_path = CASE WHEN excluded.origin_path != '' THEN excluded.origin_path ELSE sessions.origin_path END",
+            params![
+                session_id,
+                source,
+                project,
+                project_path,
+                title,
+                summary,
+                first_ts,
+                last_ts,
+                last_ts_epoch,
+                turn_count,
+                event_count,
+                origin_path,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn search_events(&self, q: &SearchQuery) -> Result<Vec<SearchHit>> {
+        let limit = q.limit.unwrap_or(50).clamp(1, 500) as i64;
+        let fts_match = build_fts_query(&q.text);
+
+        let mut sql = String::new();
+        let mut param_values: Vec<rusqlite::types::Value> = Vec::new();
+
+        if let Some(ref fts) = fts_match {
+            sql.push_str(
+                "SELECT
+                    e.id, e.event_uid, e.session_id, e.source, e.project, e.project_path,
+                    COALESCE(NULLIF(s.title, ''), e.title), e.role, e.content, e.ts, e.ts_epoch,
+                    bm25(events_fts, 1.0, 3.0, 0.5) AS rank_score,
+                    COALESCE(s.is_starred, 0)
+                 FROM events_fts
+                 JOIN events e ON e.id = events_fts.rowid
+                 LEFT JOIN sessions s ON s.session_id = e.session_id
+                 WHERE events_fts MATCH ?1",
+            );
+            param_values.push(rusqlite::types::Value::Text(fts.clone()));
+        } else {
+            sql.push_str(
+                "SELECT
+                    e.id, e.event_uid, e.session_id, e.source, e.project, e.project_path,
+                    COALESCE(NULLIF(s.title, ''), e.title), e.role, e.content, e.ts, e.ts_epoch,
+                    0.0 AS rank_score,
+                    COALESCE(s.is_starred, 0)
+                 FROM events e
+                 LEFT JOIN sessions s ON s.session_id = e.session_id
+                 WHERE 1=1",
+            );
+        }
+
+        if !q.include_private {
+            sql.push_str(" AND COALESCE(s.is_private, 0) = 0");
+        }
+        if let Some(ref src) = q.source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            param_values.push(rusqlite::types::Value::Text(src.to_ascii_lowercase()));
+            sql.push_str(&format!(" AND e.source = ?{}", param_values.len()));
+        }
+        if let Some(ref proj) = q.project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            param_values.push(rusqlite::types::Value::Text((*proj).to_string()));
+            sql.push_str(&format!(" AND e.project = ?{}", param_values.len()));
+        }
+        if let Some(ref role) = q.role.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            param_values.push(rusqlite::types::Value::Text(role.to_ascii_lowercase()));
+            sql.push_str(&format!(" AND e.role = ?{}", param_values.len()));
+        }
+        if let Some(since) = q.since_epoch {
+            param_values.push(rusqlite::types::Value::Integer(since));
+            sql.push_str(&format!(" AND e.ts_epoch >= ?{}", param_values.len()));
+        }
+        if let Some(until) = q.until_epoch {
+            param_values.push(rusqlite::types::Value::Integer(until));
+            sql.push_str(&format!(" AND e.ts_epoch <= ?{}", param_values.len()));
+        }
+
+        if fts_match.is_some() {
+            sql.push_str(" ORDER BY rank_score ASC, e.ts_epoch DESC");
+        } else {
+            sql.push_str(" ORDER BY e.ts_epoch DESC, e.id DESC");
+        }
+        param_values.push(rusqlite::types::Value::Integer(limit));
+        sql.push_str(&format!(" LIMIT ?{}", param_values.len()));
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(param_values), |row| {
+            let content: String = row.get(8)?;
+            let snippet = snippet_around(&content, &q.text, 180);
+            let raw_score: f64 = row.get(11)?;
+            Ok(SearchHit {
+                event_id: row.get(0)?,
+                event_uid: row.get(1)?,
+                session_id: row.get(2)?,
+                source: row.get(3)?,
+                project: row.get(4)?,
+                project_path: row.get(5)?,
+                title: row.get(6)?,
+                role: row.get(7)?,
+                snippet,
+                content,
+                ts: row.get(9)?,
+                ts_epoch: row.get(10)?,
+                score: -raw_score,
+                is_starred: row.get::<_, i64>(12)? != 0,
+            })
+        })?;
+
+        let mut hits = Vec::new();
+        for r in rows {
+            hits.push(r?);
+        }
+        Ok(hits)
+    }
+
+    pub fn list_sessions(&self, filter: &SessionFilter) -> Result<Vec<SessionRecord>> {
+        let limit = filter.limit.unwrap_or(100).clamp(1, 1000) as i64;
+        let offset = filter.offset.unwrap_or(0) as i64;
+        let mut param_values: Vec<rusqlite::types::Value> = Vec::new();
+
+        let mut sql = String::from(
+            "SELECT session_id, source, project, project_path, title, summary,
+                    first_ts, last_ts, last_ts_epoch, turn_count, event_count,
+                    is_starred, is_private, origin_path, tags_json
+             FROM sessions WHERE 1=1",
+        );
+
+        if !filter.include_private {
+            sql.push_str(" AND is_private = 0");
+        }
+        if filter.starred_only {
+            sql.push_str(" AND is_starred = 1");
+        }
+        if let Some(ref src) = filter.source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            param_values.push(rusqlite::types::Value::Text(src.to_ascii_lowercase()));
+            sql.push_str(&format!(" AND source = ?{}", param_values.len()));
+        }
+        if let Some(ref proj) = filter.project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            param_values.push(rusqlite::types::Value::Text((*proj).to_string()));
+            sql.push_str(&format!(" AND project = ?{}", param_values.len()));
+        }
+        if let Some(since) = filter.since_epoch {
+            param_values.push(rusqlite::types::Value::Integer(since));
+            sql.push_str(&format!(" AND last_ts_epoch >= ?{}", param_values.len()));
+        }
+        if let Some(until) = filter.until_epoch {
+            param_values.push(rusqlite::types::Value::Integer(until));
+            sql.push_str(&format!(" AND last_ts_epoch <= ?{}", param_values.len()));
+        }
+        if let Some(q) = filter.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(fts) = build_fts_query(q) {
+                param_values.push(rusqlite::types::Value::Text(fts));
+                sql.push_str(&format!(
+                    " AND session_id IN (
+                        SELECT DISTINCT e.session_id FROM events_fts
+                        JOIN events e ON e.id = events_fts.rowid
+                        WHERE events_fts MATCH ?{}
+                    )",
+                    param_values.len()
+                ));
+            }
+        }
+
+        param_values.push(rusqlite::types::Value::Integer(limit));
+        let limit_idx = param_values.len();
+        param_values.push(rusqlite::types::Value::Integer(offset));
+        let offset_idx = param_values.len();
+        sql.push_str(&format!(
+            " ORDER BY is_starred DESC, last_ts_epoch DESC LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
+        ));
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(param_values), Self::map_session_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_session_detail(&self, session_id: &str, max_events: usize) -> Result<Option<SessionDetail>> {
+        let session = self
+            .conn
+            .query_row(
+                "SELECT session_id, source, project, project_path, title, summary,
+                        first_ts, last_ts, last_ts_epoch, turn_count, event_count,
+                        is_starred, is_private, origin_path, tags_json
+                 FROM sessions WHERE session_id = ?1",
+                params![session_id],
+                Self::map_session_row,
+            )
+            .optional()?;
+
+        let Some(session) = session else {
+            return Ok(None);
+        };
+
+        let limit = max_events.clamp(1, 5000) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, event_uid, source, session_id, project, project_path, title, role,
+                    content, raw_tool_summary, ts, ts_epoch, meta_json
+             FROM events WHERE session_id = ?1
+             ORDER BY ts_epoch ASC, id ASC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![session_id, limit], |row| {
+            Ok(EventRecord {
+                id: row.get(0)?,
+                event_uid: row.get(1)?,
+                source: row.get(2)?,
+                session_id: row.get(3)?,
+                project: row.get(4)?,
+                project_path: row.get(5)?,
+                title: row.get(6)?,
+                role: row.get(7)?,
+                content: row.get(8)?,
+                raw_tool_summary: row.get(9)?,
+                ts: row.get(10)?,
+                ts_epoch: row.get(11)?,
+                meta_json: row.get(12)?,
+            })
+        })?;
+        let mut events = Vec::new();
+        for r in rows {
+            events.push(r?);
+        }
+        Ok(Some(SessionDetail { session, events }))
+    }
+
+    pub fn set_session_starred(&self, session_id: &str, starred: bool) -> Result<bool> {
+        let rows = self.conn.execute(
+            "UPDATE sessions SET is_starred = ?2 WHERE session_id = ?1",
+            params![session_id, if starred { 1 } else { 0 }],
+        )?;
+        Ok(rows > 0)
+    }
+
+    pub fn set_session_private(&self, session_id: &str, is_private: bool) -> Result<bool> {
+        let rows = self.conn.execute(
+            "UPDATE sessions SET is_private = ?2 WHERE session_id = ?1",
+            params![session_id, if is_private { 1 } else { 0 }],
+        )?;
+        Ok(rows > 0)
+    }
+
+    pub fn set_session_tags(&self, session_id: &str, tags: &[String]) -> Result<bool> {
+        let json = serde_json::to_string(tags)?;
+        let rows = self.conn.execute(
+            "UPDATE sessions SET tags_json = ?2 WHERE session_id = ?1",
+            params![session_id, json],
+        )?;
+        Ok(rows > 0)
+    }
+
+    pub fn list_projects(&self) -> Result<Vec<ProjectSummary>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT
+                project,
+                COALESCE(MAX(NULLIF(project_path, '')), ''),
+                COUNT(*),
+                COALESCE(SUM(event_count), 0),
+                MAX(last_ts),
+                MAX(last_ts_epoch),
+                GROUP_CONCAT(DISTINCT source)
+             FROM sessions
+             WHERE project != ''
+             GROUP BY project
+             ORDER BY MAX(last_ts_epoch) DESC",
+        )?;
+
+        let rows = stmt.query_map([], |row| {
+            let sources_csv: Option<String> = row.get(6)?;
+            let sources = sources_csv
+                .unwrap_or_default()
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect();
+            Ok(ProjectSummary {
+                project: row.get(0)?,
+                project_path: row.get(1)?,
+                session_count: row.get(2)?,
+                event_count: row.get(3)?,
+                memory_count: 0,
+                pending_count: 0,
+                conflict_count: 0,
+                last_ts: row.get(4)?,
+                last_ts_epoch: row.get(5)?,
+                sources,
+            })
+        })?;
+
+        let mut projects: Vec<ProjectSummary> = Vec::new();
+        for r in rows {
+            projects.push(r?);
+        }
+
+        for proj in &mut projects {
+            let (mem_cnt, pending_cnt, conflict_cnt): (i64, i64, i64) = self.conn.query_row(
+                "SELECT
+                    COUNT(CASE WHEN status = 'active' THEN 1 END),
+                    COUNT(CASE WHEN status = 'pending' THEN 1 END),
+                    COUNT(CASE WHEN status = 'conflict' THEN 1 END)
+                 FROM memories WHERE scope = 'project' AND project = ?1",
+                params![proj.project],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            proj.memory_count = mem_cnt;
+            proj.pending_count = pending_cnt;
+            proj.conflict_count = conflict_cnt;
+        }
+        Ok(projects)
+    }
+
+    pub fn list_sources(&self) -> Result<Vec<SourceStats>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT source, COUNT(*), COALESCE(SUM(event_count), 0), MAX(last_ts), MAX(last_ts_epoch)
+             FROM sessions
+             GROUP BY source
+             ORDER BY COALESCE(SUM(event_count), 0) DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let source: String = row.get(0)?;
+            let display_name = SourceKind::parse(&source)
+                .map(|k| k.display_name().to_string())
+                .unwrap_or_else(|| source.clone());
+            Ok(SourceStats {
+                source,
+                display_name,
+                session_count: row.get(1)?,
+                event_count: row.get(2)?,
+                last_ts: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                last_ts_epoch: row.get::<_, Option<i64>>(4)?.unwrap_or(0),
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn overview_stats(&self) -> Result<OverviewStats> {
+        let (total_sessions, private_sessions, total_projects): (i64, i64, i64) =
+            self.conn.query_row(
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_private = 1 THEN 1 ELSE 0 END), 0), COUNT(DISTINCT project)
+                 FROM sessions",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+        let total_events: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM events", [], |row| row.get(0))?;
+        let (total_memories, pending_memories, conflict_memories): (i64, i64, i64) =
+            self.conn.query_row(
+                "SELECT
+                    COUNT(CASE WHEN status = 'active' THEN 1 END),
+                    COUNT(CASE WHEN status = 'pending' THEN 1 END),
+                    COUNT(CASE WHEN status = 'conflict' THEN 1 END)
+                 FROM memories",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+        let total_handoffs: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM handoffs", [], |row| row.get(0))?;
+        let last_sync_at: Option<String> = self
+            .conn
+            .query_row("SELECT MAX(updated_at) FROM watermarks", [], |row| row.get(0))
+            .optional()?
+            .flatten();
+        let db_size_bytes = self
+            .path
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let sources = self.list_sources()?;
+
+        Ok(OverviewStats {
+            total_sessions,
+            total_events,
+            total_projects,
+            total_memories,
+            pending_memories,
+            conflict_memories,
+            total_handoffs,
+            private_sessions,
+            db_size_bytes,
+            last_sync_at,
+            sources,
+        })
+    }
+
+    pub fn get_watermark(&self, source_key: &str) -> Result<Option<WatermarkRecord>> {
+        self.conn
+            .query_row(
+                "SELECT source_key, source, path, mtime, size, byte_offset, last_rowid, updated_at
+                 FROM watermarks WHERE source_key = ?1",
+                params![source_key],
+                |row| {
+                    Ok(WatermarkRecord {
+                        source_key: row.get(0)?,
+                        source: row.get(1)?,
+                        path: row.get(2)?,
+                        mtime: row.get(3)?,
+                        size: row.get(4)?,
+                        byte_offset: row.get(5)?,
+                        last_rowid: row.get(6)?,
+                        updated_at: row.get(7)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn set_watermark(&self, wm: &WatermarkRecord) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO watermarks (source_key, source, path, mtime, size, byte_offset, last_rowid, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(source_key) DO UPDATE SET
+                mtime = excluded.mtime,
+                size = excluded.size,
+                byte_offset = excluded.byte_offset,
+                last_rowid = excluded.last_rowid,
+                updated_at = excluded.updated_at",
+            params![
+                wm.source_key,
+                wm.source,
+                wm.path,
+                wm.mtime,
+                wm.size,
+                wm.byte_offset,
+                wm.last_rowid,
+                wm.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn register_source(&self, name: &str, path: &str, format: &str) -> Result<RegisteredSourceRecord> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let (now, _) = now_iso_and_epoch();
+        self.conn.execute(
+            "INSERT INTO registered_sources (id, name, path, format, enabled, last_synced_at, event_count, created_at)
+             VALUES (?1, ?2, ?3, ?4, 1, NULL, 0, ?5)
+             ON CONFLICT(path) DO UPDATE SET
+                name = excluded.name,
+                format = excluded.format,
+                enabled = 1",
+            params![id, name, path, format, now],
+        )?;
+        self.conn
+            .query_row(
+                "SELECT id, name, path, format, enabled, last_synced_at, event_count, created_at
+                 FROM registered_sources WHERE path = ?1",
+                params![path],
+                Self::map_registered_source_row,
+            )
+            .map_err(Into::into)
+    }
+
+    pub fn list_registered_sources(&self) -> Result<Vec<RegisteredSourceRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, path, format, enabled, last_synced_at, event_count, created_at
+             FROM registered_sources ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], Self::map_registered_source_row)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn remove_registered_source(&self, id: &str) -> Result<bool> {
+        let rows = self
+            .conn
+            .execute("DELETE FROM registered_sources WHERE id = ?1", params![id])?;
+        Ok(rows > 0)
+    }
+
+    pub fn mark_registered_source_synced(&self, id: &str, added_events: usize) -> Result<()> {
+        let (now, _) = now_iso_and_epoch();
+        self.conn.execute(
+            "UPDATE registered_sources
+             SET last_synced_at = ?2, event_count = event_count + ?3
+             WHERE id = ?1",
+            params![id, now, added_events as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_mcp_trace(
+        &self,
+        tool_name: &str,
+        project: Option<&str>,
+        args_json: &str,
+        result_summary: &str,
+        duration_ms: i64,
+        is_error: bool,
+    ) -> Result<i64> {
+        let (now, _) = now_iso_and_epoch();
+        self.conn.execute(
+            "INSERT INTO mcp_traces (tool_name, project, args_json, result_summary, duration_ms, is_error, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                tool_name,
+                project,
+                args_json,
+                truncate_chars(result_summary, 400),
+                duration_ms,
+                if is_error { 1 } else { 0 },
+                now,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn list_mcp_traces(&self, limit: usize) -> Result<Vec<McpTraceRecord>> {
+        let lim = limit.clamp(1, 500) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, tool_name, project, args_json, result_summary, duration_ms, is_error, created_at
+             FROM mcp_traces ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![lim], |row| {
+            Ok(McpTraceRecord {
+                id: row.get(0)?,
+                tool_name: row.get(1)?,
+                project: row.get(2)?,
+                args_json: row.get(3)?,
+                result_summary: row.get(4)?,
+                duration_ms: row.get(5)?,
+                is_error: row.get::<_, i64>(6)? != 0,
+                created_at: row.get(7)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn clear_mcp_traces(&self) -> Result<usize> {
+        let rows = self.conn.execute("DELETE FROM mcp_traces", [])?;
+        Ok(rows)
+    }
+
+    /// Create a consistent SQLite backup file inside `backups_dir`.
+    pub fn backup_database(&self, backups_dir: &Path, label: &str) -> Result<PathBuf> {
+        let src = self
+            .path
+            .as_ref()
+            .ok_or_else(|| MemoryError::InvalidInput("cannot back up in-memory database".into()))?;
+        self.conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);")?;
+        std::fs::create_dir_all(backups_dir)?;
+        let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+        let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let safe_label: String = label
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let dst = backups_dir.join(format!("{ts}-{safe_label}-{short_id}-memory.db"));
+        // Use VACUUM INTO for a consistent single-file snapshot even under WAL.
+        let escaped = dst.to_string_lossy().replace('\'', "''");
+        if self.conn.execute_batch(&format!("VACUUM INTO '{escaped}';")).is_err() {
+            // Fallback to file copy
+            backup_file(src, backups_dir, label)?
+                .ok_or_else(|| MemoryError::Other("database file missing during backup".into()))
+        } else {
+            Ok(dst)
+        }
+    }
+
+    /// Export sessions, memories, and handoffs as a portable JSON snapshot.
+    pub fn export_snapshot_json(&self, out_path: &Path) -> Result<usize> {
+        let sessions = self.list_sessions(&SessionFilter {
+            include_private: false,
+            limit: Some(1000),
+            ..Default::default()
+        })?;
+        let count = sessions.len();
+        let payload = serde_json::json!({
+            "exported_at": now_iso_and_epoch().0,
+            "stats": self.overview_stats()?,
+            "sessions": sessions,
+            "projects": self.list_projects()?,
+        });
+        let bytes = serde_json::to_vec_pretty(&payload)?;
+        crate::config::atomic_write(out_path, &bytes)?;
+        Ok(count)
+    }
+
+    fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
+        let tags_json: String = row.get(14)?;
+        let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+        Ok(SessionRecord {
+            session_id: row.get(0)?,
+            source: row.get(1)?,
+            project: row.get(2)?,
+            project_path: row.get(3)?,
+            title: row.get(4)?,
+            summary: row.get(5)?,
+            first_ts: row.get(6)?,
+            last_ts: row.get(7)?,
+            last_ts_epoch: row.get(8)?,
+            turn_count: row.get(9)?,
+            event_count: row.get(10)?,
+            is_starred: row.get::<_, i64>(11)? != 0,
+            is_private: row.get::<_, i64>(12)? != 0,
+            origin_path: row.get(13)?,
+            tags,
+        })
+    }
+
+    fn map_registered_source_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RegisteredSourceRecord> {
+        Ok(RegisteredSourceRecord {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            path: row.get(2)?,
+            format: row.get(3)?,
+            enabled: row.get::<_, i64>(4)? != 0,
+            last_synced_at: row.get(5)?,
+            event_count: row.get(6)?,
+            created_at: row.get(7)?,
+        })
+    }
+}

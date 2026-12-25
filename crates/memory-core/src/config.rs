@@ -1,0 +1,205 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{MemoryError, Result};
+
+pub const MEMORY_RECALL_HOME_ENV: &str = "MEMORY_RECALL_HOME";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CustomSourceConfig {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    #[serde(default = "default_source_format")]
+    pub format: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_source_format() -> String {
+    "jsonl".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_sync_interval() -> u64 {
+    120
+}
+
+fn default_context_budget() -> usize {
+    4000
+}
+
+fn default_theme_mode() -> String {
+    "nordic-mist".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiPreferences {
+    #[serde(default = "default_theme_mode")]
+    pub theme: String,
+    #[serde(default = "default_context_budget")]
+    pub context_token_budget: usize,
+    #[serde(default)]
+    pub developer_insights_expanded: bool,
+    #[serde(default)]
+    pub last_selected_project: Option<String>,
+    #[serde(default = "default_true")]
+    pub redact_on_export: bool,
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            theme: default_theme_mode(),
+            context_token_budget: default_context_budget(),
+            developer_insights_expanded: false,
+            last_selected_project: None,
+            redact_on_export: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default)]
+    pub privacy_paused: bool,
+    #[serde(default = "default_true")]
+    pub watch_enabled: bool,
+    #[serde(default = "default_sync_interval")]
+    pub auto_sync_interval_secs: u64,
+    #[serde(default)]
+    pub registered_sources: Vec<CustomSourceConfig>,
+    #[serde(default)]
+    pub ui: UiPreferences,
+    #[serde(default)]
+    pub excluded_projects: Vec<String>,
+    #[serde(default)]
+    pub hook_enabled_agents: Vec<String>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            privacy_paused: false,
+            watch_enabled: true,
+            auto_sync_interval_secs: default_sync_interval(),
+            registered_sources: Vec::new(),
+            ui: UiPreferences::default(),
+            excluded_projects: Vec::new(),
+            hook_enabled_agents: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MemoryHome {
+    root: PathBuf,
+}
+
+impl MemoryHome {
+    /// Resolve `MEMORY_RECALL_HOME` if set and non-empty, otherwise `~/.memory-recall`.
+    pub fn resolve() -> Result<Self> {
+        if let Ok(val) = std::env::var(MEMORY_RECALL_HOME_ENV) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Ok(Self {
+                    root: PathBuf::from(trimmed),
+                });
+            }
+        }
+        let home = dirs::home_dir()
+            .ok_or_else(|| MemoryError::Config("cannot determine user home directory".into()))?;
+        Ok(Self {
+            root: home.join(".memory-recall"),
+        })
+    }
+
+    pub fn from_path(path: impl Into<PathBuf>) -> Self {
+        Self { root: path.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn db_path(&self) -> PathBuf {
+        self.root.join("memory.db")
+    }
+
+    pub fn backups_dir(&self) -> PathBuf {
+        self.root.join("backups")
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        self.root.join("config.json")
+    }
+
+    pub fn exports_dir(&self) -> PathBuf {
+        self.root.join("exports")
+    }
+
+    pub fn ensure_dirs(&self) -> Result<()> {
+        fs::create_dir_all(&self.root)?;
+        fs::create_dir_all(self.backups_dir())?;
+        fs::create_dir_all(self.exports_dir())?;
+        Ok(())
+    }
+
+    pub fn load_config(&self) -> Result<AppConfig> {
+        let path = self.config_path();
+        if !path.exists() {
+            return Ok(AppConfig::default());
+        }
+        let text = fs::read_to_string(&path)?;
+        let cfg: AppConfig = serde_json::from_str(&text)
+            .map_err(|e| MemoryError::Config(format!("failed parsing {}: {e}", path.display())))?;
+        Ok(cfg)
+    }
+
+    pub fn save_config(&self, cfg: &AppConfig) -> Result<()> {
+        self.ensure_dirs()?;
+        let json = serde_json::to_string_pretty(cfg)?;
+        atomic_write(&self.config_path(), json.as_bytes())
+    }
+}
+
+/// Write bytes atomically via sibling temp file + rename.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Create a timestamped backup copy of `src` inside `backups_dir`. Returns `None` if `src` does not exist.
+pub fn backup_file(src: &Path, backups_dir: &Path, label: &str) -> Result<Option<PathBuf>> {
+    if !src.exists() {
+        return Ok(None);
+    }
+    fs::create_dir_all(backups_dir)?;
+    let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    let base = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("backup");
+    let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    let safe_label: String = label
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let dst = backups_dir.join(format!("{ts}-{safe_label}-{short_id}-{base}"));
+    fs::copy(src, &dst)?;
+    Ok(Some(dst))
+}

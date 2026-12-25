@@ -1,0 +1,199 @@
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use serde_json::Value;
+
+use crate::db::MemoryDb;
+use crate::error::Result;
+use crate::models::{AdapterSyncStats, NewEvent, WatermarkRecord};
+use crate::text::{fnv1a_64, now_iso_and_epoch, project_name_from_path, truncate_chars};
+
+pub mod antigravity;
+pub mod claude;
+pub mod codex;
+pub mod dsh;
+pub mod generic;
+pub mod opencode;
+pub mod zcode;
+
+/// Injectable filesystem roots for all built-in session adapters.
+/// Production uses `AdapterRoots::default_local()`; tests inject a temp directory.
+#[derive(Debug, Clone)]
+pub struct AdapterRoots {
+    pub claude_projects_dir: PathBuf,
+    pub codex_sessions_dir: PathBuf,
+    pub dsh_sessions_dir: PathBuf,
+    pub opencode_db_path: PathBuf,
+    pub antigravity_sessions_dir: PathBuf,
+    pub zcode_sessions_dir: PathBuf,
+}
+
+impl AdapterRoots {
+    pub fn default_local() -> Self {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let agy_root = if cfg!(target_os = "macos") {
+            home.join("Library/Application Support/orca/agy-sessions")
+        } else {
+            home.join(".local/share/orca/agy-sessions")
+        };
+        Self {
+            claude_projects_dir: home.join(".claude/projects"),
+            codex_sessions_dir: home.join(".codex/sessions"),
+            dsh_sessions_dir: home.join(".dsh/sessions"),
+            opencode_db_path: home.join(".local/share/opencode/opencode.db"),
+            antigravity_sessions_dir: agy_root,
+            zcode_sessions_dir: home.join(".zcode/sessions"),
+        }
+    }
+
+    /// Build isolated roots under `root` for unit/integration tests.
+    pub fn under_root(root: impl AsRef<Path>) -> Self {
+        let r = root.as_ref();
+        Self {
+            claude_projects_dir: r.join("claude/projects"),
+            codex_sessions_dir: r.join("codex/sessions"),
+            dsh_sessions_dir: r.join("dsh/sessions"),
+            opencode_db_path: r.join("opencode/opencode.db"),
+            antigravity_sessions_dir: r.join("orca/agy-sessions"),
+            zcode_sessions_dir: r.join("zcode/sessions"),
+        }
+    }
+
+    pub fn watch_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = vec![
+            self.claude_projects_dir.clone(),
+            self.codex_sessions_dir.clone(),
+            self.dsh_sessions_dir.clone(),
+            self.antigravity_sessions_dir.clone(),
+            self.zcode_sessions_dir.clone(),
+        ];
+        if let Some(parent) = self.opencode_db_path.parent() {
+            dirs.push(parent.to_path_buf());
+        }
+        dirs
+    }
+}
+
+pub(crate) fn file_mtime_and_size(path: &Path) -> Option<(i64, i64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Some((mtime, meta.len() as i64))
+}
+
+pub(crate) fn should_skip_file(db: &MemoryDb, source_key: &str, mtime: i64, size: i64) -> Option<WatermarkRecord> {
+    if let Ok(Some(wm)) = db.get_watermark(source_key) {
+        if wm.mtime == mtime && wm.size == size {
+            return Some(wm);
+        }
+    }
+    None
+}
+
+pub(crate) fn save_file_watermark(
+    db: &MemoryDb,
+    source_key: &str,
+    source: &str,
+    path: &Path,
+    mtime: i64,
+    size: i64,
+    byte_offset: i64,
+    last_rowid: i64,
+) -> Result<()> {
+    let (updated_at, _) = now_iso_and_epoch();
+    db.set_watermark(&WatermarkRecord {
+        source_key: source_key.to_string(),
+        source: source.to_string(),
+        path: path.to_string_lossy().into_owned(),
+        mtime,
+        size,
+        byte_offset,
+        last_rowid,
+        updated_at,
+    })
+}
+
+pub(crate) fn make_uid(source: &str, session_id: &str, key: &str, content: &str) -> String {
+    let digest = fnv1a_64(format!("{source}|{session_id}|{key}|{content}").as_bytes());
+    format!("{source}:{session_id}:{digest:016x}")
+}
+
+/// Extract text and compact tool summaries from Anthropic/OpenAI/DSH style message content.
+pub(crate) fn extract_content_and_tools(value: &Value) -> (String, String) {
+    match value {
+        Value::String(s) => (s.trim().to_string(), String::new()),
+        Value::Array(items) => {
+            let mut texts = Vec::new();
+            let mut tools = Vec::new();
+            for item in items {
+                let Some(obj) = item.as_object() else {
+                    continue;
+                };
+                let btype = obj.get("type").and_then(Value::as_str).unwrap_or("");
+                match btype {
+                    "text" | "input_text" | "output_text" => {
+                        if let Some(t) = obj.get("text").and_then(Value::as_str) {
+                            let trimmed = t.trim();
+                            if !trimmed.is_empty() {
+                                texts.push(trimmed.to_string());
+                            }
+                        }
+                    }
+                    "tool_use" | "tool-call" => {
+                        let name = obj
+                            .get("name")
+                            .or_else(|| obj.get("toolName"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool");
+                        tools.push(name.to_string());
+                    }
+                    "tool_result" => {
+                        if let Some(t) = obj.get("content").and_then(Value::as_str) {
+                            let summary = truncate_chars(t.trim(), 120);
+                            if !summary.is_empty() {
+                                tools.push(format!("result:{summary}"));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (texts.join("\n"), tools.join(", "))
+        }
+        Value::Object(map) => {
+            if let Some(t) = map.get("text").and_then(Value::as_str) {
+                (t.trim().to_string(), String::new())
+            } else {
+                (String::new(), String::new())
+            }
+        }
+        _ => (String::new(), String::new()),
+    }
+}
+
+pub(crate) fn finalize_project(project_path: &str, fallback_name: &str) -> (String, String) {
+    let cleaned_path = project_path.trim().to_string();
+    let project = if !cleaned_path.is_empty() {
+        project_name_from_path(&cleaned_path)
+    } else if !fallback_name.trim().is_empty() {
+        fallback_name.trim().to_string()
+    } else {
+        "general".to_string()
+    };
+    (project, cleaned_path)
+}
+
+pub(crate) fn apply_batch_stats(
+    db: &MemoryDb,
+    events: &[NewEvent],
+    stats: &mut AdapterSyncStats,
+) -> Result<()> {
+    let (ins, ign) = db.insert_events_batch(events)?;
+    stats.events_inserted += ins;
+    stats.events_ignored += ign;
+    Ok(())
+}

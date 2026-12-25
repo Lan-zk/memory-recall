@@ -1,0 +1,47 @@
+//! Core storage, FTS5 search, redaction, adapters, transfer, memory curation,
+//! read-only SQL console, markdown sync, and agent connect engine for `memory-recall`.
+
+pub mod adapters;
+pub mod config;
+pub mod connect;
+pub mod db;
+pub mod error;
+pub mod markdown_sync;
+pub mod memory_mgr;
+pub mod models;
+pub mod redact;
+pub mod sql_exec;
+pub mod sync;
+pub mod text;
+pub mod tokenizer;
+pub mod transfer;
+pub mod watcher;
+
+pub use adapters::AdapterRoots;
+pub use config::{atomic_write, backup_file, AppConfig, CustomSourceConfig, MemoryHome, UiPreferences};
+pub use connect::{
+    apply_mcp_patch, detect_agents, install_skill, list_hooks, preview_mcp_patch, set_hook_enabled,
+    test_mcp_binary, HomePaths,
+};
+pub use db::MemoryDb;
+pub use error::{MemoryError, Result};
+pub use markdown_sync::sync_project_markdown;
+pub use memory_mgr::{
+    approve_memory, archive_memory, delete_memory, get_memory, get_project_context,
+    invalidate_memory, list_memories, propose_memory, read_l0, resolve_conflict, upsert_memory,
+    write_l0,
+};
+pub use models::*;
+pub use redact::{contains_secret, redact_secrets, redact_with_count};
+pub use sql_exec::{describe_schema, execute_readonly_sql, DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT};
+pub use sync::{sync_all, sync_source};
+pub use text::{
+    compact_whitespace, encode_claude_project_dir, estimate_tokens, is_cjk, normalize_timestamp,
+    now_iso_and_epoch, project_name_from_path, slice_chars, slugify, snippet_around,
+    truncate_chars,
+};
+pub use tokenizer::{build_fts_query, build_fts_query_any, tokenize_for_fts};
+pub use transfer::{
+    build_handoff_draft, list_handoffs, migrate_session_native, save_handoff, TargetRoots,
+};
+pub use watcher::MemoryWatcher;

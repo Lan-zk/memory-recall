@@ -1,0 +1,527 @@
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Map, Value};
+use similar::TextDiff;
+
+use crate::config::{atomic_write, backup_file};
+use crate::error::{MemoryError, Result};
+use crate::models::{
+    AgentConnectStatus, ConfigApplyResult, ConfigPatchPreview, ConnectScope, HookStatus,
+    McpPingResult,
+};
+
+const HOOK_MARKER: &str = "memory-recall";
+
+/// Injectable home-directory layout for agent detection, MCP config patching, skills, and hooks.
+#[derive(Debug, Clone)]
+pub struct HomePaths {
+    pub home_dir: PathBuf,
+}
+
+impl HomePaths {
+    pub fn default_local() -> Self {
+        Self {
+            home_dir: dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
+        }
+    }
+
+    pub fn from_root(root: impl Into<PathBuf>) -> Self {
+        Self {
+            home_dir: root.into(),
+        }
+    }
+
+    pub fn mcp_config_path(&self, agent: &str) -> Result<PathBuf> {
+        match normalize_agent(agent)? {
+            "claude" => Ok(self.home_dir.join(".claude.json")),
+            "codex" => Ok(self.home_dir.join(".codex/config.toml")),
+            "opencode" => Ok(self.home_dir.join(".config/opencode/opencode.json")),
+            "antigravity" => Ok(self.home_dir.join(".gemini/antigravity/mcp_config.json")),
+            "dsh" => Ok(self.home_dir.join(".dsh/config.json")),
+            "zcode" => Ok(self.home_dir.join(".zcode/config.json")),
+            other => Err(MemoryError::Unsupported(format!("unknown agent: {other}"))),
+        }
+    }
+
+    pub fn agent_dir(&self, agent: &str) -> Result<PathBuf> {
+        match normalize_agent(agent)? {
+            "claude" => Ok(self.home_dir.join(".claude")),
+            "codex" => Ok(self.home_dir.join(".codex")),
+            "opencode" => Ok(self.home_dir.join(".config/opencode")),
+            "antigravity" => Ok(self.home_dir.join(".gemini/antigravity")),
+            "dsh" => Ok(self.home_dir.join(".dsh")),
+            "zcode" => Ok(self.home_dir.join(".zcode")),
+            other => Err(MemoryError::Unsupported(format!("unknown agent: {other}"))),
+        }
+    }
+
+    pub fn hook_config_path(&self, agent: &str) -> Result<PathBuf> {
+        match normalize_agent(agent)? {
+            "claude" => Ok(self.home_dir.join(".claude/settings.json")),
+            "codex" => Ok(self.home_dir.join(".codex/hooks.json")),
+            "zcode" => Ok(self.home_dir.join(".zcode/settings.json")),
+            other => Err(MemoryError::Unsupported(format!(
+                "hooks are not supported for {other}"
+            ))),
+        }
+    }
+
+    pub fn skill_target_path(&self, agent: &str) -> Result<PathBuf> {
+        match normalize_agent(agent)? {
+            "claude" => Ok(self.home_dir.join(".claude/skills/memory-recall/SKILL.md")),
+            "codex" => Ok(self.home_dir.join(".codex/skills/memory-recall/SKILL.md")),
+            "opencode" => Ok(self.home_dir.join(".config/opencode/skills/memory-recall/SKILL.md")),
+            "antigravity" => Ok(self.home_dir.join(".gemini/config/skills/memory-recall/SKILL.md")),
+            "dsh" => Ok(self.home_dir.join(".dsh/skills/memory-recall/SKILL.md")),
+            "zcode" => Ok(self.home_dir.join(".zcode/skills/memory-recall/SKILL.md")),
+            other => Err(MemoryError::Unsupported(format!("unknown agent: {other}"))),
+        }
+    }
+}
+
+pub fn detect_agents(paths: &HomePaths) -> Vec<AgentConnectStatus> {
+    let agents = [
+        ("claude", "Claude Code", true),
+        ("codex", "Codex CLI", true),
+        ("opencode", "OpenCode", false),
+        ("antigravity", "Antigravity", false),
+        ("dsh", "DSH", false),
+        ("zcode", "ZCode", true),
+    ];
+
+    agents
+        .iter()
+        .map(|&(id, display, hook_supported)| {
+            let dir = paths.agent_dir(id).unwrap();
+            let cfg_path = paths.mcp_config_path(id).unwrap();
+            let cfg_exists = cfg_path.exists();
+            let detected = dir.exists() || cfg_exists;
+            let (mcp_configured, configured_scope) = if cfg_exists {
+                let raw = fs::read_to_string(&cfg_path).unwrap_or_default();
+                let has_key = raw.contains("memory-recall");
+                let scope = if !has_key {
+                    None
+                } else if raw.contains("--project") {
+                    Some("project_scoped".to_string())
+                } else {
+                    Some("full_archive".to_string())
+                };
+                (has_key, scope)
+            } else {
+                (false, None)
+            };
+            let hook_enabled = if hook_supported {
+                paths
+                    .hook_config_path(id)
+                    .ok()
+                    .and_then(|p| fs::read_to_string(p).ok())
+                    .map(|raw| raw.contains(HOOK_MARKER))
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            let skill_installed = paths
+                .skill_target_path(id)
+                .map(|p| p.exists())
+                .unwrap_or(false);
+
+            AgentConnectStatus {
+                agent: id.to_string(),
+                display_name: display.to_string(),
+                detected,
+                config_path: cfg_path.to_string_lossy().into_owned(),
+                config_exists: cfg_exists,
+                mcp_configured,
+                configured_scope,
+                hook_supported,
+                hook_enabled,
+                skill_installed,
+            }
+        })
+        .collect()
+}
+
+/// Preview an MCP configuration patch (Full-Archive or Project-Scoped) with a real unified diff.
+pub fn preview_mcp_patch(
+    paths: &HomePaths,
+    agent: &str,
+    scope: ConnectScope,
+    project_dir: Option<&str>,
+    binary_path: &str,
+) -> Result<ConfigPatchPreview> {
+    let agent = normalize_agent(agent)?;
+    let cfg_path = paths.mcp_config_path(agent)?;
+    let original_exists = cfg_path.exists();
+    let original = if original_exists {
+        fs::read_to_string(&cfg_path)?
+    } else {
+        String::new()
+    };
+
+    let args: Vec<String> = match scope {
+        ConnectScope::FullArchive => vec!["mcp".to_string()],
+        ConnectScope::ProjectScoped => {
+            let dir = project_dir
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    MemoryError::InvalidInput("project_dir is required for ProjectScoped".into())
+                })?;
+            vec!["--project".to_string(), dir.to_string(), "mcp".to_string()]
+        }
+    };
+
+    let proposed = match agent {
+        "codex" => patch_codex_toml(&original, binary_path, &args),
+        "opencode" => patch_opencode_json(&original, binary_path, &args)?,
+        _ => patch_mcp_servers_json(&original, binary_path, &args)?,
+    };
+
+    let diff = TextDiff::from_lines(&original, &proposed)
+        .unified_diff()
+        .context_radius(3)
+        .header(
+            &format!("a/{}", cfg_path.display()),
+            &format!("b/{}", cfg_path.display()),
+        )
+        .to_string();
+
+    Ok(ConfigPatchPreview {
+        agent: agent.to_string(),
+        config_path: cfg_path.to_string_lossy().into_owned(),
+        scope,
+        project_dir: project_dir.map(str::to_string),
+        unified_diff: diff,
+        proposed_content: proposed,
+        original_exists,
+    })
+}
+
+/// Apply a previewed config patch safely: backs up existing file first, then writes atomically.
+pub fn apply_mcp_patch(
+    backups_dir: &Path,
+    preview: &ConfigPatchPreview,
+) -> Result<ConfigApplyResult> {
+    let path = Path::new(&preview.config_path);
+    let backup_path = backup_file(path, backups_dir, &format!("mcp-{}", preview.agent))?
+        .map(|p| p.to_string_lossy().into_owned());
+    let bytes = preview.proposed_content.as_bytes();
+    atomic_write(path, bytes)?;
+    Ok(ConfigApplyResult {
+        agent: preview.agent.clone(),
+        config_path: preview.config_path.clone(),
+        backup_path,
+        bytes_written: bytes.len(),
+    })
+}
+
+/// Spawn `<binary_path> mcp` and send a JSON-RPC `initialize` ping to verify connectivity.
+pub fn test_mcp_binary(binary_path: &str, timeout: Duration) -> Result<McpPingResult> {
+    let start = Instant::now();
+    let mut child = match Command::new(binary_path)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return Ok(McpPingResult {
+                ok: false,
+                server_name: None,
+                server_version: None,
+                latency_ms: start.elapsed().as_millis() as u64,
+                error: Some(format!("failed launching {binary_path}: {e}")),
+            });
+        }
+    };
+
+    let init_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": { "name": "memory-recall-test", "version": "0.1.0" }
+        }
+    });
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = writeln!(stdin, "{}", init_req);
+        let _ = stdin.flush();
+    }
+
+    let stdout = child.stdout.take();
+    let line = if let Some(out) = stdout {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(out);
+            let mut buf = String::new();
+            let _ = reader.read_line(&mut buf);
+            let _ = tx.send(buf);
+        });
+        rx.recv_timeout(timeout).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let read_ok = !line.trim().is_empty();
+    let _ = child.kill();
+    let _ = child.wait();
+
+    if !read_ok || line.trim().is_empty() {
+        return Ok(McpPingResult {
+            ok: false,
+            server_name: None,
+            server_version: None,
+            latency_ms: start.elapsed().as_millis() as u64,
+            error: Some("no initialize response from MCP server".into()),
+        });
+    }
+
+    let parsed: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
+    let info = parsed
+        .get("result")
+        .and_then(|r| r.get("serverInfo"));
+    let server_name = info
+        .and_then(|i| i.get("name"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let server_version = info
+        .and_then(|i| i.get("version"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let ok = parsed.get("result").is_some();
+
+    Ok(McpPingResult {
+        ok,
+        server_name,
+        server_version,
+        latency_ms: start.elapsed().as_millis() as u64,
+        error: if ok {
+            None
+        } else {
+            Some("unexpected initialize response".into())
+        },
+    })
+}
+
+/// Copy `SKILL.md` into the target agent's skills directory with backup before overwrite.
+pub fn install_skill(
+    paths: &HomePaths,
+    skill_source: &Path,
+    agent: &str,
+    backups_dir: &Path,
+) -> Result<PathBuf> {
+    if !skill_source.exists() {
+        return Err(MemoryError::NotFound(format!(
+            "skill source missing: {}",
+            skill_source.display()
+        )));
+    }
+    let dst = paths.skill_target_path(agent)?;
+    let _ = backup_file(&dst, backups_dir, &format!("skill-{agent}"))?;
+    let bytes = fs::read(skill_source)?;
+    atomic_write(&dst, &bytes)?;
+    Ok(dst)
+}
+
+pub fn list_hooks(paths: &HomePaths) -> Vec<HookStatus> {
+    let items = [
+        ("claude", "Claude Code"),
+        ("codex", "Codex CLI"),
+        ("zcode", "ZCode"),
+    ];
+    items
+        .iter()
+        .map(|&(id, display)| {
+            let p = paths.hook_config_path(id).unwrap();
+            let raw = fs::read_to_string(&p).unwrap_or_default();
+            let installed = raw.contains(HOOK_MARKER);
+            HookStatus {
+                agent: id.to_string(),
+                display_name: display.to_string(),
+                supported: true,
+                config_path: p.to_string_lossy().into_owned(),
+                installed,
+                enabled: installed,
+            }
+        })
+        .collect()
+}
+
+/// Install or remove memory-recall hooks for `claude`, `codex`, or `zcode` WITHOUT clobbering
+/// existing user hooks.
+pub fn set_hook_enabled(
+    paths: &HomePaths,
+    backups_dir: &Path,
+    agent: &str,
+    enabled: bool,
+) -> Result<HookStatus> {
+    let agent = normalize_agent(agent)?;
+    let cfg_path = paths.hook_config_path(agent)?;
+    let original = if cfg_path.exists() {
+        fs::read_to_string(&cfg_path)?
+    } else {
+        "{}".to_string()
+    };
+    let mut doc: Value = serde_json::from_str(&original)
+        .map_err(|e| MemoryError::Config(format!("invalid json in {}: {e}", cfg_path.display())))?;
+    let root = doc
+        .as_object_mut()
+        .ok_or_else(|| MemoryError::Config("hook config root must be a JSON object".into()))?;
+    let hooks_obj = root
+        .entry("hooks")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| MemoryError::Config("hooks field must be a JSON object".into()))?;
+
+    let event_key = "SessionStart";
+    let hook_cmd = "mrecall hook session-start";
+
+    let arr = hooks_obj
+        .entry(event_key)
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or_else(|| MemoryError::Config(format!("hooks.{event_key} must be an array")))?;
+
+    // Remove only our own hook entries while leaving every other hook untouched.
+    arr.retain(|entry| !entry.to_string().contains(HOOK_MARKER));
+
+    if enabled {
+        arr.push(json!({
+            "matcher": "",
+            "hooks": [{
+                "type": "command",
+                "command": hook_cmd,
+                "_managed_by": HOOK_MARKER
+            }]
+        }));
+    }
+
+    let _ = backup_file(&cfg_path, backups_dir, &format!("hook-{agent}"))?;
+    let updated = format!("{}\n", serde_json::to_string_pretty(&doc)?);
+    atomic_write(&cfg_path, updated.as_bytes())?;
+
+    let display = match agent {
+        "claude" => "Claude Code",
+        "codex" => "Codex CLI",
+        "zcode" => "ZCode",
+        other => other,
+    };
+    Ok(HookStatus {
+        agent: agent.to_string(),
+        display_name: display.to_string(),
+        supported: true,
+        config_path: cfg_path.to_string_lossy().into_owned(),
+        installed: enabled,
+        enabled,
+    })
+}
+
+fn patch_mcp_servers_json(original: &str, binary_path: &str, args: &[String]) -> Result<String> {
+    let mut doc: Value = if original.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(original)
+            .map_err(|e| MemoryError::Config(format!("invalid JSON config: {e}")))?
+    };
+    let root = doc
+        .as_object_mut()
+        .ok_or_else(|| MemoryError::Config("config root must be a JSON object".into()))?;
+    let servers = root
+        .entry("mcpServers")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| MemoryError::Config("mcpServers must be a JSON object".into()))?;
+    servers.insert(
+        "memory-recall".to_string(),
+        json!({
+            "command": binary_path,
+            "args": args,
+        }),
+    );
+    Ok(format!("{}\n", serde_json::to_string_pretty(&doc)?))
+}
+
+fn patch_opencode_json(original: &str, binary_path: &str, args: &[String]) -> Result<String> {
+    let mut doc: Value = if original.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(original)
+            .map_err(|e| MemoryError::Config(format!("invalid OpenCode JSON config: {e}")))?
+    };
+    let root = doc
+        .as_object_mut()
+        .ok_or_else(|| MemoryError::Config("config root must be a JSON object".into()))?;
+    let mcp = root
+        .entry("mcp")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| MemoryError::Config("mcp field must be a JSON object".into()))?;
+    let mut cmd = vec![binary_path.to_string()];
+    cmd.extend(args.iter().cloned());
+    mcp.insert(
+        "memory-recall".to_string(),
+        json!({
+            "type": "local",
+            "command": cmd,
+            "enabled": true,
+        }),
+    );
+    Ok(format!("{}\n", serde_json::to_string_pretty(&doc)?))
+}
+
+fn patch_codex_toml(original: &str, binary_path: &str, args: &[String]) -> String {
+    let section_header = "[mcp_servers.memory-recall]";
+    let args_toml = args
+        .iter()
+        .map(|a| format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\"")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let escaped_bin = binary_path.replace('\\', "\\\\").replace('"', "\\\"");
+    let block = format!(
+        "{section_header}\ncommand = \"{escaped_bin}\"\nargs = [{args_toml}]\n"
+    );
+
+    // Strip any existing [mcp_servers.memory-recall] section while preserving everything else.
+    let mut out_lines = Vec::new();
+    let mut skipping = false;
+    for line in original.lines() {
+        let trimmed = line.trim();
+        if trimmed == section_header {
+            skipping = true;
+            continue;
+        }
+        if skipping && trimmed.starts_with('[') && trimmed.ends_with(']') {
+            skipping = false;
+        }
+        if !skipping {
+            out_lines.push(line);
+        }
+    }
+
+    let mut result = out_lines.join("\n");
+    if !result.trim().is_empty() {
+        result.push_str("\n\n");
+    }
+    result.push_str(&block);
+    result
+}
+
+fn normalize_agent(agent: &str) -> Result<&'static str> {
+    match agent.trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" | "claudecode" => Ok("claude"),
+        "codex" | "codex-cli" => Ok("codex"),
+        "opencode" | "open-code" => Ok("opencode"),
+        "antigravity" | "agy" | "orca" => Ok("antigravity"),
+        "dsh" => Ok("dsh"),
+        "zcode" => Ok("zcode"),
+        other => Err(MemoryError::Unsupported(format!("unknown agent: {other}"))),
+    }
+}

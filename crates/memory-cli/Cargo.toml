@@ -1,0 +1,14 @@
+[package]
+name = "memory-cli"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mrecall"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+memory-core.workspace = true
+serde_json.workspace = true

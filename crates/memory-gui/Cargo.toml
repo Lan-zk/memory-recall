@@ -1,0 +1,17 @@
+[package]
+name = "memory-gui"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "memory-gui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+gpui-kit = "1.1.0"
+memory-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

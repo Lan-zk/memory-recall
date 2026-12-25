@@ -1,0 +1,91 @@
+use std::sync::OnceLock;
+
+use regex::Regex;
+
+struct Rule {
+    re: Regex,
+    replacement: &'static str,
+}
+
+fn rules() -> &'static [Rule] {
+    static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
+    RULES.get_or_init(|| {
+        vec![
+            Rule {
+                re: Regex::new(
+                    r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+                )
+                .unwrap(),
+                replacement: "[REDACTED PEM BLOCK]",
+            },
+            Rule {
+                re: Regex::new(r"(?i)\b(Bearer)\s+[A-Za-z0-9._\-+/=]{8,}").unwrap(),
+                replacement: "$1 ***",
+            },
+            Rule {
+                re: Regex::new(r"\bsk-[A-Za-z0-9_\-]{12,}").unwrap(),
+                replacement: "sk-***",
+            },
+            Rule {
+                re: Regex::new(r"\bgh[pousr]_[A-Za-z0-9]{12,}").unwrap(),
+                replacement: "ghp_***",
+            },
+            Rule {
+                re: Regex::new(r"\bgithub_pat_[A-Za-z0-9_]{12,}").unwrap(),
+                replacement: "github_pat_***",
+            },
+            Rule {
+                re: Regex::new(r"\bAKIA[0-9A-Z]{16}\b").unwrap(),
+                replacement: "AKIA***",
+            },
+            Rule {
+                re: Regex::new(
+                    r#"(?i)\b(api[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)(\s*[:=]\s*)(["']?)[^\s"',;}{]{4,}(["']?)"#,
+                )
+                .unwrap(),
+                replacement: "$1$2$3***$4",
+            },
+            Rule {
+                re: Regex::new(
+                    r#"(?i)\b(token)(\s*[:=]\s*)(["']?)[^\s"',;}{]{6,}(["']?)"#,
+                )
+                .unwrap(),
+                replacement: "$1$2$3***$4",
+            },
+            Rule {
+                re: Regex::new(
+                    r#"(?i)\b(password|passwd|pwd)(\s*[:=]\s*)(["']?)[^\s"',;}{]{3,}(["']?)"#,
+                )
+                .unwrap(),
+                replacement: "$1$2$3***$4",
+            },
+            Rule {
+                re: Regex::new(r"(密码)(\s*[：:]\s*)([^\s，。；,;]{2,})").unwrap(),
+                replacement: "${1}：***",
+            },
+        ]
+    })
+}
+
+/// Mask known secret formats in-place, returning the redacted string and count of rule matches.
+pub fn redact_with_count(input: &str) -> (String, usize) {
+    let mut out = input.to_string();
+    let mut count = 0usize;
+    for rule in rules() {
+        let hits = rule.re.find_iter(&out).count();
+        if hits > 0 {
+            count += hits;
+            out = rule.re.replace_all(&out, rule.replacement).into_owned();
+        }
+    }
+    (out, count)
+}
+
+/// Mask known secret formats (Bearer, sk-, ghp_, AKIA, api_key=, token=, password=, 密码：, PEM).
+pub fn redact_secrets(input: &str) -> String {
+    redact_with_count(input).0
+}
+
+pub fn contains_secret(input: &str) -> bool {
+    rules().iter().any(|rule| rule.re.is_match(input))
+}

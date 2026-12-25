@@ -1,0 +1,778 @@
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use rusqlite::Connection;
+use serde_json::json;
+use tempfile::TempDir;
+
+use memory_core::{
+    adapters::{generic, AdapterRoots},
+    apply_mcp_patch, build_fts_query, build_handoff_draft, describe_schema, detect_agents,
+    execute_readonly_sql, get_project_context, install_skill, invalidate_memory, list_handoffs,
+    list_hooks, list_memories, migrate_session_native, preview_mcp_patch, propose_memory,
+    redact_secrets, resolve_conflict, save_handoff, set_hook_enabled, slice_chars,
+    snippet_around, sync_all, sync_project_markdown, tokenize_for_fts, truncate_chars, write_l0,
+    AppConfig, ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb,
+    MemoryHome, MemoryInput, MigrationRequest, MigrationSupport, SaveHandoffRequest, SearchQuery,
+    SessionFilter, TargetRoots,
+};
+
+#[test]
+fn text_utf8_cjk_safe() {
+    let s = "你好世界🚀测试跨会话记忆检索功能";
+    assert_eq!(truncate_chars(s, 5), "你好世界…");
+    assert_eq!(truncate_chars(s, 100), s);
+    assert_eq!(slice_chars(s, 2, 3), "世界🚀");
+    let snip = snippet_around(
+        "这是一段很长的前缀文本用于测试中文搜索片段截取不会在多字节字符中间切割导致崩溃，核心关键词是跨会话迁移，后面还有很长的后缀文本。",
+        "跨会话迁移",
+        24,
+    );
+    assert!(snip.contains("跨会话迁移"));
+}
+
+#[test]
+fn redaction_masks_all_secret_patterns() {
+    let raw = "\
+Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abc.def
+openai=sk-proj-1234567890abcdef123456
+gh=ghp_1234567890abcdefghij123456
+aws=AKIAIOSFODNN7EXAMPLE
+api_key=\"my_super_secret_key\"
+token=abcdef1234567890
+password: 'hunter2password'
+密码：超级秘密123
+-----BEGIN RSA PRIVATE KEY-----
+MIIEowIBAAKCAQEAv
+-----END RSA PRIVATE KEY-----
+";
+    let clean = redact_secrets(raw);
+    assert!(clean.contains("Bearer ***"), "got: {clean}");
+    assert!(clean.contains("sk-***"), "got: {clean}");
+    assert!(clean.contains("ghp_***"), "got: {clean}");
+    assert!(clean.contains("AKIA***"), "got: {clean}");
+    assert!(clean.contains("api_key=\"***\""), "got: {clean}");
+    assert!(clean.contains("token=***"), "got: {clean}");
+    assert!(clean.contains("password: '***'"), "got: {clean}");
+    assert!(clean.contains("密码：***"), "got: {clean}");
+    assert!(clean.contains("[REDACTED PEM BLOCK]"), "got: {clean}");
+    assert!(!clean.contains("eyJhbGci"));
+    assert!(!clean.contains("hunter2password"));
+    assert!(!clean.contains("超级秘密123"));
+    assert!(!clean.contains("MIIEowIBAAKCAQEAv"));
+}
+
+#[test]
+fn tokenizer_and_safe_fts_query() {
+    let toks = tokenize_for_fts("跨会话记忆 sync_claudeV2");
+    assert!(toks.contains("跨会"));
+    assert!(toks.contains("会话"));
+    assert!(toks.contains("话记"));
+    assert!(toks.contains("记忆"));
+    assert!(toks.contains("sync_claudev2"));
+    assert!(toks.contains("sync"));
+    assert!(toks.contains("claude"));
+
+    let q = build_fts_query("AND OR NOT NEAR \"foo*\" (跨会话):bar").unwrap();
+    assert!(q.contains("\"and\""));
+    assert!(q.contains("\"跨会\""));
+    assert!(q.contains("\"会话\""));
+    assert!(!q.contains('*'));
+    assert!(!q.contains('('));
+    assert!(!q.contains(')'));
+}
+
+#[test]
+fn sql_exec_readonly_guards_and_schema() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("memory.db");
+    let db = MemoryDb::open(&db_path).unwrap();
+    generic::save_turn(&db, "manual", "s1", "proj", "/tmp/proj", "Title", "user", "hello").unwrap();
+
+    let schema = describe_schema(&db_path).unwrap();
+    let names: Vec<&str> = schema.iter().map(|t| t.name.as_str()).collect();
+    assert!(names.contains(&"events"));
+    assert!(names.contains(&"sessions"));
+    assert!(names.contains(&"memories"));
+    assert!(names.contains(&"handoffs"));
+    assert!(names.contains(&"watermarks"));
+    assert!(names.contains(&"registered_sources"));
+    assert!(names.contains(&"mcp_traces"));
+
+    let res = execute_readonly_sql(
+        &db_path,
+        "SELECT source, project, '; DROP TABLE events' AS safe_lit FROM events;",
+        Some(10),
+        Some(Duration::from_secs(5)),
+    )
+    .unwrap();
+    assert_eq!(res.row_count, 1);
+    assert!(!res.truncated);
+    assert_eq!(res.rows[0][0], "manual");
+
+    for bad in [
+        "SELECT 1; SELECT 2",
+        "ATTACH DATABASE '/tmp/x.db' AS x",
+        "DELETE FROM events",
+        "INSERT INTO events VALUES (1)",
+        "UPDATE sessions SET title = 'x'",
+        "DROP TABLE events",
+        "PRAGMA journal_mode = DELETE",
+    ] {
+        let err = execute_readonly_sql(&db_path, bad, None, None);
+        assert!(err.is_err(), "expected rejection for: {bad}");
+    }
+
+    // Verify row truncation
+    for i in 0..5 {
+        generic::save_turn(
+            &db,
+            "manual",
+            "s2",
+            "proj",
+            "/tmp/proj",
+            "Bulk",
+            "user",
+            &format!("entry {i}"),
+        )
+        .unwrap();
+    }
+    let capped = execute_readonly_sql(&db_path, "SELECT id FROM events", Some(2), None).unwrap();
+    assert_eq!(capped.row_count, 2);
+    assert!(capped.truncated);
+}
+
+fn create_synthetic_adapter_fixtures(root: &std::path::Path) -> AdapterRoots {
+    let roots = AdapterRoots::under_root(root);
+
+    // 1. Claude Code JSONL
+    let claude_dir = roots.claude_projects_dir.join("-tmp-demo-app");
+    fs::create_dir_all(&claude_dir).unwrap();
+    let claude_file = claude_dir.join("claude-s1.jsonl");
+    let claude_lines = [
+        json!({"type": "ai-title", "sessionId": "claude-s1", "aiTitle": "重构鉴权中间件"}).to_string(),
+        json!({
+            "type": "user",
+            "uuid": "c-u1",
+            "sessionId": "claude-s1",
+            "cwd": "/tmp/demo-app",
+            "timestamp": "2026-12-20T10:00:00Z",
+            "message": {"role": "user", "content": "请帮我检查 Bearer eyJhbGciOiJIUzI1NiJ9.secret.jwt 鉴权逻辑和跨会话记忆"}
+        })
+        .to_string(),
+        json!({
+            "type": "assistant",
+            "uuid": "c-a1",
+            "sessionId": "claude-s1",
+            "cwd": "/tmp/demo-app",
+            "timestamp": "2026-12-20T10:01:00Z",
+            "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "已检查完成，建议使用中间件统一验证。"},
+                {"type": "tool_use", "name": "edit_file", "input": {}}
+            ]}
+        })
+        .to_string(),
+    ];
+    fs::write(&claude_file, format!("{}\n", claude_lines.join("\n"))).unwrap();
+
+    // 2. Codex CLI rollout-*.jsonl (includes developer block that MUST be skipped!)
+    let codex_dir = roots.codex_sessions_dir.join("2026/12/20");
+    fs::create_dir_all(&codex_dir).unwrap();
+    let codex_file = codex_dir.join("rollout-2026-12-20T10-00-00-codex-s1.jsonl");
+    let codex_lines = [
+        json!({
+            "timestamp": "2026-12-20T10:00:00Z",
+            "type": "session_meta",
+            "payload": {"id": "codex-s1", "cwd": "/tmp/demo-app"}
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-20T10:00:01Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "id": "x-dev",
+                "role": "developer",
+                "content": [{"type": "input_text", "text": "MASSIVE_DEVELOPER_PROMPT_SHOULD_BE_SKIPPED"}]
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-20T10:00:02Z",
+            "type": "response_item",
+            "payload": {
+                "type": "additional_tools",
+                "id": "x-tools",
+                "role": "developer",
+                "tools": []
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-20T10:02:00Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "id": "x-u1",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "修复 Cargo workspace 编译告警"}]
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-20T10:03:00Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "id": "x-a1",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "告警已全部消除。"}]
+            }
+        })
+        .to_string(),
+    ];
+    fs::write(&codex_file, format!("{}\n", codex_lines.join("\n"))).unwrap();
+
+    // 3. DSH concatenated zstd frames + truncated trailing frame
+    let dsh_dir = roots.dsh_sessions_dir.join("--tmp-demo-app--/session-dsh-s1");
+    fs::create_dir_all(&dsh_dir).unwrap();
+    let dsh_file = dsh_dir.join("session.v4.jsonl.zstd");
+    let mut dsh_bytes = Vec::new();
+    for line in [
+        json!({"type": "session", "version": 4, "id": "dsh-s1", "cwd": "/tmp/demo-app", "createdAt": 1766224800000i64}),
+        json!({"type": "session/title", "seq": 1, "time": 1766224801000i64, "data": {"title": "DSH Zstd 会话"}}),
+        json!({"type": "user/message", "seq": 2, "time": 1766224802000i64, "data": {"id": "d-u1", "role": "user", "content": [{"type": "text", "text": "测试分帧压缩增量读取"}]}}),
+        json!({"type": "assistant/message", "seq": 3, "time": 1766224803000i64, "data": {"turn": 1, "step": 1, "message": {"id": "d-a1", "role": "assistant", "content": [{"type": "text", "text": "已成功解压多个 zstd 帧。"}]}}}),
+    ] {
+        let frame = zstd::stream::encode_all(format!("{line}\n").as_bytes(), 1).unwrap();
+        dsh_bytes.extend_from_slice(&frame);
+    }
+    // Append a truncated trailing frame (magic + garbage)
+    dsh_bytes.extend_from_slice(&[0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xaa, 0xbb]);
+    fs::write(&dsh_file, dsh_bytes).unwrap();
+
+    // 4. OpenCode v2 SQLite DB
+    fs::create_dir_all(roots.opencode_db_path.parent().unwrap()).unwrap();
+    let oc = Connection::open(&roots.opencode_db_path).unwrap();
+    oc.execute_batch(
+        "CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT, time_created INTEGER, time_updated INTEGER);
+         CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, slug TEXT, directory TEXT, title TEXT, version TEXT, time_created INTEGER, time_updated INTEGER);
+         CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);",
+    )
+    .unwrap();
+    oc.execute(
+        "INSERT INTO session_v2 VALUES ('oc-s1', 'p1', 'demo', '/tmp/demo-app', 'OpenCode V2 会话', '2.0', 1766224900000, 1766224910000)",
+        [],
+    )
+    .unwrap();
+    for (id, mtype, seq, data) in [
+        ("m1", "user", 1, json!({"text": "优化 SQLite FTS5 查询速度", "time": {"created": 1766224900000i64}})),
+        ("m2", "idle", 2, json!({"note": "SHOULD_SKIP_IDLE"})),
+        ("m3", "agent-switched", 3, json!({"note": "SHOULD_SKIP_SWITCH"})),
+        ("m4", "system", 4, json!({"note": "SHOULD_SKIP_SYSTEM"})),
+        ("m5", "assistant", 5, json!({"content": [{"type": "text", "text": "建议添加复合索引并使用 WAL 模式。"}]})),
+        ("m6", "compaction", 6, json!({"summary": "已完成 FTS5 索引优化讨论"})),
+    ] {
+        oc.execute(
+            "INSERT INTO session_message VALUES (?1, 'oc-s1', ?2, ?3, 1766224905000, 1766224905000, ?4)",
+            rusqlite::params![id, mtype, seq, data.to_string()],
+        )
+        .unwrap();
+    }
+    drop(oc);
+
+    // 5. Antigravity/Orca transcript.jsonl
+    let agy_dir = roots
+        .antigravity_sessions_dir
+        .join("ws-demo/brain/agy-conv-1/.system_generated/logs");
+    fs::create_dir_all(&agy_dir).unwrap();
+    let agy_file = agy_dir.join("transcript.jsonl");
+    let agy_lines = [
+        json!({"step_index": 1, "type": "SYSTEM_MESSAGE", "created_at": "2026-12-20T10:10:00Z", "content": "NOISY_SYSTEM_SKIP"}).to_string(),
+        json!({"step_index": 2, "type": "GENERIC", "created_at": "2026-12-20T10:10:01Z", "content": "NOISY_GENERIC_SKIP"}).to_string(),
+        json!({"step_index": 3, "type": "USER_INPUT", "created_at": "2026-12-20T10:10:02Z", "content": "meta\n<USER_REQUEST>\n实现北欧雾蓝桌面端\n</USER_REQUEST>\ntrailer"}).to_string(),
+        json!({"step_index": 4, "type": "PLANNER_RESPONSE", "created_at": "2026-12-20T10:10:05Z", "content": "已完成视图布局规划。", "tool_calls": [{"name": "write_file"}]}).to_string(),
+        json!({"step_index": 5, "type": "CHECKPOINT", "created_at": "2026-12-20T10:10:10Z", "content": "阶段一核心引擎完成"}).to_string(),
+    ];
+    fs::write(&agy_file, format!("{}\n", agy_lines.join("\n"))).unwrap();
+
+    // 6. ZCode JSONL
+    fs::create_dir_all(&roots.zcode_sessions_dir).unwrap();
+    let zc_file = roots.zcode_sessions_dir.join("zc-s1.jsonl");
+    let zc_lines = [
+        json!({"session_id": "zc-s1", "cwd": "/tmp/demo-app", "title": "ZCode 会话", "role": "user", "content": "配置项目级 MCP", "timestamp": "2026-12-20T10:12:00Z"}).to_string(),
+        json!({"session_id": "zc-s1", "cwd": "/tmp/demo-app", "role": "assistant", "content": "已生成 diff 预览。", "timestamp": "2026-12-20T10:12:10Z"}).to_string(),
+    ];
+    fs::write(&zc_file, format!("{}\n", zc_lines.join("\n"))).unwrap();
+
+    roots
+}
+
+#[test]
+fn all_six_adapters_sync_idempotency_and_cjk_search() {
+    let tmp = TempDir::new().unwrap();
+    let home = MemoryHome::from_path(tmp.path().join("home"));
+    let db = MemoryDb::open_home(&home).unwrap();
+    let roots = create_synthetic_adapter_fixtures(&tmp.path().join("fixtures"));
+    let cfg = AppConfig::default();
+
+    let report1 = sync_all(&db, &roots, &cfg).unwrap();
+    assert!(!report1.paused);
+    assert!(report1.total_inserted >= 13, "report1={report1:?}");
+
+    // Ensure noisy blocks were skipped across Codex, OpenCode v2, and Antigravity
+    let all_text = execute_readonly_sql(
+        db.path().unwrap(),
+        "SELECT GROUP_CONCAT(content, ' | ') FROM events",
+        Some(10),
+        None,
+    )
+    .unwrap();
+    let blob = &all_text.rows[0][0];
+    assert!(!blob.contains("MASSIVE_DEVELOPER_PROMPT_SHOULD_BE_SKIPPED"));
+    assert!(!blob.contains("SHOULD_SKIP_IDLE"));
+    assert!(!blob.contains("SHOULD_SKIP_SWITCH"));
+    assert!(!blob.contains("SHOULD_SKIP_SYSTEM"));
+    assert!(!blob.contains("NOISY_SYSTEM_SKIP"));
+    assert!(!blob.contains("NOISY_GENERIC_SKIP"));
+    assert!(!blob.contains("<USER_REQUEST>"));
+    assert!(blob.contains("实现北欧雾蓝桌面端"));
+    assert!(blob.contains("已完成 FTS5 索引优化讨论"));
+
+    // Verify CJK FTS5 search hits expected sources
+    let hits = db
+        .search_events(&SearchQuery {
+            text: "跨会话记忆".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].source, "claude");
+
+    let hits_zstd = db
+        .search_events(&SearchQuery {
+            text: "分帧压缩".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(hits_zstd.len(), 1);
+    assert_eq!(hits_zstd[0].source, "dsh");
+
+    // 2nd sync MUST be idempotent (0 new events)
+    let report2 = sync_all(&db, &roots, &cfg).unwrap();
+    assert_eq!(report2.total_inserted, 0, "expected 0 duplicates on 2nd sync: {report2:?}");
+
+    // Privacy pause skips sync
+    let mut paused_cfg = AppConfig::default();
+    paused_cfg.privacy_paused = true;
+    let report_paused = sync_all(&db, &roots, &paused_cfg).unwrap();
+    assert!(report_paused.paused);
+    assert_eq!(report_paused.total_inserted, 0);
+
+    // Privacy filter hides private sessions from default search/list
+    db.set_session_private("claude-s1", true).unwrap();
+    let hidden = db
+        .search_events(&SearchQuery {
+            text: "跨会话记忆".into(),
+            include_private: false,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(hidden.is_empty());
+    let shown = db
+        .search_events(&SearchQuery {
+            text: "跨会话记忆".into(),
+            include_private: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(shown.len(), 1);
+}
+
+#[test]
+fn opencode_v1_legacy_and_missing_zcode() {
+    let tmp = TempDir::new().unwrap();
+    let db = MemoryDb::open_in_memory().unwrap();
+    let roots = AdapterRoots::under_root(tmp.path());
+    fs::create_dir_all(roots.opencode_db_path.parent().unwrap()).unwrap();
+    let oc = Connection::open(&roots.opencode_db_path).unwrap();
+    oc.execute_batch(
+        "CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT);
+         CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+         CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, data TEXT);",
+    )
+    .unwrap();
+    oc.execute("INSERT INTO session VALUES ('v1-s1', '/tmp/legacy', 'Legacy V1')", [])
+        .unwrap();
+    oc.execute(
+        "INSERT INTO message VALUES ('m1', 'v1-s1', 1766224900000, '{\"role\":\"user\"}')",
+        [],
+    )
+    .unwrap();
+    oc.execute(
+        "INSERT INTO part VALUES ('p1', 'm1', '{\"type\":\"text\",\"text\":\"旧版 OpenCode 记录\"}')",
+        [],
+    )
+    .unwrap();
+    drop(oc);
+
+    // zcode dir intentionally absent
+    let report = sync_all(&db, &roots, &AppConfig::default()).unwrap();
+    assert_eq!(report.total_inserted, 1);
+    let sessions = db.list_sessions(&SessionFilter::default()).unwrap();
+    assert_eq!(sessions[0].source, "opencode");
+}
+
+#[test]
+fn native_migration_redaction_reuse_and_handoff() {
+    let tmp = TempDir::new().unwrap();
+    let home = MemoryHome::from_path(tmp.path().join("home"));
+    let db = MemoryDb::open_home(&home).unwrap();
+    let src_roots = create_synthetic_adapter_fixtures(&tmp.path().join("src"));
+    sync_all(&db, &src_roots, &AppConfig::default()).unwrap();
+
+    let targets = TargetRoots::under_root(tmp.path().join("targets"));
+
+    // Migrate Claude session -> Codex
+    let m_codex = migrate_session_native(
+        &db,
+        &home,
+        &targets,
+        &MigrationRequest {
+            session_id: "claude-s1".into(),
+            target_agent: "codex".into(),
+            selected_event_ids: None,
+            force_new: false,
+            allow_experimental: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(m_codex.support, MigrationSupport::Native);
+    assert!(m_codex.resume_command.starts_with("codex resume "));
+    assert!(m_codex.secrets_redacted >= 1);
+    let codex_written = fs::read_to_string(&m_codex.target_path).unwrap();
+    assert!(codex_written.contains("Bearer ***"));
+    assert!(!codex_written.contains("eyJhbGciOiJIUzI1NiJ9"));
+
+    // Reuse idempotently when force_new=false
+    let m_codex_reuse = migrate_session_native(
+        &db,
+        &home,
+        &targets,
+        &MigrationRequest {
+            session_id: "claude-s1".into(),
+            target_agent: "codex".into(),
+            selected_event_ids: None,
+            force_new: false,
+            allow_experimental: false,
+        },
+    )
+    .unwrap();
+    assert!(m_codex_reuse.reused);
+    assert_eq!(m_codex_reuse.target_path, m_codex.target_path);
+
+    // Migrate Codex session -> Claude
+    let m_claude = migrate_session_native(
+        &db,
+        &home,
+        &targets,
+        &MigrationRequest {
+            session_id: "codex-s1".into(),
+            target_agent: "claude".into(),
+            selected_event_ids: None,
+            force_new: true,
+            allow_experimental: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(m_claude.support, MigrationSupport::Native);
+    assert!(m_claude.resume_command.starts_with("claude --resume "));
+    assert!(PathBuf::from(&m_claude.target_path).exists());
+
+    // Migrate -> DSH (.jsonl.zstd) and re-parse with DSH adapter
+    let m_dsh = migrate_session_native(
+        &db,
+        &home,
+        &targets,
+        &MigrationRequest {
+            session_id: "codex-s1".into(),
+            target_agent: "dsh".into(),
+            selected_event_ids: None,
+            force_new: true,
+            allow_experimental: false,
+        },
+    )
+    .unwrap();
+    assert!(m_dsh.target_path.ends_with(".jsonl.zstd"));
+    let verify_db = MemoryDb::open_in_memory().unwrap();
+    let dsh_verify = memory_core::adapters::dsh::sync_dsh(&verify_db, &targets.dsh_root.join("sessions")).unwrap();
+    assert!(dsh_verify.events_inserted >= 2);
+
+    // Migrate -> OpenCode (creates backup if DB existed)
+    let m_oc1 = migrate_session_native(
+        &db,
+        &home,
+        &targets,
+        &MigrationRequest {
+            session_id: "codex-s1".into(),
+            target_agent: "opencode".into(),
+            selected_event_ids: None,
+            force_new: true,
+            allow_experimental: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(m_oc1.support, MigrationSupport::Native);
+    let m_oc2 = migrate_session_native(
+        &db,
+        &home,
+        &targets,
+        &MigrationRequest {
+            session_id: "claude-s1".into(),
+            target_agent: "opencode".into(),
+            selected_event_ids: None,
+            force_new: true,
+            allow_experimental: false,
+        },
+    )
+    .unwrap();
+    assert!(m_oc2.backup_path.is_some());
+    let verify_oc_db = MemoryDb::open_in_memory().unwrap();
+    let oc_verify =
+        memory_core::adapters::opencode::sync_opencode(&verify_oc_db, &targets.opencode_db_path)
+            .unwrap();
+    assert!(oc_verify.events_inserted >= 4);
+
+    // Antigravity marked experimental
+    let m_agy = migrate_session_native(
+        &db,
+        &home,
+        &targets,
+        &MigrationRequest {
+            session_id: "codex-s1".into(),
+            target_agent: "antigravity".into(),
+            selected_event_ids: None,
+            force_new: true,
+            allow_experimental: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(m_agy.support, MigrationSupport::Experimental);
+
+    // Missing ZCode marked unavailable
+    let m_zc = migrate_session_native(
+        &db,
+        &home,
+        &targets,
+        &MigrationRequest {
+            session_id: "codex-s1".into(),
+            target_agent: "zcode".into(),
+            selected_event_ids: None,
+            force_new: true,
+            allow_experimental: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(m_zc.support, MigrationSupport::Unavailable);
+
+    // Selective Handoff Draft + Save + Repo export
+    let repo_dir = tmp.path().join("repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let draft = build_handoff_draft(
+        &db,
+        &HandoffDraftRequest {
+            project: "demo-app".into(),
+            title: Some("交接鉴权重构".into()),
+            target_agent: "codex".into(),
+            session_ids: vec!["claude-s1".into()],
+            event_ids: vec![],
+            memory_ids: vec![],
+            next_steps: Some("继续补全单元测试".into()),
+            include_open_questions: true,
+        },
+    )
+    .unwrap();
+    assert!(draft.redacted_count >= 1);
+    assert!(!draft.content_md.contains("eyJhbGciOiJIUzI1NiJ9"));
+    let saved = save_handoff(
+        &db,
+        &home,
+        &SaveHandoffRequest {
+            draft,
+            set_active_next: true,
+            write_repo_file: Some(repo_dir.to_string_lossy().into_owned()),
+        },
+    )
+    .unwrap();
+    assert!(saved.is_active_next);
+    assert!(repo_dir.join(".ai-memory/HANDOFF.md").exists());
+    assert!(!list_handoffs(&db, Some("demo-app")).unwrap().is_empty());
+}
+
+#[test]
+fn memory_curation_conflicts_and_markdown_sync() {
+    let tmp = TempDir::new().unwrap();
+    let db = MemoryDb::open_in_memory().unwrap();
+    let repo = tmp.path().join("repo");
+    let backups = tmp.path().join("backups");
+    fs::create_dir_all(&repo).unwrap();
+
+    write_l0(&db, "demo", "使用 Rust workspace 构建跨会话记忆工具", Some("claude")).unwrap();
+    let c1 = propose_memory(
+        &db,
+        &MemoryInput {
+            id: None,
+            scope: "project".into(),
+            project: "demo".into(),
+            tier: "l1".into(),
+            kind: "decision".into(),
+            title: "SQLite 索引策略".into(),
+            summary: "".into(),
+            body: "使用 WAL 模式和 FTS5 unicode61 分词。".into(),
+            status: Some("active".into()),
+            auto_load: true,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: Some("claude".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(c1.status, "active");
+
+    // Overlapping title with different body triggers conflict status
+    let c2 = propose_memory(
+        &db,
+        &MemoryInput {
+            id: None,
+            scope: "project".into(),
+            project: "demo".into(),
+            tier: "l1".into(),
+            kind: "decision".into(),
+            title: "SQLite 索引策略调整".into(),
+            summary: "".into(),
+            body: "改用只读连接执行 SQL 控制台。".into(),
+            status: Some("pending".into()),
+            auto_load: true,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: Some("codex".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(c2.status, "conflict");
+    assert_eq!(c2.conflict_with_id.as_deref(), Some(c1.id.as_str()));
+
+    let merged = resolve_conflict(&db, &c2.id, ConflictResolution::Merge, None).unwrap();
+    assert_eq!(merged.status, "active");
+    assert!(merged.body.contains("WAL 模式"));
+    assert!(merged.body.contains("只读连接"));
+
+    let ctx = get_project_context(&db, "demo", 4000).unwrap();
+    assert!(ctx.l0_summary.is_some());
+    assert_eq!(ctx.l1_cards.len(), 1);
+    assert_eq!(ctx.conflict_count, 0);
+
+    let report = sync_project_markdown(&db, "demo", &repo, &backups).unwrap();
+    assert_eq!(report.card_count, 1);
+    assert!(repo.join(".ai-memory/L0.md").exists());
+    assert!(repo.join(".ai-memory/L1-index.md").exists());
+    assert!(repo.join(".ai-memory/cards").exists());
+
+    // 2nd markdown sync creates backups
+    let report2 = sync_project_markdown(&db, "demo", &repo, &backups).unwrap();
+    assert!(!report2.backups_created.is_empty());
+
+    let stale = invalidate_memory(&db, &merged.id).unwrap();
+    assert_eq!(stale.status, "stale");
+    assert!(stale.invalidated_at.is_some());
+    assert!(list_memories(&db, Some("project"), Some("demo"), Some("l1"), Some("active"))
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn connect_diff_backup_apply_skill_and_hooks() {
+    let tmp = TempDir::new().unwrap();
+    let paths = HomePaths::from_root(tmp.path().join("fake-home"));
+    let backups = tmp.path().join("backups");
+
+    // Seed existing Claude MCP config and hooks (must NOT be clobbered)
+    let claude_json = paths.mcp_config_path("claude").unwrap();
+    fs::create_dir_all(claude_json.parent().unwrap()).unwrap();
+    fs::write(
+        &claude_json,
+        json!({"theme": "dark", "mcpServers": {"other": {"command": "foo"}}}).to_string(),
+    )
+    .unwrap();
+
+    let claude_settings = paths.hook_config_path("claude").unwrap();
+    fs::create_dir_all(claude_settings.parent().unwrap()).unwrap();
+    fs::write(
+        &claude_settings,
+        json!({"hooks": {"SessionStart": [{"matcher": "", "hooks": [{"type": "command", "command": "echo existing"}]}]}}).to_string(),
+    )
+    .unwrap();
+
+    let preview = preview_mcp_patch(
+        &paths,
+        "claude",
+        ConnectScope::ProjectScoped,
+        Some("/tmp/my-repo"),
+        "/usr/local/bin/mrecall",
+    )
+    .unwrap();
+    assert!(preview.unified_diff.contains("memory-recall"));
+    assert!(preview.unified_diff.contains("--project"));
+    assert!(preview.proposed_content.contains("\"other\""));
+
+    let applied = apply_mcp_patch(&backups, &preview).unwrap();
+    assert!(applied.backup_path.is_some());
+    let after = fs::read_to_string(&claude_json).unwrap();
+    assert!(after.contains("memory-recall"));
+    assert!(after.contains("other"));
+
+    // Codex TOML patch preserves existing config
+    let codex_cfg = paths.mcp_config_path("codex").unwrap();
+    fs::create_dir_all(codex_cfg.parent().unwrap()).unwrap();
+    fs::write(&codex_cfg, "model = \"o3\"\n[mcp_servers.existing]\ncommand = \"bar\"\n").unwrap();
+    let codex_prev = preview_mcp_patch(
+        &paths,
+        "codex",
+        ConnectScope::FullArchive,
+        None,
+        "/usr/local/bin/mrecall",
+    )
+    .unwrap();
+    assert!(codex_prev.proposed_content.contains("model = \"o3\""));
+    assert!(codex_prev.proposed_content.contains("[mcp_servers.existing]"));
+    assert!(codex_prev.proposed_content.contains("[mcp_servers.memory-recall]"));
+    apply_mcp_patch(&backups, &codex_prev).unwrap();
+
+    // Hook install preserves existing hook; disabling removes only memory-recall hook
+    let h_on = set_hook_enabled(&paths, &backups, "claude", true).unwrap();
+    assert!(h_on.enabled);
+    let raw_on = fs::read_to_string(&claude_settings).unwrap();
+    assert!(raw_on.contains("echo existing"));
+    assert!(raw_on.contains("mrecall hook session-start"));
+
+    let h_off = set_hook_enabled(&paths, &backups, "claude", false).unwrap();
+    assert!(!h_off.enabled);
+    let raw_off = fs::read_to_string(&claude_settings).unwrap();
+    assert!(raw_off.contains("echo existing"));
+    assert!(!raw_off.contains("memory-recall"));
+
+    // Skill install
+    let skill_src = tmp.path().join("SKILL.md");
+    fs::write(&skill_src, "# memory-recall skill\n").unwrap();
+    let installed_skill = install_skill(&paths, &skill_src, "claude", &backups).unwrap();
+    assert!(installed_skill.exists());
+
+    let agents = detect_agents(&paths);
+    let claude = agents.iter().find(|a| a.agent == "claude").unwrap();
+    assert!(claude.detected);
+    assert!(claude.mcp_configured);
+    assert_eq!(claude.configured_scope.as_deref(), Some("project_scoped"));
+    assert!(claude.skill_installed);
+    assert_eq!(list_hooks(&paths).len(), 3);
+}
