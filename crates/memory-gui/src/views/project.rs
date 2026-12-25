@@ -14,12 +14,12 @@ use memory_core::ConflictResolution;
 use crate::app::MemoryRecallApp;
 use crate::state::{compose_relay_draft, next_relay_kind, relay_kind_label, ProjectTab, ReviewScope};
 use crate::theme::{
-    action_btn, agent_chip, card_surface, code_well, empty_state_card, memory_kind_label,
-    memory_kind_tone, mono_pill, pill, pill_with_icon, tonal_well, BtnKind, PillTone, BG_CARD,
-    BG_HOVER, BG_SOFT, BG_WELL, BORDER, BORDER_SOFT, DIFF_ADD_BG, DIFF_ADD_FG, FONT_BODY,
-    FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM,
-    INDIGO, INDIGO_ACTIVE, INDIGO_BORDER, INDIGO_META, INDIGO_WASH, INK, INK_2, INK_MUTED,
-    MONO_FONT, OK_BORDER, OK_SWITCH,
+    action_btn, agent_chip, agent_short_name, card_surface, code_well, empty_state_card,
+    memory_kind_label, memory_kind_tone, mono_pill, pill, pill_with_icon, spinner_action_btn,
+    tonal_well, BtnKind, PillTone, BG_CARD, BG_HOVER, BG_SOFT, BG_WELL, BORDER, BORDER_SOFT,
+    BORDER_STRONG, DIFF_ADD_BG, DIFF_ADD_FG, FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE,
+    FONT_MONO_META, FONT_UI_SM, INDIGO, INDIGO_ACTIVE, INDIGO_BORDER, INDIGO_META, INDIGO_WASH,
+    INK, INK_2, INK_FOCAL, INK_MUTED, MONO_FONT, OK_BORDER, OK_SWITCH,
 };
 
 pub fn render_project_view(
@@ -35,98 +35,115 @@ pub fn render_project_view(
     let proj_path = active_proj
         .map(|p| p.project_path.as_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or("（暂无本地路径）");
+        .unwrap_or("");
 
     let review_all_cnt = app.snapshot.review_memories.len();
+    let total_projects = app.snapshot.projects.len();
     let tab_idx = match app.project_tab {
         ProjectTab::Context => 0,
         ProjectTab::Handoff => 1,
         ProjectTab::Review => 2,
     };
 
-    let mut proj_switcher = h_flex().items_center().gap(px(5.)).flex_wrap();
-    for p in &app.snapshot.projects {
-        let pid = p.project.clone();
-        let selected = p.project == app.active_project;
-        proj_switcher = proj_switcher.child(
+    let trigger = div()
+        .id("btn-project-picker")
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(7.))
+        .h(px(32.))
+        .px(px(10.))
+        .rounded(px(8.))
+        .bg(rgb(BG_CARD))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .cursor_pointer()
+        .flex_shrink_0()
+        .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER_STRONG)))
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.open_project_picker(window, cx);
+        }))
+        .child(
+            Icon::new(IconName::BookOpen)
+                .small()
+                .text_color(rgb(INDIGO_ACTIVE))
+                .flex_shrink_0(),
+        )
+        .child(
             div()
-                .id(SharedString::from(format!("proj-chip-{pid}")))
-                .px(px(9.))
-                .py(px(3.))
-                .rounded_full()
-                .border_1()
-                .border_color(rgb(if selected { INDIGO_BORDER } else { BORDER }))
-                .bg(rgb(if selected { INDIGO_WASH } else { BG_CARD }))
-                .text_color(rgb(if selected { INDIGO_ACTIVE } else { INK_2 }))
+                .max_w(px(if compact { 150. } else { 220. }))
+                .truncate()
+                .font_family(MONO_FONT)
+                .text_size(px(FONT_UI_SM))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(INK_FOCAL))
+                .child(if app.active_project.is_empty() {
+                    "选择项目".to_string()
+                } else {
+                    app.active_project.clone()
+                }),
+        )
+        .child(
+            div()
                 .font_family(MONO_FONT)
                 .text_size(px(FONT_CAPTION))
-                .font_weight(if selected {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .cursor_pointer()
-                .hover(move |s| {
-                    if selected {
-                        s
-                    } else {
-                        s.bg(rgb(BG_HOVER))
-                    }
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_project(pid.clone(), this.project_tab, cx);
-                }))
-                .child(p.project.clone()),
+                .text_color(rgb(INK_MUTED))
+                .flex_shrink_0()
+                .child(format!("{total_projects}")),
+        )
+        .child(
+            Icon::new(IconName::ChevronDown)
+                .xsmall()
+                .text_color(rgb(INK_MUTED))
+                .flex_shrink_0(),
+        );
+
+    let mut left_group = h_flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(10.))
+        .child(trigger);
+
+    if !proj_path.is_empty() && !compact {
+        left_group = left_group.child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .font_family(MONO_FONT)
+                .text_size(px(FONT_MONO_META))
+                .text_color(rgb(INK_MUTED))
+                .child(proj_path.to_string()),
         );
     }
 
+    let review_tab_label = if compact {
+        format!("待审 ({review_all_cnt})")
+    } else {
+        format!("待审提议与冲突 ({review_all_cnt})")
+    };
+
     let header = h_flex()
         .w_full()
+        .h(px(56.))
+        .flex_shrink_0()
         .px(px(18.))
-        .py(px(12.))
         .bg(rgb(BG_SOFT))
         .border_b_1()
         .border_color(rgb(BORDER))
         .items_center()
         .justify_between()
         .gap(px(12.))
-        .flex_wrap()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w(px(240.))
-                .gap(px(5.))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .flex_wrap()
-                        .child(
-                            div()
-                                .text_size(px(FONT_PAGE_TITLE))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(INK))
-                                .child("项目记忆与接力"),
-                        )
-                        .child(proj_switcher),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(MONO_FONT)
-                        .text_size(px(FONT_MONO_META))
-                        .text_color(rgb(INK_MUTED))
-                        .child(proj_path.to_string()),
-                ),
-        )
+        .child(left_group)
         .child(
             TabBar::new("project-sub-tabs")
                 .segmented()
                 .selected_index(tab_idx)
+                .flex_shrink_0()
                 .child(Tab::new().label("项目上下文"))
                 .child(Tab::new().label("项目接力台"))
-                .child(Tab::new().label(format!("待审提议与冲突 ({review_all_cnt})")))
+                .child(Tab::new().label(review_tab_label))
                 .on_click(cx.listener(|this, idx: &usize, _, cx| {
                     this.project_tab = match *idx {
                         0 => ProjectTab::Context,
@@ -210,14 +227,17 @@ fn render_context_tab(
     let total_tok = brief_tok + card_tok + global_tok;
     let pct = ((total_tok as f32 / budget as f32).clamp(0.02, 1.0) * 100.0).round();
 
-    // Auto-load summary strip with token meter
+    // Compact 1-line auto-load status strip (ONE primary CTA: `+ 记一条` when cards exist,
+    // or `自动提炼记忆` inside the empty state when none exist).
+    let has_cards = !own_cards.is_empty();
     let summary_bar = v_flex()
-        .p(px(12.))
-        .rounded(px(12.))
+        .px(px(14.))
+        .py(px(10.))
+        .rounded(px(10.))
         .bg(rgb(INDIGO_WASH))
         .border_1()
         .border_color(rgb(INDIGO_BORDER))
-        .gap(px(8.))
+        .gap(px(7.))
         .child(
             h_flex()
                 .items_center()
@@ -227,7 +247,7 @@ fn render_context_tab(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(px(8.))
                         .child(
                             Icon::new(IconName::BookOpen)
                                 .small()
@@ -236,10 +256,16 @@ fn render_context_tab(
                         .child(
                             div()
                                 .text_size(px(FONT_UI_SM))
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(INDIGO_ACTIVE))
-                                .child(format!(
-                                    "新开已接入的 Coding Agent 会话时，将自动装载 {loaded_cnt} 条记忆（约 {total_tok} / {budget} tokens）。"
-                                )),
+                                .child(format!("自动装载 {loaded_cnt} 条记忆")),
+                        )
+                        .child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(INDIGO_META))
+                                .child(format!("{total_tok} / {budget} tokens ({pct:.0}%)")),
                         ),
                 )
                 .child(
@@ -247,10 +273,26 @@ fn render_context_tab(
                         .items_center()
                         .gap(px(6.))
                         .flex_wrap()
+                        .child(spinner_action_btn(
+                            "pj-distill",
+                            if app.is_distilling {
+                                "提炼中…"
+                            } else {
+                                "自动提炼记忆"
+                            },
+                            BtnKind::Secondary,
+                            Some(IconName::Sparkles),
+                            true,
+                            app.is_distilling,
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.distill_active_project(cx);
+                            }),
+                        ))
                         .child(action_btn(
                             "pj-preview-open",
-                            "预览开场文本",
-                            BtnKind::Secondary,
+                            "预览",
+                            BtnKind::Ghost,
                             Some(IconName::FileText),
                             true,
                             false,
@@ -260,8 +302,8 @@ fn render_context_tab(
                         ))
                         .child(action_btn(
                             "pj-sync-md",
-                            "同步 .ai-memory/",
-                            BtnKind::Secondary,
+                            "导出",
+                            BtnKind::Ghost,
                             Some(IconName::Download),
                             true,
                             false,
@@ -272,7 +314,11 @@ fn render_context_tab(
                         .child(action_btn(
                             "pj-add-mem",
                             "记一条",
-                            BtnKind::Primary,
+                            if has_cards {
+                                BtnKind::Primary
+                            } else {
+                                BtnKind::Secondary
+                            },
                             Some(IconName::Plus),
                             true,
                             false,
@@ -292,37 +338,25 @@ fn render_context_tab(
                 ),
         )
         .child(
-            h_flex()
-                .items_center()
-                .gap(px(8.))
+            div()
+                .w_full()
+                .h(px(4.))
+                .rounded_full()
+                .bg(rgb(0xdbe3ff))
+                .overflow_hidden()
                 .child(
                     div()
-                        .flex_1()
-                        .h(px(6.))
+                        .h_full()
+                        .w(relative(pct / 100.0))
                         .rounded_full()
-                        .bg(rgb(0xdbe3ff))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(pct / 100.0))
-                                .rounded_full()
-                                .bg(rgb(INDIGO)),
-                        ),
-                )
-                .child(
-                    div()
-                        .font_family(MONO_FONT)
-                        .text_size(px(FONT_MONO_META))
-                        .text_color(rgb(INDIGO_META))
-                        .flex_shrink_0()
-                        .child(format!("{pct:.0}% 预算")),
+                        .bg(rgb(INDIGO)),
                 ),
         );
 
-    // Project brief editor card
+    // Compact Project Brief editor (placed BELOW confirmed memories so real cards lead above-the-fold)
     let brief_card = card_surface()
-        .gap(px(8.))
+        .p(px(12.))
+        .gap(px(6.))
         .child(
             h_flex()
                 .items_center()
@@ -333,12 +367,12 @@ fn render_context_tab(
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(INK))
-                        .child("项目当前简报"),
+                        .child("项目简报"),
                 )
                 .child(action_btn(
                     "pj-save-brief",
                     "保存简报",
-                    BtnKind::Secondary,
+                    BtnKind::Ghost,
                     Some(IconName::Check),
                     true,
                     false,
@@ -347,25 +381,55 @@ fn render_context_tab(
                     }),
                 )),
         )
-        .child(Textarea::new(&app.project_brief_input).h(px(72.)));
+        .child(Textarea::new(&app.project_brief_input).h(px(58.)));
 
-    // Confirmed memory cards grid
+    // Confirmed memory cards grid (primary focal content directly under summary strip!)
     let cols = if compact { 2 } else { 3 };
-    let mut mem_section = v_flex().gap(px(8.)).child(
-        div()
+    let mut mem_section = v_flex().gap(px(9.)).child(
+        h_flex()
             .mt(px(4.))
-            .text_size(px(FONT_CARD_TITLE))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(INK))
-            .child(format!("本项目已确认记忆（{}）", own_cards.len())),
+            .items_baseline()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(INK_FOCAL))
+                    .child("已确认记忆"),
+            )
+            .child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(FONT_CAPTION))
+                    .text_color(rgb(INK_MUTED))
+                    .child(format!("{}", own_cards.len())),
+            ),
     );
 
     if own_cards.is_empty() {
         mem_section = mem_section.child(empty_state_card(
             IconName::BookmarkCheck,
             "暂无已确认记忆",
-            "在对话阅读器中点击某条消息的「记住」，或点击上方「记一条」沉淀项目规则与避坑经验。",
-            None,
+            "可从近期对话自动提炼简报与候选记忆，或手动新增。",
+            Some(
+                spinner_action_btn(
+                    "pj-empty-distill",
+                    if app.is_distilling {
+                        "提炼中…"
+                    } else {
+                        "自动提炼记忆"
+                    },
+                    BtnKind::Primary,
+                    Some(IconName::Sparkles),
+                    false,
+                    app.is_distilling,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.distill_active_project(cx);
+                    }),
+                )
+                .into_any_element(),
+            ),
         ));
     } else {
         let mut grid = v_flex().gap(px(10.));
@@ -409,19 +473,23 @@ fn render_context_tab(
                 .min_w(px(230.))
                 .gap(px(7.))
                 .child(
+                    // Max 1 tinted pill per card (`kind`); source agent & tokens stay quiet plain text
                     h_flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(px(7.))
                         .flex_wrap()
                         .child(pill(memory_kind_label(&mem.kind), memory_kind_tone(&mem.kind)))
-                        .child(agent_chip(src_agent))
                         .child(
                             div()
                                 .ml_auto()
                                 .font_family(MONO_FONT)
                                 .text_size(px(FONT_MONO_META))
                                 .text_color(rgb(INK_MUTED))
-                                .child(format!("~{} tok", mem.token_estimate.max(1))),
+                                .child(format!(
+                                    "{} · ~{} tok",
+                                    agent_short_name(src_agent),
+                                    mem.token_estimate.max(1)
+                                )),
                         ),
                 )
                 .child(
@@ -531,10 +599,10 @@ fn render_context_tab(
         .child(pref_pills);
 
     v_flex()
-        .gap(px(12.))
+        .gap(px(14.))
         .child(summary_bar)
-        .child(brief_card)
         .child(mem_section)
+        .child(brief_card)
         .child(globals_card)
 }
 
@@ -672,7 +740,7 @@ fn render_handoff_tab(
                             div()
                                 .text_size(px(FONT_CAPTION))
                                 .text_color(rgb(INK_MUTED))
-                                .child("勾选拼入交接稿，点击右侧标签切换分类"),
+                                .child("勾选并点击标签切换分类"),
                         ),
                 )
                 .child(pill(format!("已选 {picked_cnt}/{}", items.len()), PillTone::Accent)),

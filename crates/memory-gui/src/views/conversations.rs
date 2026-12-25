@@ -2,44 +2,48 @@
 //! master-detail live FTS5 search list, and readable conversation viewer.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable};
 use gpui_kit::*;
 
 use crate::app::MemoryRecallApp;
-use crate::state::{short_date, short_hhmm, ActiveView, ProjectTab};
+use crate::state::{
+    event_tool_display_text, is_tool_or_empty_event, short_date, short_hhmm, ActiveView, ProjectTab,
+};
 use crate::theme::{
-    action_btn, agent_chip, agent_short_name, empty_state_card, ghost_btn, pill, pill_with_icon,
+    action_btn, agent_short_name, empty_state_card, ghost_btn, pill, pill_with_icon,
     BtnKind, PillTone, BG_CARD, BG_HOVER, BG_LIST_COL, BG_SOFT, BG_WELL, BORDER, BORDER_SELECTED,
     BORDER_SOFT, FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_SECTION_TITLE,
-    FONT_UI_SM, INDIGO_ACTIVE, INDIGO_BORDER, INDIGO_META, INDIGO_WASH, INK, INK_2, INK_MUTED,
-    MONO_FONT, OCHRE_BORDER, OCHRE_META, OCHRE_SOFT, OK, OK_BORDER, OK_SOFT, STAR_GOLD,
+    FONT_UI_SM, INDIGO_ACTIVE, INDIGO_BORDER, INDIGO_META, INDIGO_SOFT, INDIGO_WASH, INK, INK_2,
+    INK_FOCAL, INK_MUTED, MONO_FONT, OCHRE_BORDER, OCHRE_META, OCHRE_SOFT, ROSE, STAR_GOLD,
 };
 
 pub fn render_conversations_view(
     app: &MemoryRecallApp,
     compact: bool,
-    short: bool,
+    _short: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let mut root = v_flex().size_full().min_h_0().min_w_0().overflow_hidden();
 
     if app.show_onboarding {
-        root = root.child(render_onboarding_bar(app, short, cx));
+        root = root.child(render_onboarding_bar(app, cx));
     }
 
-    let list_width = if compact { px(222.) } else { px(304.) };
+    let list_width = if compact { px(222.) } else { px(296.) };
 
     root.child(
         h_flex()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .mt(if app.show_onboarding { px(10.) } else { px(0.) })
             .border_t_1()
-            .border_color(rgb(BORDER))
+            .border_color(if app.show_onboarding {
+                rgb(BORDER).into()
+            } else {
+                gpui::transparent_black()
+            })
             .bg(rgb(BG_SOFT))
             .child(render_session_list_col(app, list_width, cx))
             .child(render_reader_col(app, cx)),
@@ -48,7 +52,6 @@ pub fn render_conversations_view(
 
 fn render_onboarding_bar(
     app: &MemoryRecallApp,
-    short: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let detected = app
@@ -58,126 +61,79 @@ fn render_onboarding_bar(
         .filter(|a| a.detected)
         .count();
     let total_sessions = app.snapshot.overview.total_sessions;
-    let connected = app
-        .snapshot
-        .connect_agents
-        .iter()
-        .filter(|a| a.detected && a.mcp_configured)
-        .count();
-    let step1_done = detected > 0 || total_sessions > 0;
-    let step2_done = connected > 0;
-    let step3_done = app.onboarding_transferred || !app.snapshot.handoffs.is_empty();
 
-    let pad_y = if short { px(8.) } else { px(10.) };
-    let gap = if short { px(6.) } else { px(8.) };
-
-    let step_chip = |id: &'static str,
-                     done: bool,
-                     label: String,
-                     on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>| {
-        div()
-            .id(id)
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .py(px(5.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(rgb(if done { OK_BORDER } else { BORDER }))
-            .bg(rgb(if done { OK_SOFT } else { BG_CARD }))
-            .text_color(rgb(if done { OK } else { INK_2 }))
-            .text_size(px(FONT_UI_SM))
-            .font_weight(FontWeight::MEDIUM)
-            .cursor_pointer()
-            .hover(move |s| {
-                s.bg(rgb(if done { 0xa7f3d0 } else { BG_HOVER }))
-                    .border_color(rgb(if done { OK } else { INDIGO_BORDER }))
-            })
-            .on_click(move |ev, w, cx| on_click(ev, w, cx))
-            .child(
-                Icon::new(if done {
-                    IconName::CircleCheck
-                } else {
-                    IconName::Info
-                })
-                .xsmall()
-                .text_color(rgb(if done { OK } else { INDIGO_META }))
-                .flex_shrink_0(),
-            )
-            .child(div().whitespace_nowrap().child(label))
-    };
-
-    v_flex()
-        .mx(px(12.))
-        .mt(px(10.))
-        .px(px(12.))
-        .py(pad_y)
-        .rounded(px(12.))
+    h_flex()
+        .h(px(38.))
+        .px(px(14.))
         .bg(rgb(INDIGO_WASH))
-        .border_1()
+        .border_b_1()
         .border_color(rgb(INDIGO_BORDER))
-        .gap(gap)
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
         .flex_shrink_0()
         .child(
             h_flex()
+                .min_w_0()
+                .flex_1()
                 .items_center()
-                .justify_between()
                 .gap(px(8.))
+                .child(Icon::new(IconName::Sparkles).xsmall().text_color(rgb(INDIGO_ACTIVE)).flex_shrink_0())
                 .child(
                     div()
                         .min_w_0()
-                        .flex_1()
                         .truncate()
                         .text_size(px(FONT_UI_SM))
-                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(INDIGO_ACTIVE))
-                        .child("欢迎使用 Memory Recall — 3 步让你的 Coding Agent 用上共享记忆"),
-                )
-                .child(ghost_btn(
-                    "btn-dismiss-onb",
-                    "收起引导",
-                    Some(IconName::X),
-                    true,
-                    cx.listener(|this, _, _, cx| {
-                        this.show_onboarding = false;
-                        this.show_toast("已收起引导，可在「数据与设置」重新打开", cx);
-                        cx.notify();
-                    }),
-                )),
+                        .child(format!("已扫描 {detected} 家来源 · {total_sessions} 段对话")),
+                ),
         )
         .child(
             h_flex()
-                .flex_wrap()
-                .gap(px(7.))
-                .child(step_chip(
-                    "onb-step-1",
-                    step1_done,
-                    format!("1. 已扫描 {detected} 家本地历史（{total_sessions} 段对话）"),
-                    Box::new(cx.listener(|this, _, _, cx| {
-                        this.active_view = ActiveView::Settings;
-                        cx.notify();
-                    })),
-                ))
-                .child(step_chip(
-                    "onb-step-2",
-                    step2_done,
-                    "2. 一键接入 Coding Agent（MCP / Skill / Hooks）".to_string(),
-                    Box::new(cx.listener(|this, _, _, cx| {
-                        this.active_view = ActiveView::Connect;
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(6.))
+                .child(action_btn(
+                    "onb-connect",
+                    "接入 Agent",
+                    BtnKind::Primary,
+                    Some(IconName::Plug),
+                    true,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_view(ActiveView::Connect);
                         this.refresh_connect_preview(cx);
                         cx.notify();
-                    })),
+                    }),
                 ))
-                .child(step_chip(
-                    "onb-step-3",
-                    step3_done,
-                    "3. 把对话带到其他 Agent 继续".to_string(),
-                    Box::new(cx.listener(|this, _, _, cx| {
+                .child(action_btn(
+                    "onb-transfer",
+                    "续作迁移",
+                    BtnKind::Secondary,
+                    Some(IconName::ArrowRightLeft),
+                    true,
+                    false,
+                    cx.listener(|this, _, _, cx| {
                         this.open_transfer_for_active(cx);
-                    })),
-                )),
+                    }),
+                ))
+                .child(
+                    div()
+                        .id("btn-dismiss-onb")
+                        .aria_label("收起引导")
+                        .size(px(24.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(INDIGO_SOFT)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_onboarding = false;
+                            cx.notify();
+                        }))
+                        .child(Icon::new(IconName::X).xsmall().text_color(rgb(INDIGO_META))),
+                ),
         )
 }
 
@@ -245,44 +201,73 @@ fn render_session_list_col(
         for sess in &app.snapshot.sessions {
             let sid = sess.session_id.clone();
             let active = app.active_session_id.as_deref() == Some(sess.session_id.as_str());
-            let mut meta_row = h_flex()
+
+            // Clean 2-line session item (NO pill clutter):
+            // Line 1: Title (L2 Semibold) + quiet star icon if starred
+            // Line 2: Agent · Date · Project (L3 quiet slate plain text)
+            let mut title_line = h_flex()
                 .items_center()
-                .gap(px(5.))
-                .flex_wrap()
-                .child(agent_chip(&sess.source));
-            if sess.is_private {
-                meta_row = meta_row.child(pill("私密", PillTone::Rose));
-            }
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(FONT_CARD_TITLE))
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .line_height(px(18.))
+                        .text_color(rgb(if active { INK_FOCAL } else { INK }))
+                        .truncate()
+                        .child(sess.title.clone()),
+                );
             if sess.is_starred {
-                meta_row = meta_row.child(
+                title_line = title_line.child(
                     Icon::new(IconName::Star)
                         .xsmall()
                         .text_color(rgb(STAR_GOLD))
                         .flex_shrink_0(),
                 );
             }
-            meta_row = meta_row.child(
-                div()
-                    .ml_auto()
-                    .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(INK_MUTED))
-                    .flex_shrink_0()
-                    .child(short_date(&sess.last_ts)),
-            );
 
-            let snippet = if sess.summary.trim().is_empty() {
-                format!("{} 条消息", sess.turn_count)
-            } else {
-                sess.summary.clone()
-            };
+            let mut meta_line = h_flex()
+                .items_center()
+                .gap(px(5.))
+                .min_w_0()
+                .text_size(px(FONT_CAPTION))
+                .text_color(rgb(INK_MUTED))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!(
+                            "{} · {} · {}",
+                            agent_short_name(&sess.source),
+                            short_date(&sess.last_ts),
+                            sess.project
+                        )),
+                );
+            if sess.is_private {
+                meta_line = meta_line.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(ROSE))
+                        .child("· 私密"),
+                );
+            }
 
             list_body = list_body.child(
                 div()
                     .id(SharedString::from(format!("thread-{}", sess.session_id)))
                     .w_full()
                     .min_w_0()
-                    .p(px(10.))
-                    .rounded(px(10.))
+                    .px(px(10.))
+                    .py(px(9.))
+                    .rounded(px(9.))
                     .border_1()
                     .border_color(if active {
                         rgb(BORDER_SELECTED).into()
@@ -296,7 +281,7 @@ fn render_session_list_col(
                     })
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(px(3.))
                     .cursor_pointer()
                     .hover(move |s| {
                         if active {
@@ -308,35 +293,8 @@ fn render_session_list_col(
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_session(sid.clone(), None, cx);
                     }))
-                    .child(meta_row)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_size(px(FONT_CARD_TITLE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .line_height(px(18.))
-                            .text_color(rgb(INK))
-                            .truncate()
-                            .child(sess.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_size(px(FONT_CAPTION))
-                            .line_height(px(15.))
-                            .text_color(rgb(INK_MUTED))
-                            .truncate()
-                            .child(snippet),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .font_family(MONO_FONT)
-                            .text_size(px(FONT_MONO_META))
-                            .text_color(rgb(INK_MUTED))
-                            .truncate()
-                            .child(sess.project.clone()),
-                    ),
+                    .child(title_line)
+                    .child(meta_line),
             );
         }
     }
@@ -416,24 +374,20 @@ fn render_reader_col(
     let is_private = sess.is_private;
     let in_q = app.in_thread_query.trim().to_lowercase();
 
-    let mut title_row = h_flex()
-        .items_center()
-        .gap(px(7.))
-        .flex_wrap()
-        .child(agent_chip(&sess.source))
-        .child(
-            div()
-                .min_w_0()
-                .text_size(px(FONT_SECTION_TITLE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .line_height(px(21.))
-                .text_color(rgb(INK))
-                .child(sess.title.clone()),
-        );
+    // Clean focal title (NO eyebrow/kicker pill above heading!) + quiet plain metadata line below
+    let mut title_row = h_flex().items_center().gap(px(8.)).flex_wrap().child(
+        div()
+            .min_w_0()
+            .text_size(px(FONT_SECTION_TITLE))
+            .font_weight(FontWeight::BOLD)
+            .line_height(px(24.))
+            .text_color(rgb(INK_FOCAL))
+            .child(sess.title.clone()),
+    );
     if is_private {
         title_row = title_row.child(pill_with_icon(
             IconName::Lock,
-            "私密 · 不跨 Agent 共享",
+            "私密",
             PillTone::Rose,
         ));
     }
@@ -446,8 +400,8 @@ fn render_reader_col(
 
     let header = h_flex()
         .w_full()
-        .px(px(16.))
-        .py(px(12.))
+        .px(px(20.))
+        .py(px(14.))
         .bg(rgb(BG_SOFT))
         .border_b_1()
         .border_color(rgb(BORDER_SOFT))
@@ -466,15 +420,32 @@ fn render_reader_col(
                         .w_full()
                         .min_w_0()
                         .items_center()
-                        .gap(px(4.))
-                        .font_family(MONO_FONT)
-                        .text_size(px(FONT_MONO_META))
+                        .gap(px(5.))
+                        .text_size(px(FONT_CAPTION))
                         .text_color(rgb(INK_MUTED))
-                        .child(div().min_w_0().flex_shrink(1.0).truncate().child(path_label))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(INK_2))
+                                .child(agent_short_name(&sess.source)),
+                        )
+                        .child("·")
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_shrink_1()
+                                .truncate()
+                                .font_family(MONO_FONT)
+                                .text_size(px(FONT_MONO_META))
+                                .child(path_label),
+                        )
                         .child(
                             div()
                                 .flex_shrink_0()
                                 .whitespace_nowrap()
+                                .font_family(MONO_FONT)
+                                .text_size(px(FONT_MONO_META))
                                 .child(format!(
                                     "· {} {}",
                                     short_date(&sess.last_ts),
@@ -495,7 +466,7 @@ fn render_reader_col(
                     if is_starred {
                         BtnKind::Ochre
                     } else {
-                        BtnKind::Secondary
+                        BtnKind::Ghost
                     },
                     Some(IconName::Star),
                     true,
@@ -506,11 +477,11 @@ fn render_reader_col(
                 ))
                 .child(action_btn(
                     "rd-private",
-                    if is_private { "取消私密" } else { "设为私密" },
+                    if is_private { "取消私密" } else { "私密" },
                     if is_private {
                         BtnKind::Danger
                     } else {
-                        BtnKind::Secondary
+                        BtnKind::Ghost
                     },
                     Some(if is_private {
                         IconName::LockOpen
@@ -536,11 +507,17 @@ fn render_reader_col(
                 )),
         );
 
-    let toolbar = h_flex()
+    let hidden_tool_cnt = detail
+        .events
+        .iter()
+        .filter(|ev| is_tool_or_empty_event(ev) && event_tool_display_text(ev).is_some())
+        .count();
+
+    let mut toolbar = h_flex()
         .w_full()
         .px(px(16.))
         .py(px(7.))
-        .gap(px(12.))
+        .gap(px(10.))
         .bg(rgb(BG_CARD))
         .border_b_1()
         .border_color(rgb(BORDER_SOFT))
@@ -554,45 +531,89 @@ fn render_reader_col(
                     .aria_label("在当前对话内查找")
                     .prefix(Icon::new(IconName::Search).xsmall().text_color(rgb(INK_MUTED))),
             ),
-        )
-        .child(
-            Checkbox::new("rd-show-tools")
-                .checked(app.show_tool_calls)
-                .label("显示工具调用")
-                .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                    this.show_tool_calls = *checked;
-                    cx.notify();
-                })),
         );
 
-    let mut feed = v_flex().max_w(px(760.)).w_full().gap(px(10.));
-    let mut visible_count = 0usize;
+    if hidden_tool_cnt > 0 {
+        let showing = app.show_tool_calls;
+        let toggle_label = if showing {
+            format!("隐藏 {hidden_tool_cnt} 条工具记录")
+        } else {
+            format!("已隐藏 {hidden_tool_cnt} 条工具记录")
+        };
+        toolbar = toolbar.child(
+            div()
+                .id("rd-toggle-tools")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.))
+                .h(px(24.))
+                .px(px(9.))
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(if showing { INDIGO_BORDER } else { BORDER_SOFT }))
+                .bg(rgb(if showing { INDIGO_SOFT } else { BG_WELL }))
+                .text_color(rgb(if showing { INDIGO_ACTIVE } else { INK_MUTED }))
+                .text_size(px(FONT_CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover(move |s| {
+                    s.bg(rgb(if showing { INDIGO_WASH } else { BG_HOVER }))
+                        .text_color(rgb(if showing { INDIGO_ACTIVE } else { INK }))
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_tool_calls = !this.show_tool_calls;
+                    cx.notify();
+                }))
+                .child(
+                    Icon::new(if showing { IconName::Wrench } else { IconName::EyeOff })
+                        .xsmall()
+                        .text_color(rgb(if showing { INDIGO_ACTIVE } else { INK_MUTED })),
+                )
+                .child(toggle_label),
+        );
+    }
 
-    for (idx, ev) in detail.events.iter().enumerate() {
-        let is_tool = ev.role == "tool";
-        if is_tool && !app.show_tool_calls {
-            continue;
-        }
-        if !in_q.is_empty() && !ev.content.to_lowercase().contains(&in_q) {
+    let mut feed = v_flex().max_w(px(760.)).w_full().gap(px(12.));
+    let mut visible_count = 0usize;
+    let mut turn_num = 0usize;
+
+    for ev in &detail.events {
+        let is_tool_or_empty = is_tool_or_empty_event(ev);
+        let display_text = if is_tool_or_empty {
+            if !app.show_tool_calls {
+                continue;
+            }
+            let Some(txt) = event_tool_display_text(ev) else {
+                continue;
+            };
+            txt
+        } else {
+            ev.content.clone()
+        };
+        if !in_q.is_empty() && !display_text.to_lowercase().contains(&in_q) {
             continue;
         }
         visible_count += 1;
+        if !is_tool_or_empty {
+            turn_num += 1;
+        }
 
-        let is_user = ev.role == "user";
+        let is_user = !is_tool_or_empty && ev.role == "user";
         let is_hl = app.highlight_event_id == Some(ev.id);
         let (card_bg, card_brd, meta_color) = if is_hl {
             (OCHRE_SOFT, OCHRE_BORDER, OCHRE_META)
         } else if is_user {
             (INDIGO_WASH, INDIGO_BORDER, INDIGO_META)
-        } else if is_tool {
-            (BG_WELL, BORDER, INK_MUTED)
+        } else if is_tool_or_empty {
+            (BG_WELL, BORDER_SOFT, INK_MUTED)
         } else {
-            (BG_SOFT, BORDER_SOFT, INK_MUTED)
+            (BG_CARD, BORDER_SOFT, INK_MUTED)
         };
 
         let who = if is_user {
             "我"
-        } else if is_tool {
+        } else if is_tool_or_empty {
             "工具记录"
         } else {
             agent_short_name(&sess.source)
@@ -621,16 +642,16 @@ fn render_reader_col(
                 }),
             )
             .into_any_element()
-        } else if !is_tool {
+        } else if !is_tool_or_empty {
             let ev_id = ev.id;
-            let quote = ev.content.clone();
+            let quote = display_text.clone();
             let proj = sess.project.clone();
             let agent = sess.source.clone();
             let sid = sess.session_id.clone();
             action_btn(
                 SharedString::from(format!("msg-remember-{}", ev.id)),
                 "记住",
-                BtnKind::Secondary,
+                BtnKind::Ghost,
                 Some(IconName::BookmarkCheck),
                 true,
                 false,
@@ -651,16 +672,25 @@ fn render_reader_col(
             div().into_any_element()
         };
 
+        let meta_label = if is_tool_or_empty {
+            "工具记录".to_string()
+        } else {
+            format!("{who} · 第 {turn_num} 条")
+        };
+
         let mut meta_left = h_flex()
             .items_center()
             .gap(px(6.))
             .text_size(px(FONT_CAPTION))
-            .text_color(rgb(meta_color))
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("{who} · 第 {} 条", idx + 1)),
-            );
+            .text_color(rgb(meta_color));
+        if is_tool_or_empty {
+            meta_left = meta_left.child(Icon::new(IconName::Wrench).xsmall().text_color(rgb(INK_MUTED)));
+        }
+        meta_left = meta_left.child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(meta_label),
+        );
         if is_hl {
             meta_left = meta_left.child(pill_with_icon(
                 IconName::BookmarkCheck,
@@ -671,13 +701,13 @@ fn render_reader_col(
 
         let mut body_el = div()
             .min_w_0()
-            .text_color(rgb(if is_tool { INK_2 } else { INK }))
-            .child(ev.content.clone());
-        if is_tool {
+            .text_color(rgb(if is_tool_or_empty { INK_2 } else { INK }))
+            .child(display_text);
+        if is_tool_or_empty {
             body_el = body_el
                 .font_family(MONO_FONT)
                 .text_size(px(FONT_UI_SM))
-                .line_height(px(18.));
+                .line_height(px(17.));
         } else {
             body_el = body_el.text_size(px(FONT_BODY)).line_height(px(21.));
         }
@@ -686,12 +716,13 @@ fn render_reader_col(
             v_flex()
                 .id(SharedString::from(format!("msg-card-{}", ev.id)))
                 .w_full()
-                .p(px(12.))
-                .rounded(px(10.))
+                .px(px(if is_tool_or_empty { 10. } else { 12. }))
+                .py(px(if is_tool_or_empty { 8. } else { 12. }))
+                .rounded(px(if is_tool_or_empty { 8. } else { 10. }))
                 .bg(rgb(card_bg))
                 .border_1()
                 .border_color(rgb(card_brd))
-                .gap(px(6.))
+                .gap(px(if is_tool_or_empty { 4. } else { 6. }))
                 .child(
                     h_flex()
                         .items_center()

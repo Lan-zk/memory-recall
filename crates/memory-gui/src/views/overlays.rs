@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::dialog::Dialog;
@@ -11,12 +12,12 @@ use gpui_kit::component::{h_flex, v_flex, Icon, Sizable, WindowExt};
 use gpui_kit::*;
 
 use crate::app::MemoryRecallApp;
-use crate::state::{build_palette_items, PaletteAction, ToastTone};
+use crate::state::{build_palette_items, filter_projects, PaletteAction, ToastTone};
 use crate::theme::{
-    action_btn, code_well, modal_shadow, pill, toast_shadow, BtnKind, PillTone, BG_BACKDROP,
-    BG_CARD, BG_HOVER, BG_SELECTED, BG_SOFT, BG_WELL, BORDER, BORDER_SOFT, FONT_CAPTION,
-    FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, INDIGO_ACTIVE, INK, INK_2, INK_INVERSE,
-    INK_MUTED, MONO_FONT, OK_DOT, ROSE_BORDER, STAR_GOLD,
+    action_btn, code_well, ease_out_expo, modal_shadow, pill, status_dot, toast_shadow, BtnKind,
+    PillTone, BG_BACKDROP, BG_CARD, BG_HOVER, BG_SELECTED, BG_SOFT, BG_WELL, BORDER, BORDER_SOFT,
+    FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, INDIGO, INDIGO_ACTIVE, INK, INK_2,
+    INK_INVERSE, INK_MUTED, MONO_FONT, OK_DOT, ROSE_BORDER, STAR_GOLD,
 };
 
 pub fn render_command_palette(
@@ -206,6 +207,214 @@ pub fn render_command_palette(
                         .text_color(rgb(INK_MUTED))
                         .child("↑/↓ 选择 · Enter 执行 · Esc 关闭")
                         .child(format!("{} 条结果", items.len())),
+                )
+                .with_animation(
+                    SharedString::from(format!("pal-enter-{}", app.palette_open_gen)),
+                    Animation::new(Duration::from_millis(130)).with_easing(ease_out_expo),
+                    |el, delta| el.opacity(0.35 + 0.65 * delta),
+                ),
+        )
+}
+
+pub fn render_project_picker(
+    app: &MemoryRecallApp,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let filtered = filter_projects(&app.snapshot.projects, &app.project_picker_query);
+    let selected = if filtered.is_empty() {
+        0
+    } else {
+        app.project_picker_selected.min(filtered.len() - 1)
+    };
+
+    let mut list = v_flex()
+        .id("project-picker-list-scroll")
+        .max_h(px(412.))
+        .overflow_y_scrollbar()
+        .p(px(8.))
+        .gap(px(2.));
+
+    if filtered.is_empty() {
+        list = list.child(
+            div()
+                .py(px(24.))
+                .text_center()
+                .text_size(px(FONT_UI_SM))
+                .text_color(rgb(INK_MUTED))
+                .child("没有匹配的项目"),
+        );
+    } else {
+        for (idx, proj) in filtered.iter().enumerate() {
+            let is_sel = idx == selected;
+            let is_cur = proj.project == app.active_project;
+            let pid = proj.project.clone();
+            let pending = (proj.pending_count + proj.conflict_count) as usize;
+            let path_sub = if proj.project_path.is_empty() {
+                "本地项目".to_string()
+            } else {
+                proj.project_path.clone()
+            };
+
+            let mut trailing = h_flex().items_center().gap(px(6.)).flex_shrink_0().child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(FONT_MONO_META))
+                    .text_color(rgb(INK_MUTED))
+                    .child(format!("{} 会话", proj.session_count)),
+            );
+            if pending > 0 {
+                trailing = trailing.child(pill(format!("待审 {pending}"), PillTone::Ochre));
+            }
+            if is_cur {
+                trailing = trailing.child(
+                    Icon::new(IconName::Check)
+                        .small()
+                        .text_color(rgb(INDIGO_ACTIVE)),
+                );
+            }
+
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("pp-item-{pid}")))
+                    .w_full()
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(8.))
+                    .bg(if is_sel {
+                        rgb(BG_SELECTED).into()
+                    } else if is_cur {
+                        rgb(BG_SOFT).into()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(9.))
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if is_sel {
+                            s
+                        } else {
+                            s.bg(rgb(BG_HOVER))
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_project(pid.clone(), this.project_tab, cx);
+                    }))
+                    .child(status_dot(if is_cur { INDIGO } else { 0x94a3b8 }))
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(FONT_UI_SM))
+                                    .font_weight(if is_cur || is_sel {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(rgb(INK))
+                                    .truncate()
+                                    .child(proj.project.clone()),
+                            )
+                            .child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(FONT_CAPTION))
+                                    .text_color(rgb(if is_sel { INK_2 } else { INK_MUTED }))
+                                    .truncate()
+                                    .child(path_sub),
+                            ),
+                    )
+                    .child(trailing),
+            );
+        }
+    }
+
+    div()
+        .id("project-picker-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(rgba(BG_BACKDROP))
+        .flex()
+        .items_start()
+        .justify_center()
+        .pt(px(84.))
+        .px(px(18.))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.project_picker_open = false;
+            cx.notify();
+        }))
+        .child(
+            v_flex()
+                .id("project-picker-panel")
+                .w(px(560.))
+                .max_w_full()
+                .bg(rgb(BG_CARD))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .rounded(px(12.))
+                .shadow(modal_shadow())
+                .overflow_hidden()
+                .on_click(|_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(
+                    h_flex()
+                        .p(px(12.))
+                        .gap(px(8.))
+                        .border_b_1()
+                        .border_color(rgb(BORDER_SOFT))
+                        .items_center()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&app.project_picker_input)
+                                    .h(px(34.))
+                                    .cleanable(true)
+                                    .aria_label("筛选项目")
+                                    .prefix(
+                                        Icon::new(IconName::Search)
+                                            .small()
+                                            .text_color(rgb(INK_MUTED)),
+                                    ),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(5.))
+                                .bg(rgb(BG_WELL))
+                                .border_1()
+                                .border_color(rgb(BORDER))
+                                .font_family(MONO_FONT)
+                                .text_size(px(FONT_MONO_META))
+                                .text_color(rgb(INK_MUTED))
+                                .child("Esc"),
+                        ),
+                )
+                .child(list)
+                .child(
+                    h_flex()
+                        .px(px(14.))
+                        .py(px(9.))
+                        .bg(rgb(BG_SOFT))
+                        .border_t_1()
+                        .border_color(rgb(BORDER_SOFT))
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(INK_MUTED))
+                        .child("↑/↓ 选择 · Enter 切换 · Esc 关闭")
+                        .child(format!("{} / {} 个项目", filtered.len(), app.snapshot.projects.len())),
+                )
+                .with_animation(
+                    SharedString::from(format!("pp-enter-{}", app.project_picker_gen)),
+                    Animation::new(Duration::from_millis(130)).with_easing(ease_out_expo),
+                    |el, delta| el.opacity(0.35 + 0.65 * delta),
                 ),
         )
 }
@@ -266,7 +475,11 @@ pub fn render_toast(
             .right_0()
             .flex()
             .justify_center()
-            .child(pill_bar),
+            .child(pill_bar.with_animation(
+                SharedString::from(format!("toast-enter-{}", toast.generation)),
+                Animation::new(Duration::from_millis(130)).with_easing(ease_out_expo),
+                |el, delta| el.opacity(0.3 + 0.7 * delta),
+            )),
     )
 }
 

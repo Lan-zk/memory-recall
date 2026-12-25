@@ -13,12 +13,12 @@ use gpui_kit::component::{h_flex, v_flex, Icon, Sizable};
 use gpui_kit::*;
 
 use crate::app::MemoryRecallApp;
-use crate::state::{format_bytes, format_sql_meta, humanize_sql_error, short_hhmmss, ActiveView, DevTab};
+use crate::state::{format_bytes, format_sql_meta, humanize_sql_error, short_hhmmss, ActiveView, DevTab, ProjectTab};
 use crate::theme::{
-    action_btn, card_surface, notice_banner, pill, tonal_well, BtnKind, PillTone, BG_CARD,
-    BG_HOVER, BG_SOFT, BG_WELL, BORDER, BORDER_SOFT, FONT_CAPTION, FONT_CARD_TITLE,
-    FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM, INK, INK_2, INK_MUTED, MONO_FONT,
-    OK_SWITCH, ROSE,
+    action_btn, card_surface, notice_banner, pill, spinner_action_btn, status_dot, tonal_well,
+    BtnKind, PillTone, BG_CARD, BG_HOVER, BG_SOFT, BG_WELL, BORDER, BORDER_SOFT, DOT_IDLE,
+    FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM,
+    INK, INK_2, INK_FOCAL, INK_MUTED, MONO_FONT, OK_DOT, OK_SWITCH, ROSE,
 };
 
 pub fn render_settings_view(
@@ -28,37 +28,26 @@ pub fn render_settings_view(
 ) -> impl IntoElement {
     let header = h_flex()
         .w_full()
+        .h(px(56.))
+        .flex_shrink_0()
         .px(px(18.))
-        .py(px(10.))
         .bg(rgb(BG_SOFT))
         .border_b_1()
         .border_color(rgb(BORDER))
         .items_center()
         .justify_between()
         .gap(px(12.))
-        .flex_wrap()
         .child(
-            v_flex()
-                .flex_1()
-                .min_w(px(220.))
-                .child(
-                    div()
-                        .text_size(px(FONT_PAGE_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK))
-                        .child("数据、同步与隐私设置"),
-                )
-                .child(
-                    div()
-                        .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(INK_MUTED))
-                        .child("管理本地历史同步、自定义导入来源、自动脱敏规则与快照备份"),
-                ),
+            div()
+                .text_size(px(FONT_PAGE_TITLE))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(INK_FOCAL))
+                .child("设置"),
         )
-        .child(action_btn(
+        .child(spinner_action_btn(
             "st-sync-all",
             if app.is_syncing {
-                "正在增量同步…"
+                "同步中…"
             } else {
                 "增量同步全部"
             },
@@ -66,6 +55,7 @@ pub fn render_settings_view(
             Some(IconName::RefreshCw),
             false,
             app.is_syncing,
+            false,
             cx.listener(|this, _, _, cx| {
                 this.run_sync_all(cx);
             }),
@@ -99,9 +89,9 @@ pub fn render_settings_view(
                 .flex_1()
                 .min_h_0()
                 .px(px(18.))
-                .py(px(10.))
-                .pb(px(16.))
-                .gap(px(10.))
+                .py(px(14.))
+                .pb(px(32.))
+                .gap(px(14.))
                 .overflow_y_scroll()
                 .track_scroll(&app.settings_scroll_handle)
                 .child(adapters_card)
@@ -146,21 +136,14 @@ fn render_adapters_card(
                                 h_flex()
                                     .items_center()
                                     .gap(px(6.))
+                                    .child(status_dot(if has_data { OK_DOT } else { DOT_IDLE }))
                                     .child(
                                         div()
                                             .text_size(px(FONT_UI_SM))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(INK))
                                             .child(ag.display_name.clone()),
-                                    )
-                                    .child(pill(
-                                        if has_data { "已检测" } else { "未检测" },
-                                        if has_data {
-                                            PillTone::Ok
-                                        } else {
-                                            PillTone::Neutral
-                                        },
-                                    )),
+                                    ),
                             )
                             .child(
                                 div()
@@ -174,12 +157,17 @@ fn render_adapters_card(
                                     }),
                             ),
                     )
-                    .child(action_btn(
+                    .child(spinner_action_btn(
                         SharedString::from(format!("st-rescan-{src_id}")),
-                        "重扫",
+                        if app.syncing_source.as_deref() == Some(src_id.as_str()) {
+                            "扫描中…"
+                        } else {
+                            "重扫"
+                        },
                         BtnKind::Secondary,
                         None,
                         true,
+                        app.syncing_source.as_deref() == Some(src_id.as_str()),
                         !has_data || app.is_syncing,
                         cx.listener(move |this, _, _, cx| {
                             this.rescan_single_source(src_id.clone(), cx);
@@ -208,7 +196,7 @@ fn render_adapters_card(
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(INK))
-                        .child("本地历史同步（6 家内置来源）"),
+                        .child("本地来源"),
                 )
                 .child(
                     h_flex()
@@ -218,7 +206,7 @@ fn render_adapters_card(
                             Switch::new("st-watch-switch")
                                 .checked(app.snapshot.config.watch_enabled)
                                 .color(Hsla::from(rgb(OK_SWITCH)))
-                                .accessibility_label("实时文件监听")
+                                .accessibility_label("文件监听")
                                 .on_change(cx.listener(|this, val: &bool, _, cx| {
                                     this.set_watch_enabled(*val, cx);
                                 })),
@@ -227,7 +215,7 @@ fn render_adapters_card(
                             div()
                                 .text_size(px(FONT_UI_SM))
                                 .text_color(rgb(INK_2))
-                                .child("实时文件监听（Watch）"),
+                                .child("文件监听"),
                         ),
                 ),
         )
@@ -364,13 +352,13 @@ fn render_privacy_card(
                     div()
                         .text_size(px(FONT_UI_SM))
                         .text_color(rgb(INK_2))
-                        .child("暂停所有本地采集（隐私模式）"),
+                        .child("暂停采集"),
                 )
                 .child(
                     Switch::new("st-privacy-pause")
                         .checked(app.snapshot.config.privacy_paused)
                         .color(Hsla::from(rgb(OK_SWITCH)))
-                        .accessibility_label("暂停本地采集")
+                        .accessibility_label("暂停采集")
                         .on_change(cx.listener(|this, val: &bool, _, cx| {
                             this.set_privacy_paused(*val, cx);
                         })),
@@ -381,19 +369,19 @@ fn render_privacy_card(
                 .text_size(px(FONT_CAPTION))
                 .line_height(px(16.))
                 .text_color(rgb(INK_MUTED))
-                .child("自动脱敏已启用：Bearer ***、sk-***、ghp_***、api_key=***、token=***、密码：*** 及私钥块。"),
+                .child("自动脱敏：Bearer · sk- · ghp_ · api_key · password · PEM"),
         )
         .child(
             h_flex().child(action_btn(
                 "st-restore-onb",
-                "重新显示首次使用引导条",
+                "重新显示引导条",
                 BtnKind::Secondary,
                 Some(IconName::Info),
                 true,
                 false,
                 cx.listener(|this, _, _, cx| {
                     this.show_onboarding = true;
-                    this.active_view = ActiveView::Conversations;
+                    this.set_view(ActiveView::Conversations);
                     cx.notify();
                 }),
             )),
@@ -424,9 +412,7 @@ fn render_backup_card(
                 .text_size(px(FONT_CAPTION))
                 .line_height(px(17.))
                 .text_color(rgb(INK_MUTED))
-                .child(format!(
-                    "全部对话与记忆仅保存在本机（{db_size}），不会自动上传云端。"
-                )),
+                .child(format!("本地存储 · {db_size}")),
         )
         .child(
             div()
@@ -519,7 +505,7 @@ fn render_dev_inspector_card(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(INK_MUTED))
-                        .child("日常无需关注；展开可查看三层存储指标、运行只读 SQL 查询与观测 MCP 实时调用。"),
+                        .child("L0/L1/L2 指标 · 只读 SQL · MCP 日志"),
                 ),
         )
         .child(
@@ -540,7 +526,7 @@ fn render_dev_inspector_card(
         );
 
     let panel_body = match app.dev_tab {
-        DevTab::Tiers => render_dev_tiers(app, compact).into_any_element(),
+        DevTab::Tiers => render_dev_tiers(app, compact, cx).into_any_element(),
         DevTab::Sql => render_dev_sql(app, cx).into_any_element(),
         DevTab::Mcp => render_dev_mcp(app, cx).into_any_element(),
     };
@@ -591,7 +577,11 @@ fn render_dev_inspector_card(
     )
 }
 
-fn render_dev_tiers(app: &MemoryRecallApp, compact: bool) -> impl IntoElement {
+fn render_dev_tiers(
+    app: &MemoryRecallApp,
+    compact: bool,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
     let l0_cnt = app
         .snapshot
         .all_memories
@@ -606,8 +596,12 @@ fn render_dev_tiers(app: &MemoryRecallApp, compact: bool) -> impl IntoElement {
         .count();
     let ov = &app.snapshot.overview;
 
-    let tier_well = |icon: IconName, title: &'static str, metric: String, sub: String| {
-        tonal_well()
+    let tier_well = |icon: IconName,
+                     title: &'static str,
+                     metric: String,
+                     sub: String,
+                     footer: Option<AnyElement>| {
+        let mut w = tonal_well()
             .flex_1()
             .min_w(px(180.))
             .bg(rgb(BG_WELL))
@@ -638,7 +632,11 @@ fn render_dev_tiers(app: &MemoryRecallApp, compact: bool) -> impl IntoElement {
                     .text_size(px(FONT_CAPTION))
                     .text_color(rgb(INK_MUTED))
                     .child(sub),
-            )
+            );
+        if let Some(f) = footer {
+            w = w.child(div().mt(px(4.)).child(f));
+        }
+        w
     };
 
     let c1 = tier_well(
@@ -646,6 +644,21 @@ fn render_dev_tiers(app: &MemoryRecallApp, compact: bool) -> impl IntoElement {
         "L0 热缓存（0-Hop）",
         format!("{l0_cnt} 份项目简报"),
         "开场直接装载，低 Token 占用".to_string(),
+        Some(
+            h_flex()
+                .child(action_btn(
+                    "dv-l0-go",
+                    "前往项目记忆",
+                    BtnKind::Ghost,
+                    Some(IconName::ArrowUpRight),
+                    true,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.open_project(this.active_project.clone(), ProjectTab::Context, cx);
+                    }),
+                ))
+                .into_any_element(),
+        ),
     );
     let c2 = tier_well(
         IconName::BookOpen,
@@ -654,6 +667,26 @@ fn render_dev_tiers(app: &MemoryRecallApp, compact: bool) -> impl IntoElement {
         format!(
             "待审 {} · 冲突 {} · 交接 {}",
             ov.pending_memories, ov.conflict_memories, ov.total_handoffs
+        ),
+        Some(
+            h_flex()
+                .child(spinner_action_btn(
+                    "dv-l1-distill",
+                    if app.is_distilling {
+                        "提炼中…"
+                    } else {
+                        "从当前项目提炼"
+                    },
+                    BtnKind::Secondary,
+                    Some(IconName::Sparkles),
+                    true,
+                    app.is_distilling,
+                    app.active_project.is_empty(),
+                    cx.listener(|this, _, _, cx| {
+                        this.distill_active_project(cx);
+                    }),
+                ))
+                .into_any_element(),
         ),
     );
     let c3 = tier_well(
@@ -665,13 +698,21 @@ fn render_dev_tiers(app: &MemoryRecallApp, compact: bool) -> impl IntoElement {
             app.snapshot.schema_tables.len(),
             format_bytes(ov.db_size_bytes)
         ),
+        None,
     );
 
-    if compact {
+    let grid = if compact {
         v_flex().w_full().gap(px(8.)).child(c1).child(c2).child(c3)
     } else {
         h_flex().w_full().items_stretch().gap(px(10.)).child(c1).child(c2).child(c3)
-    }
+    };
+
+    v_flex().w_full().pb(px(12.)).gap(px(8.)).child(grid).child(
+        div()
+            .text_size(px(FONT_CAPTION))
+            .text_color(rgb(INK_MUTED))
+            .child("来源：自动提炼 · 对话「记住」· MCP 沉淀"),
+    )
 }
 
 fn render_dev_sql(

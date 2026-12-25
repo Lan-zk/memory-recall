@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use memory_core::{
-    AgentConnectStatus, AppConfig, ConfigPatchPreview, ConnectScope, EventRecord, HandoffRecord,
+    AgentConnectStatus, AppConfig, ConfigPatchPreview, ConnectScope, EventRecord,
     McpTraceRecord, MemoryRecord, OverviewStats, ProjectSummary, RegisteredSourceRecord,
     SessionDetail, SessionRecord, SourceStats, SqlQueryResult, TableSchema,
 };
@@ -74,7 +74,6 @@ pub struct Snapshot {
     pub review_memories: Vec<MemoryRecord>,
     pub all_memories: Vec<MemoryRecord>,
     pub global_prefs: Vec<MemoryRecord>,
-    pub handoffs: Vec<HandoffRecord>,
     pub connect_agents: Vec<AgentConnectStatus>,
     pub registered_sources: Vec<RegisteredSourceRecord>,
     pub mcp_traces: Vec<McpTraceRecord>,
@@ -119,19 +118,155 @@ pub enum PaletteAction {
     OpenSession(String),
 }
 
-pub fn parse_initial_view(s: &str) -> (ActiveView, Option<TransferMode>, Option<ProjectTab>, bool, bool) {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "transfer" | "conv-transfer" => (ActiveView::Transfer, Some(TransferMode::Native), None, false, false),
-        "transfer-draft" => (ActiveView::Transfer, Some(TransferMode::Draft), None, false, false),
-        "project" | "project-context" => (ActiveView::Project, None, Some(ProjectTab::Context), false, false),
-        "project-handoff" => (ActiveView::Project, None, Some(ProjectTab::Handoff), false, false),
-        "project-review" => (ActiveView::Project, None, Some(ProjectTab::Review), false, false),
-        "connect" | "connect-default" => (ActiveView::Connect, None, None, false, false),
-        "settings" | "settings-default" => (ActiveView::Settings, None, None, false, false),
-        "settings-dev" | "dev" => (ActiveView::Settings, None, None, true, false),
-        "cmd" | "palette" => (ActiveView::Conversations, None, None, false, true),
-        _ => (ActiveView::Conversations, None, None, false, false),
+#[derive(Clone, Debug)]
+pub struct InitialViewConfig {
+    pub view: ActiveView,
+    pub transfer_mode: Option<TransferMode>,
+    pub project_tab: Option<ProjectTab>,
+    pub dev_open: bool,
+    pub dev_tab: Option<DevTab>,
+    pub palette_open: bool,
+    pub project_picker_open: bool,
+    pub connect_diff_open: bool,
+    pub show_tool_calls: bool,
+    pub simulate_syncing: bool,
+    pub sql_reject_demo: bool,
+}
+
+impl Default for InitialViewConfig {
+    fn default() -> Self {
+        Self {
+            view: ActiveView::Conversations,
+            transfer_mode: None,
+            project_tab: None,
+            dev_open: false,
+            dev_tab: None,
+            palette_open: false,
+            project_picker_open: false,
+            connect_diff_open: false,
+            show_tool_calls: false,
+            simulate_syncing: false,
+            sql_reject_demo: false,
+        }
     }
+}
+
+pub fn parse_initial_view(s: &str) -> InitialViewConfig {
+    let mut cfg = InitialViewConfig::default();
+    match s.trim().to_ascii_lowercase().as_str() {
+        "transfer" | "conv-transfer" => {
+            cfg.view = ActiveView::Transfer;
+            cfg.transfer_mode = Some(TransferMode::Native);
+        }
+        "transfer-draft" => {
+            cfg.view = ActiveView::Transfer;
+            cfg.transfer_mode = Some(TransferMode::Draft);
+        }
+        "project" | "project-context" => {
+            cfg.view = ActiveView::Project;
+            cfg.project_tab = Some(ProjectTab::Context);
+        }
+        "project-picker" => {
+            cfg.view = ActiveView::Project;
+            cfg.project_tab = Some(ProjectTab::Context);
+            cfg.project_picker_open = true;
+        }
+        "project-handoff" => {
+            cfg.view = ActiveView::Project;
+            cfg.project_tab = Some(ProjectTab::Handoff);
+        }
+        "project-review" => {
+            cfg.view = ActiveView::Project;
+            cfg.project_tab = Some(ProjectTab::Review);
+        }
+        "connect" | "connect-default" => {
+            cfg.view = ActiveView::Connect;
+        }
+        "connect-diff" => {
+            cfg.view = ActiveView::Connect;
+            cfg.connect_diff_open = true;
+        }
+        "settings" | "settings-default" => {
+            cfg.view = ActiveView::Settings;
+        }
+        "settings-dev" | "dev" => {
+            cfg.view = ActiveView::Settings;
+            cfg.dev_open = true;
+            cfg.dev_tab = Some(DevTab::Sql);
+        }
+        "settings-tiers" => {
+            cfg.view = ActiveView::Settings;
+            cfg.dev_open = true;
+            cfg.dev_tab = Some(DevTab::Tiers);
+        }
+        "settings-mcp" => {
+            cfg.view = ActiveView::Settings;
+            cfg.dev_open = true;
+            cfg.dev_tab = Some(DevTab::Mcp);
+        }
+        "settings-sql-reject" => {
+            cfg.view = ActiveView::Settings;
+            cfg.dev_open = true;
+            cfg.dev_tab = Some(DevTab::Sql);
+            cfg.sql_reject_demo = true;
+        }
+        "syncing" => {
+            cfg.view = ActiveView::Conversations;
+            cfg.simulate_syncing = true;
+        }
+        "conv-tools" => {
+            cfg.view = ActiveView::Conversations;
+            cfg.show_tool_calls = true;
+        }
+        "cmd" | "palette" => {
+            cfg.view = ActiveView::Conversations;
+            cfg.palette_open = true;
+        }
+        _ => {}
+    }
+    cfg
+}
+
+/// True for tool-role records or events with blank/whitespace-only text content.
+pub fn is_tool_or_empty_event(ev: &EventRecord) -> bool {
+    ev.role == "tool" || ev.content.trim().is_empty()
+}
+
+/// Text to show for a tool/non-text record when `show_tool_calls` is enabled.
+/// Returns `None` if both `content` and `raw_tool_summary` are empty (skip completely).
+pub fn event_tool_display_text(ev: &EventRecord) -> Option<String> {
+    let c = ev.content.trim();
+    if !c.is_empty() {
+        return Some(c.to_string());
+    }
+    let s = ev.raw_tool_summary.trim();
+    if !s.is_empty() {
+        return Some(s.to_string());
+    }
+    None
+}
+
+/// True if an event is a non-empty user/assistant/summary conversational turn.
+pub fn is_text_turn(ev: &EventRecord) -> bool {
+    matches!(ev.role.as_str(), "user" | "assistant" | "summary") && !ev.content.trim().is_empty()
+}
+
+/// Filter projects by slug or path for the searchable Project Picker overlay.
+pub fn filter_projects<'a>(
+    projects: &'a [ProjectSummary],
+    query: &str,
+) -> Vec<&'a ProjectSummary> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return projects.iter().collect();
+    }
+    projects
+        .iter()
+        .filter(|p| {
+            p.project.to_ascii_lowercase().contains(&q)
+                || p.project_path.to_ascii_lowercase().contains(&q)
+        })
+        .collect()
 }
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -225,7 +360,7 @@ pub fn compose_selective_draft(
     }
 
     for (idx, ev) in events.iter().enumerate() {
-        if !picked_ids.contains(&ev.id) {
+        if !picked_ids.contains(&ev.id) || ev.content.trim().is_empty() {
             continue;
         }
         let who = if ev.role == "user" { "我" } else { "助手" };
@@ -281,6 +416,7 @@ pub fn compose_relay_draft(
             .iter()
             .filter(|(_, ev)| {
                 picked_keys.contains(&ev.id)
+                    && !ev.content.trim().is_empty()
                     && kinds.get(&ev.id).map(String::as_str).unwrap_or("decision") == bucket_key
             })
             .collect();
@@ -470,5 +606,73 @@ mod tests {
         if std::env::var("MEMORY_RECALL_HOME").is_err() {
             assert!(!crate::demo::is_safe_isolated_home(&home));
         }
+    }
+
+    #[test]
+    fn empty_and_tool_events_are_classified_cleanly() {
+        let make = |role: &str, content: &str, summary: &str| EventRecord {
+            id: 1,
+            event_uid: "u".into(),
+            source: "codex".into(),
+            session_id: "s".into(),
+            project: "p".into(),
+            project_path: "/p".into(),
+            title: "t".into(),
+            role: role.into(),
+            content: content.into(),
+            raw_tool_summary: summary.into(),
+            ts: "2026-12-25T00:00:00Z".into(),
+            ts_epoch: 1,
+            meta_json: "{}".into(),
+        };
+        let tool_summary_only = make("tool", "", "rg --files");
+        assert!(is_tool_or_empty_event(&tool_summary_only));
+        assert_eq!(
+            event_tool_display_text(&tool_summary_only).as_deref(),
+            Some("rg --files")
+        );
+        assert!(!is_text_turn(&tool_summary_only));
+
+        let blank_assistant = make("assistant", "   ", "");
+        assert!(is_tool_or_empty_event(&blank_assistant));
+        assert!(event_tool_display_text(&blank_assistant).is_none());
+        assert!(!is_text_turn(&blank_assistant));
+
+        let real_user = make("user", "hello", "");
+        assert!(!is_tool_or_empty_event(&real_user));
+        assert!(is_text_turn(&real_user));
+    }
+
+    #[test]
+    fn filter_projects_matches_slug_and_path() {
+        let projects = vec![
+            ProjectSummary {
+                project: "memory-recall".into(),
+                project_path: "/dev/memory-recall".into(),
+                session_count: 3,
+                event_count: 10,
+                memory_count: 2,
+                pending_count: 1,
+                conflict_count: 0,
+                last_ts: "2026-12-25T00:00:00Z".into(),
+                last_ts_epoch: 10,
+                sources: vec![],
+            },
+            ProjectSummary {
+                project: "atlas-billing".into(),
+                project_path: "/services/billing".into(),
+                session_count: 2,
+                event_count: 8,
+                memory_count: 1,
+                pending_count: 0,
+                conflict_count: 0,
+                last_ts: "2026-12-24T00:00:00Z".into(),
+                last_ts_epoch: 9,
+                sources: vec![],
+            },
+        ];
+        assert_eq!(filter_projects(&projects, "").len(), 2);
+        assert_eq!(filter_projects(&projects, "services")[0].project, "atlas-billing");
+        assert_eq!(filter_projects(&projects, "MEMORY")[0].project, "memory-recall");
     }
 }

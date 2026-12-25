@@ -8,8 +8,22 @@
 //! - Zero gradients, zero fake traffic lights, zero side-stripe accent bars, zero emoji icons.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable, Theme};
 use gpui_kit::*;
+
+// ---------------------------------------------------------------------------
+// Motion Easing (matches impeccable/reference/animate.md)
+// ---------------------------------------------------------------------------
+pub fn ease_out_expo(t: f32) -> f32 {
+    if t >= 1.0 {
+        1.0
+    } else if t <= 0.0 {
+        0.0
+    } else {
+        1.0 - 2.0_f32.powf(-10.0 * t)
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Surface & Border Tokens
@@ -32,11 +46,12 @@ pub const BORDER_FOCUS: u32 = 0x4f46e5;
 pub const BORDER_SELECTED: u32 = 0x6366f1;
 
 // ---------------------------------------------------------------------------
-// Ink Hierarchy
+// Ink Hierarchy (3-tier: Focal L1 -> Primary L2 -> Quiet Slate L3)
 // ---------------------------------------------------------------------------
+pub const INK_FOCAL: u32 = 0x0f172a;
 pub const INK: u32 = 0x1e293b;
 pub const INK_2: u32 = 0x334155;
-pub const INK_MUTED: u32 = 0x47586c;
+pub const INK_MUTED: u32 = 0x526378;
 pub const INK_DISABLED: u32 = 0x5b6b80;
 pub const INK_INVERSE: u32 = 0xf8fafc;
 
@@ -83,13 +98,14 @@ pub const DOT_IDLE: u32 = 0x64748b;
 
 // ---------------------------------------------------------------------------
 // Typography Scale (11px hard floor; theme.font_size stays 16px!)
+// Clear 3-tier hierarchy: L1 18-19px Bold / L2 13.5px / L3 11.5-12px muted
 // ---------------------------------------------------------------------------
-pub const FONT_PAGE_TITLE: f32 = 17.0;
-pub const FONT_SECTION_TITLE: f32 = 15.0;
-pub const FONT_CARD_TITLE: f32 = 13.0;
-pub const FONT_BODY: f32 = 13.0;
+pub const FONT_PAGE_TITLE: f32 = 19.0;
+pub const FONT_SECTION_TITLE: f32 = 18.0;
+pub const FONT_CARD_TITLE: f32 = 13.5;
+pub const FONT_BODY: f32 = 13.5;
 pub const FONT_UI_SM: f32 = 12.0;
-pub const FONT_CAPTION: f32 = 11.0;
+pub const FONT_CAPTION: f32 = 11.5;
 pub const FONT_MONO_BODY: f32 = 12.0;
 pub const FONT_MONO_META: f32 = 11.0;
 
@@ -486,6 +502,158 @@ pub fn ghost_btn(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     action_btn(id, label, BtnKind::Ghost, icon, compact, false, on_click)
+}
+
+/// Button with built-in `Spinner` (honors `reduce_motion`) while `loading` is true.
+pub fn spinner_action_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    kind: BtnKind,
+    icon: Option<IconName>,
+    compact: bool,
+    loading: bool,
+    disabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let is_disabled = disabled || loading;
+    let (bg, fg, brd, hover_bg, active_bg, hover_brd) = match kind {
+        BtnKind::Primary => (INDIGO, BG_CARD, INDIGO, INDIGO_HOVER, INDIGO_ACTIVE, INDIGO_HOVER),
+        BtnKind::Secondary => (BG_CARD, INK, BORDER, BG_HOVER, BORDER_SOFT, BORDER_STRONG),
+        BtnKind::Ghost => (BG_SOFT, INK_2, BG_SOFT, BG_HOVER, BORDER_SOFT, BG_HOVER),
+        BtnKind::Teal => (TEAL_SOFT, TEAL, TEAL_BORDER, 0xb2f5ea, 0x99f6e4, TEAL),
+        BtnKind::Ochre => (OCHRE_SOFT, OCHRE, OCHRE_BORDER, 0xfde68a, 0xfcd34d, OCHRE),
+        BtnKind::Ok => (OK_SOFT, OK, OK_BORDER, 0xa7f3d0, 0x6ee7b7, OK),
+        BtnKind::Danger => (ROSE_SOFT, ROSE, ROSE_BORDER, 0xfecdd3, 0xfda4af, ROSE_STRONG_BORDER),
+    };
+
+    let height = if compact { px(26.) } else { px(30.) };
+    let pad_x = if compact { px(9.) } else { px(12.) };
+    let font_sz = if compact { px(FONT_CAPTION) } else { px(FONT_UI_SM) };
+
+    let base_bg = if loading && matches!(kind, BtnKind::Primary) {
+        rgb(INDIGO).into()
+    } else if matches!(kind, BtnKind::Ghost) {
+        gpui::transparent_black()
+    } else if is_disabled && !loading {
+        rgb(BG_WELL).into()
+    } else {
+        rgb(bg).into()
+    };
+    let base_brd = if loading && matches!(kind, BtnKind::Primary) {
+        rgb(INDIGO).into()
+    } else if matches!(kind, BtnKind::Ghost) {
+        gpui::transparent_black()
+    } else if is_disabled && !loading {
+        rgb(BORDER_SOFT).into()
+    } else {
+        rgb(brd).into()
+    };
+    let text_col = if is_disabled && !loading {
+        INK_DISABLED
+    } else {
+        fg
+    };
+
+    let mut el = div()
+        .id(id.into())
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(5.))
+        .h(height)
+        .px(pad_x)
+        .rounded(px(if compact { 6. } else { 8. }))
+        .bg(base_bg)
+        .border_1()
+        .border_color(base_brd)
+        .text_color(rgb(text_col))
+        .text_size(font_sz)
+        .font_weight(FontWeight::MEDIUM)
+        .whitespace_nowrap()
+        .flex_shrink_0();
+
+    if loading {
+        el = el.child(Spinner::new().xsmall().color(Hsla::from(rgb(text_col))));
+    } else if let Some(ic) = icon {
+        let icon_el = if compact {
+            Icon::new(ic).xsmall()
+        } else {
+            Icon::new(ic).small()
+        };
+        el = el.child(icon_el.text_color(rgb(text_col)));
+    }
+    el = el.child(label.into());
+
+    if is_disabled {
+        el.cursor_default()
+    } else {
+        let hover_border = if matches!(kind, BtnKind::Ghost) {
+            gpui::transparent_black()
+        } else {
+            rgb(hover_brd).into()
+        };
+        el.cursor_pointer()
+            .hover(move |s| s.bg(rgb(hover_bg)).border_color(hover_border))
+            .active(move |s| s.bg(rgb(active_bg)))
+            .on_click(on_click)
+    }
+}
+
+/// Square icon-only button for compact toolbars and action rows.
+pub fn icon_action_btn(
+    id: impl Into<ElementId>,
+    aria_label: impl Into<SharedString>,
+    icon: IconName,
+    kind: BtnKind,
+    disabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let (bg, fg, brd, hover_bg, active_bg, hover_brd) = match kind {
+        BtnKind::Primary => (INDIGO, BG_CARD, INDIGO, INDIGO_HOVER, INDIGO_ACTIVE, INDIGO_HOVER),
+        BtnKind::Secondary => (BG_CARD, INK_2, BORDER, BG_HOVER, BORDER_SOFT, BORDER_STRONG),
+        _ => (BG_SOFT, INK_2, BG_SOFT, BG_HOVER, BORDER_SOFT, BG_HOVER),
+    };
+    let text_col = if disabled { INK_DISABLED } else { fg };
+    let el = div()
+        .id(id.into())
+        .aria_label(aria_label.into())
+        .size(px(30.))
+        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .bg(if matches!(kind, BtnKind::Ghost) {
+            gpui::transparent_black()
+        } else if disabled {
+            rgb(BG_WELL).into()
+        } else {
+            rgb(bg).into()
+        })
+        .border_1()
+        .border_color(if matches!(kind, BtnKind::Ghost) {
+            gpui::transparent_black()
+        } else if disabled {
+            rgb(BORDER_SOFT).into()
+        } else {
+            rgb(brd).into()
+        })
+        .child(Icon::new(icon).small().text_color(rgb(text_col)));
+
+    if disabled {
+        el.cursor_default()
+    } else {
+        let hover_border = if matches!(kind, BtnKind::Ghost) {
+            gpui::transparent_black()
+        } else {
+            rgb(hover_brd).into()
+        };
+        el.cursor_pointer()
+            .hover(move |s| s.bg(rgb(hover_bg)).border_color(hover_border))
+            .active(move |s| s.bg(rgb(active_bg)))
+            .on_click(on_click)
+    }
 }
 
 /// Soft Nordic Mist info/ok/warn/error banner without side-stripe accent bars.

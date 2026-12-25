@@ -1,21 +1,27 @@
-//! View 4: Agent Connect Center — 1-click MCP config diff/backup/apply, Skill install, Hooks.
+//! View 4: Agent Connect Center — action-first, single Capability Matrix card.
+//!
+//! Crafted in `/impeccable` Operate mode: zero numbered doc headings, zero explanatory
+//! paragraphs, zero 4-pill clutter per agent row, inline diff disclosed on demand.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{h_flex, v_flex, Disableable};
+use gpui_kit::component::{h_flex, v_flex, Disableable, Icon, Sizable};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use memory_core::ConnectScope;
 
 use crate::app::MemoryRecallApp;
 use crate::theme::{
-    action_btn, card_surface, empty_state_card, notice_banner, pill, pill_with_icon, BtnKind,
-    PillTone, BG_CARD, BG_HOVER, BG_LIST_COL, BG_SOFT, BG_WELL, BORDER, BORDER_SELECTED,
-    DIFF_ADD_BG, DIFF_ADD_FG, DIFF_REM_BG, DIFF_REM_FG, FONT_CAPTION, FONT_CARD_TITLE,
-    FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE, INK, INK_2, INK_DISABLED, INK_MUTED,
-    MONO_FONT, OK_SWITCH,
+    action_btn, card_surface, empty_state_card, icon_action_btn, notice_banner, pill,
+    pill_with_icon, spinner_action_btn, status_dot, BtnKind, PillTone, BG_CANVAS, BG_CARD,
+    BG_HOVER, BG_LIST_COL, BG_SOFT, BG_WELL, BORDER, BORDER_SELECTED, BORDER_SOFT, DIFF_ADD_BG,
+    DIFF_ADD_FG, DIFF_REM_BG, DIFF_REM_FG, DOT_IDLE, FONT_CAPTION, FONT_CARD_TITLE,
+    FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM, INDIGO_ACTIVE, INK, INK_2,
+    INK_DISABLED, INK_FOCAL, INK_MUTED, MONO_FONT, OK, OK_DOT, OK_SWITCH, STAR_GOLD,
 };
 
 pub fn render_connect_view(
@@ -35,118 +41,106 @@ pub fn render_connect_view(
         .iter()
         .filter(|a| a.detected && a.mcp_configured)
         .count();
+    let all_connected = detected > 0 && connected == detected;
 
     let header = h_flex()
         .w_full()
+        .h(px(56.))
+        .flex_shrink_0()
         .px(px(18.))
-        .py(px(12.))
         .bg(rgb(BG_SOFT))
         .border_b_1()
         .border_color(rgb(BORDER))
         .items_center()
         .justify_between()
         .gap(px(12.))
-        .flex_wrap()
         .child(
-            v_flex()
-                .flex_1()
-                .min_w(px(220.))
+            h_flex()
+                .items_center()
+                .gap(px(10.))
                 .child(
                     div()
                         .text_size(px(FONT_PAGE_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(INK))
-                        .child("Agent 接入中心"),
+                        .child("Agent 接入"),
                 )
-                .child(
-                    div()
-                        .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(INK_MUTED))
-                        .child("一次配置，让本机各 Coding Agent 自动共享项目记忆与跨会话回忆"),
-                ),
+                .child(pill(
+                    format!("已连 {connected}/{detected}"),
+                    if all_connected {
+                        PillTone::Ok
+                    } else {
+                        PillTone::Accent
+                    },
+                )),
         )
-        .child(pill(
-            format!("已接入 {connected} / {detected} 个已检测 Agent"),
-            PillTone::Accent,
+        .child(action_btn(
+            "cn-hdr-redetect",
+            "重新检测",
+            BtnKind::Ghost,
+            Some(IconName::RefreshCw),
+            true,
+            false,
+            cx.listener(|this, _, _, cx| {
+                this.reload_snapshot(cx);
+                this.refresh_connect_preview(cx);
+                this.show_toast("已刷新本机 Agent 状态", cx);
+            }),
         ));
 
-    let list_w = if compact { px(214.) } else { px(280.) };
+    let list_w = if compact { px(196.) } else { px(224.) };
     let mut agent_list = v_flex()
         .id("connect-list-scroll")
         .w(list_w)
-        .min_w(px(212.))
+        .min_w(px(188.))
         .h_full()
         .min_h_0()
         .flex_shrink_0()
         .bg(rgb(BG_LIST_COL))
         .border_r_1()
         .border_color(rgb(BORDER))
-        .p(px(10.))
-        .gap(px(7.))
+        .p(px(8.))
+        .gap(px(3.))
         .overflow_y_scrollbar();
 
     for ag in &app.snapshot.connect_agents {
         let aid = ag.agent.clone();
         let active = app.connect_agent_id == ag.agent;
-        let status_pill = if !ag.detected {
-            pill("未检测", PillTone::Neutral)
+        let dot_color = if !ag.detected {
+            DOT_IDLE
         } else if ag.mcp_configured {
-            pill("MCP 已连", PillTone::Ok)
+            OK_DOT
         } else {
-            pill("待接入", PillTone::Ochre)
+            STAR_GOLD
         };
 
-        let mut mini_pills = h_flex().gap(px(4.)).flex_wrap();
-        mini_pills = mini_pills
-            .child(pill(
-                if ag.detected { "历史 ✓" } else { "历史 —" },
-                if ag.detected {
-                    PillTone::Ok
-                } else {
-                    PillTone::Neutral
-                },
-            ))
-            .child(pill(
-                if ag.mcp_configured { "MCP ✓" } else { "MCP —" },
-                if ag.mcp_configured {
-                    PillTone::Ok
-                } else {
-                    PillTone::Neutral
-                },
-            ))
-            .child(pill(
-                if ag.skill_installed {
-                    "Skill ✓"
-                } else {
-                    "Skill —"
-                },
-                if ag.skill_installed {
-                    PillTone::Ok
-                } else {
-                    PillTone::Neutral
-                },
-            ));
-        if ag.hook_supported {
-            mini_pills = mini_pills.child(pill(
-                if ag.hook_enabled {
-                    "Hooks ✓"
-                } else {
-                    "Hooks —"
-                },
-                if ag.hook_enabled {
-                    PillTone::Ok
-                } else {
-                    PillTone::Neutral
-                },
-            ));
-        }
+        let summary = if !ag.detected {
+            "未安装".to_string()
+        } else {
+            let mut caps = Vec::new();
+            if ag.mcp_configured {
+                caps.push("MCP");
+            }
+            if ag.skill_installed {
+                caps.push("Skill");
+            }
+            if ag.hook_enabled {
+                caps.push("Hooks");
+            }
+            if caps.is_empty() {
+                "待配置".to_string()
+            } else {
+                caps.join(" · ")
+            }
+        };
 
         agent_list = agent_list.child(
             div()
                 .id(SharedString::from(format!("cn-row-{aid}")))
                 .w_full()
-                .p(px(10.))
-                .rounded(px(10.))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(8.))
                 .border_1()
                 .border_color(if active {
                     rgb(BORDER_SELECTED).into()
@@ -160,7 +154,7 @@ pub fn render_connect_view(
                 })
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(px(2.))
                 .cursor_pointer()
                 .hover(move |s| {
                     if active {
@@ -178,18 +172,46 @@ pub fn render_connect_view(
                 .child(
                     h_flex()
                         .items_center()
-                        .justify_between()
-                        .gap(px(6.))
+                        .gap(px(7.))
+                        .child(status_dot(dot_color))
                         .child(
                             div()
-                                .text_size(px(FONT_CARD_TITLE))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(INK))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(FONT_UI_SM))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(rgb(if !ag.detected {
+                                    INK_DISABLED
+                                } else {
+                                    INK
+                                }))
                                 .child(ag.display_name.clone()),
                         )
-                        .child(status_pill),
+                        .when(active, |el| {
+                            el.child(
+                                Icon::new(IconName::ChevronRight)
+                                    .xsmall()
+                                    .text_color(rgb(INDIGO_ACTIVE)),
+                            )
+                        }),
                 )
-                .child(mini_pills),
+                .child(
+                    div()
+                        .pl(px(14.))
+                        .truncate()
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(if !ag.detected {
+                            INK_DISABLED
+                        } else {
+                            INK_MUTED
+                        }))
+                        .child(summary),
+                ),
         );
     }
 
@@ -200,6 +222,7 @@ pub fn render_connect_view(
         .min_h_0()
         .min_w_0()
         .overflow_hidden()
+        .bg(rgb(BG_CANVAS))
         .child(header)
         .child(
             h_flex()
@@ -227,8 +250,8 @@ fn render_connect_detail(
             .p(px(24.))
             .child(empty_state_card(
                 IconName::Plug,
-                "未发现任何 Agent 配置",
-                "点击重新检测刷新本机安装状态。",
+                "未发现 Agent 配置",
+                "点击右上角重新检测刷新本机状态。",
                 None,
             ))
             .into_any_element();
@@ -240,15 +263,12 @@ fn render_connect_detail(
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .p(px(18.))
+            .p(px(24.))
             .overflow_y_scrollbar()
             .child(empty_state_card(
                 IconName::Plug,
-                format!("未检测到本机 {}", ag.display_name),
-                format!(
-                    "预期配置文件路径 {} 不存在。安装并产生至少一次对话后，点击下方重新检测即可一键接入。",
-                    ag.config_path
-                ),
+                format!("未检测到 {}", ag.display_name),
+                ag.config_path.clone(),
                 Some(
                     action_btn(
                         "cn-redetect",
@@ -259,7 +279,7 @@ fn render_connect_detail(
                         false,
                         cx.listener(|this, _, _, cx| {
                             this.reload_snapshot(cx);
-                            this.show_toast("已重新检测本机 Agent 安装状态", cx);
+                            this.show_toast("已刷新本机 Agent 状态", cx);
                         }),
                     )
                     .into_any_element(),
@@ -274,77 +294,15 @@ fn render_connect_detail(
         ConnectScope::FullArchive => 1,
     };
 
-    let mut diff_view = v_flex()
-        .id("connect-diff-scroll")
-        .w_full()
-        .p(px(10.))
-        .rounded(px(8.))
-        .bg(rgb(BG_WELL))
-        .font_family(MONO_FONT)
-        .text_size(px(FONT_MONO_BODY))
-        .line_height(px(18.))
-        .overflow_x_scrollbar();
-
     let preview_opt = app
         .connect_preview
         .as_ref()
         .filter(|p| p.agent == ag.agent && p.scope == app.connect_scope);
-    let manual_text = match preview_opt {
-        Some(p) => match &p.preview {
-            Ok(cfg) => cfg.proposed_content.clone(),
-            Err(_) => String::new(),
-        },
-        None => String::new(),
-    };
-
-    match preview_opt {
-        Some(p) => match &p.preview {
-            Ok(cfg) => {
-                if cfg.unified_diff.trim().is_empty() {
-                    diff_view = diff_view.child(
-                        div()
-                            .text_color(rgb(INK_MUTED))
-                            .child("当前配置文件已包含相同配置（无新增差异）。"),
-                    );
-                } else {
-                    for line in cfg.unified_diff.lines() {
-                        let (bg, fg) = if line.starts_with('+') && !line.starts_with("+++") {
-                            (Some(DIFF_ADD_BG), DIFF_ADD_FG)
-                        } else if line.starts_with('-') && !line.starts_with("---") {
-                            (Some(DIFF_REM_BG), DIFF_REM_FG)
-                        } else {
-                            (None, INK_2)
-                        };
-                        let mut line_el = div()
-                            .px(px(6.))
-                            .py(px(1.))
-                            .rounded(px(3.))
-                            .text_color(rgb(fg))
-                            .whitespace_nowrap()
-                            .child(line.to_string());
-                        if let Some(c) = bg {
-                            line_el = line_el.bg(rgb(c));
-                        }
-                        diff_view = diff_view.child(line_el);
-                    }
-                }
-            }
-            Err(err) => {
-                diff_view = diff_view.child(
-                    div()
-                        .text_color(rgb(DIFF_REM_FG))
-                        .child(format!("无法生成配置预览：{err}")),
-                );
-            }
-        },
-        None => {
-            diff_view = diff_view.child(
-                div()
-                    .text_color(rgb(INK_MUTED))
-                    .child("正在读取现有配置并生成差异预览…"),
-            );
-        }
-    }
+    let manual_text = preview_opt
+        .and_then(|p| p.preview.as_ref().ok())
+        .map(|cfg| cfg.proposed_content.clone())
+        .unwrap_or_default();
+    let preview_error = preview_opt.and_then(|p| p.preview.as_ref().err()).cloned();
 
     let aid_apply = agent_id.clone();
     let aid_skill = agent_id.clone();
@@ -355,268 +313,406 @@ fn render_connect_detail(
     let hook_supported = ag.hook_supported;
     let hook_enabled = ag.hook_enabled;
 
-    let mut mcp_card = card_surface()
-        .gap(px(10.))
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .gap(px(10.))
-                .flex_wrap()
-                .child(
-                    div()
-                        .text_size(px(FONT_CARD_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK))
-                        .child("1. 配置 MCP 服务（首选）"),
-                )
-                .child(
-                    TabBar::new("connect-scope-tabs")
-                        .segmented()
-                        .selected_index(scope_idx)
-                        .child(Tab::new().label("项目级（推荐）"))
-                        .child(Tab::new().label("全库跨项目"))
-                        .on_click(cx.listener(|this, idx: &usize, _, cx| {
-                            this.connect_scope = if *idx == 0 {
-                                ConnectScope::ProjectScoped
-                            } else {
-                                ConnectScope::FullArchive
-                            };
-                            this.refresh_connect_preview(cx);
-                            cx.notify();
-                        })),
-                ),
+    let ping_ok_pill = app.connect_ping.as_ref().filter(|p| p.ok).map(|p| {
+        pill_with_icon(
+            IconName::CircleCheck,
+            format!("{}ms", p.latency_ms),
+            PillTone::Ok,
         )
+    });
+
+    // Action-first top bar
+    let top_bar = h_flex()
+        .w_full()
+        .items_start()
+        .justify_between()
+        .gap(px(14.))
+        .flex_wrap()
         .child(
-            h_flex()
-                .items_center()
-                .gap(px(6.))
-                .text_size(px(FONT_CAPTION))
-                .text_color(rgb(INK_MUTED))
-                .child("目标文件：")
+            v_flex()
+                .flex_1()
+                .min_w(px(220.))
+                .gap(px(4.))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_size(px(FONT_PAGE_TITLE))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(INK_FOCAL))
+                                .child(ag.display_name.clone()),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .text_size(px(FONT_CAPTION))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(if mcp_connected { OK } else { INK_MUTED }))
+                                .child(status_dot(if mcp_connected { OK_DOT } else { STAR_GOLD }))
+                                .child(if mcp_connected { "已连接" } else { "待接入" }),
+                        ),
+                )
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_MONO_META))
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(INK_MUTED))
                         .child(ag.config_path.clone()),
                 ),
         )
-        .child(diff_view)
         .child(
             h_flex()
                 .items_center()
                 .gap(px(8.))
                 .flex_wrap()
-                .child(action_btn(
+                .flex_shrink_0()
+                .child(spinner_action_btn(
                     "btn-cn-apply-mcp",
-                    if mcp_connected {
-                        "已接入（备份并重新写入）"
+                    if app.connect_applying {
+                        "写入中…"
+                    } else if mcp_connected {
+                        "重新写入配置"
                     } else {
-                        "备份并一键写入配置"
+                        "一键写入配置"
                     },
-                    if mcp_connected {
-                        BtnKind::Ok
-                    } else {
-                        BtnKind::Primary
-                    },
+                    BtnKind::Primary,
                     Some(if mcp_connected {
                         IconName::Check
                     } else {
                         IconName::ShieldCheck
                     }),
                     false,
+                    app.connect_applying,
                     false,
                     cx.listener(move |this, _, _, cx| {
                         this.apply_mcp_config(aid_apply.clone(), cx);
                     }),
                 ))
-                .child(action_btn(
+                .child(spinner_action_btn(
                     "btn-cn-test-mcp",
-                    "测试 MCP 连通性",
+                    if app.connect_pinging {
+                        "检测中…"
+                    } else {
+                        "测试连通"
+                    },
                     BtnKind::Secondary,
                     Some(IconName::Activity),
                     false,
+                    app.connect_pinging,
                     false,
                     cx.listener(|this, _, _, cx| {
                         this.test_mcp_connection(cx);
                     }),
                 ))
-                .child(action_btn(
+                .when_some(ping_ok_pill, |el, p| el.child(p))
+                .child(icon_action_btn(
                     "btn-cn-copy-cfg",
-                    "复制手动配置",
-                    BtnKind::Ghost,
-                    Some(IconName::Copy),
-                    true,
+                    "复制配置",
+                    IconName::Copy,
+                    BtnKind::Secondary,
                     copy_cfg.is_empty(),
                     cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy_cfg.clone()));
-                        this.show_toast("已复制完整配置片段到剪贴板", cx);
+                        this.show_toast("已复制配置片段", cx);
                     }),
                 )),
         );
 
-    if let Some(ref ping) = app.connect_ping {
-        let banner = if ping.ok {
-            notice_banner(
-                IconName::CircleCheck,
-                PillTone::Ok,
-                format!(
-                    "连通正常：{} {} 响应耗时 {}ms",
-                    ping.server_name.as_deref().unwrap_or("memory-recall"),
-                    ping.server_version.as_deref().unwrap_or(""),
-                    ping.latency_ms
-                ),
-            )
-        } else {
-            notice_banner(
-                IconName::TriangleAlert,
-                PillTone::Ochre,
-                format!(
-                    "未检测到运行中的 mrecall MCP 可执行文件：{}。请先安装 `mrecall` 到 PATH 或使用「复制手动配置」。",
-                    ping.error.as_deref().unwrap_or("连接超时")
-                ),
-            )
-        };
-        mcp_card = mcp_card.child(banner);
-    }
+    // Optional inline diff panel inside MCP row
+    let diff_panel = if app.connect_diff_open {
+        let mut diff_view = v_flex()
+            .id("connect-diff-scroll")
+            .w_full()
+            .p(px(10.))
+            .rounded(px(8.))
+            .bg(rgb(BG_WELL))
+            .font_family(MONO_FONT)
+            .text_size(px(FONT_MONO_BODY))
+            .line_height(px(18.))
+            .overflow_x_scrollbar();
 
-    let skill_card = card_surface().child(
-        h_flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.))
-            .flex_wrap()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(220.))
-                    .gap(px(3.))
-                    .child(
+        match preview_opt {
+            Some(p) => match &p.preview {
+                Ok(cfg) => {
+                    if cfg.unified_diff.trim().is_empty() {
+                        diff_view = diff_view.child(
+                            div()
+                                .text_color(rgb(INK_MUTED))
+                                .child("无差异：当前配置已同步。"),
+                        );
+                    } else {
+                        for line in cfg.unified_diff.lines() {
+                            let (bg, fg) = if line.starts_with('+') && !line.starts_with("+++") {
+                                (Some(DIFF_ADD_BG), DIFF_ADD_FG)
+                            } else if line.starts_with('-') && !line.starts_with("---") {
+                                (Some(DIFF_REM_BG), DIFF_REM_FG)
+                            } else {
+                                (None, INK_2)
+                            };
+                            let mut line_el = div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(3.))
+                                .text_color(rgb(fg))
+                                .whitespace_nowrap()
+                                .child(line.to_string());
+                            if let Some(c) = bg {
+                                line_el = line_el.bg(rgb(c));
+                            }
+                            diff_view = diff_view.child(line_el);
+                        }
+                    }
+                }
+                Err(err) => {
+                    diff_view = diff_view.child(
                         div()
-                            .text_size(px(FONT_CARD_TITLE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(INK))
-                            .child("2. 安装 CLI Skill（memory-recall）"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(FONT_CAPTION))
-                            .text_color(rgb(INK_MUTED))
-                            .child("安装后可在对话里用自然语言触发跨会话回忆、项目记忆沉淀与交接稿生成。"),
-                    ),
-            )
-            .child(action_btn(
-                "btn-cn-install-skill",
-                if skill_installed {
-                    "已安装 Skill（覆盖更新）"
-                } else {
-                    "安装 CLI Skill"
-                },
-                if skill_installed {
-                    BtnKind::Ok
-                } else {
-                    BtnKind::Secondary
-                },
-                Some(if skill_installed {
-                    IconName::Check
-                } else {
-                    IconName::Download
-                }),
-                false,
-                false,
-                cx.listener(move |this, _, _, cx| {
-                    this.install_agent_skill(aid_skill.clone(), cx);
-                }),
-            )),
-    );
-
-    let hooks_desc = if hook_supported {
-        "开启后在会话开场自动装载项目记忆，重复开关不会覆盖你的其他自定义 Hooks。"
+                            .text_color(rgb(DIFF_REM_FG))
+                            .child(format!("无法生成配置预览：{err}")),
+                    );
+                }
+            },
+            None => {
+                // Shimmer skeleton while diff preview loads
+                diff_view = diff_view
+                    .gap(px(8.))
+                    .child(Skeleton::new().h(px(12.)).w(relative(0.45)).rounded(px(4.)))
+                    .child(Skeleton::new().h(px(12.)).w(relative(0.82)).rounded(px(4.)))
+                    .child(Skeleton::new().h(px(12.)).w(relative(0.68)).rounded(px(4.)))
+                    .child(Skeleton::new().h(px(12.)).w(relative(0.55)).rounded(px(4.)));
+            }
+        }
+        Some(div().pt(px(10.)).child(diff_view))
     } else {
-        "该客户端暂未开放会话 Hooks 接口，请使用上方的 MCP 服务或 CLI Skill。"
+        None
     };
-    let hooks_card = card_surface().child(
-        h_flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.))
-            .flex_wrap()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(px(220.))
-                    .gap(px(3.))
-                    .child(
-                        div()
-                            .text_size(px(FONT_CARD_TITLE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(if hook_supported { INK } else { INK_DISABLED }))
-                            .child("3. 会话 Hooks（开场自动带入）"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(FONT_CAPTION))
-                            .text_color(rgb(INK_MUTED))
-                            .child(hooks_desc),
-                    ),
-            )
-            .child(
-                Switch::new("sw-cn-hooks")
-                    .checked(hook_enabled)
-                    .disabled(!hook_supported)
-                    .color(Hsla::from(rgb(OK_SWITCH)))
-                    .accessibility_label("配置会话 Hooks")
-                    .on_change(cx.listener(move |this, val: &bool, _, cx| {
-                        this.toggle_agent_hook(aid_hook.clone(), *val, cx);
-                    })),
-            ),
-    );
 
-    v_flex()
+    // Single clean Capability Matrix Card with hairline separators
+    let matrix_card = card_surface()
+        .p(px(0.))
+        .overflow_hidden()
+        // Row 1: MCP 服务
+        .child(
+            v_flex()
+                .w_full()
+                .px(px(16.))
+                .py(px(14.))
+                .border_b_1()
+                .border_color(rgb(BORDER_SOFT))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .flex_wrap()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_CARD_TITLE))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(INK))
+                                        .child("MCP 服务"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_CAPTION))
+                                        .text_color(rgb(if mcp_connected { OK } else { INK_MUTED }))
+                                        .child(if mcp_connected { "已写入" } else { "未配置" }),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .flex_wrap()
+                                .child(
+                                    TabBar::new("connect-scope-tabs")
+                                        .segmented()
+                                        .selected_index(scope_idx)
+                                        .child(Tab::new().label("项目级"))
+                                        .child(Tab::new().label("全库"))
+                                        .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                                            this.connect_scope = if *idx == 0 {
+                                                ConnectScope::ProjectScoped
+                                            } else {
+                                                ConnectScope::FullArchive
+                                            };
+                                            this.refresh_connect_preview(cx);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(action_btn(
+                                    "btn-cn-toggle-diff",
+                                    if app.connect_diff_open {
+                                        "收起差异"
+                                    } else {
+                                        "查看配置差异"
+                                    },
+                                    BtnKind::Ghost,
+                                    Some(if app.connect_diff_open {
+                                        IconName::ChevronUp
+                                    } else {
+                                        IconName::Code
+                                    }),
+                                    true,
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.connect_diff_open = !this.connect_diff_open;
+                                        if this.connect_diff_open && this.connect_preview.is_none() {
+                                            this.refresh_connect_preview(cx);
+                                        }
+                                        cx.notify();
+                                    }),
+                                )),
+                        ),
+                )
+                .when_some(diff_panel, |el, panel| el.child(panel)),
+        )
+        // Row 2: CLI Skill
+        .child(
+            h_flex()
+                .w_full()
+                .px(px(16.))
+                .py(px(14.))
+                .border_b_1()
+                .border_color(rgb(BORDER_SOFT))
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(FONT_CARD_TITLE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(INK))
+                                .child("CLI Skill"),
+                        )
+                        .child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_size(px(FONT_MONO_META))
+                                .text_color(rgb(INK_MUTED))
+                                .child("memory-recall"),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(if skill_installed { OK } else { INK_MUTED }))
+                                .child(if skill_installed { "已安装" } else { "未安装" }),
+                        )
+                        .child(action_btn(
+                            "btn-cn-install-skill",
+                            if skill_installed { "更新" } else { "安装" },
+                            BtnKind::Secondary,
+                            Some(if skill_installed {
+                                IconName::RefreshCw
+                            } else {
+                                IconName::Download
+                            }),
+                            true,
+                            false,
+                            cx.listener(move |this, _, _, cx| {
+                                this.install_agent_skill(aid_skill.clone(), cx);
+                            }),
+                        )),
+                ),
+        )
+        // Row 3: 会话 Hooks
+        .child(
+            h_flex()
+                .w_full()
+                .px(px(16.))
+                .py(px(14.))
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .text_size(px(FONT_CARD_TITLE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(if hook_supported { INK } else { INK_DISABLED }))
+                        .child("会话 Hooks"),
+                )
+                .child(if hook_supported {
+                    Switch::new("sw-cn-hooks")
+                        .checked(hook_enabled)
+                        .disabled(false)
+                        .color(Hsla::from(rgb(OK_SWITCH)))
+                        .accessibility_label("会话 Hooks")
+                        .on_change(cx.listener(move |this, val: &bool, _, cx| {
+                            this.toggle_agent_hook(aid_hook.clone(), *val, cx);
+                        }))
+                        .into_any_element()
+                } else {
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(INK_MUTED))
+                        .child("暂不支持")
+                        .into_any_element()
+                }),
+        );
+
+    let mut content = v_flex()
         .id("connect-detail-scroll")
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .p(px(18.))
+        .p(px(20.))
         .pb(px(24.))
-        .gap(px(12.))
+        .gap(px(14.))
         .overflow_y_scrollbar()
+        .child(top_bar)
+        .child(matrix_card)
         .child(
             h_flex()
                 .items_center()
-                .justify_between()
-                .gap(px(10.))
-                .flex_wrap()
+                .gap(px(6.))
+                .text_size(px(FONT_CAPTION))
+                .text_color(rgb(INK_MUTED))
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w(px(220.))
-                        .gap(px(3.))
-                        .child(
-                            div()
-                                .text_size(px(FONT_PAGE_TITLE))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(INK))
-                                .child(format!("接入 {}", ag.display_name)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(INK_MUTED))
-                                .child("所有自动修改在写入前都会先备份原配置至 ~/.memory-recall/backups/，安全可回滚。"),
-                        ),
+                    Icon::new(IconName::ShieldCheck)
+                        .xsmall()
+                        .text_color(rgb(INK_MUTED)),
                 )
-                .child(if mcp_connected {
-                    pill_with_icon(IconName::CircleCheck, "已可用", PillTone::Ok)
-                } else {
-                    pill_with_icon(IconName::Clock, "尚未连接", PillTone::Ochre)
-                }),
-        )
-        .child(mcp_card)
-        .child(skill_card)
-        .child(hooks_card)
-        .into_any_element()
+                .child("写入前自动备份至 backups/"),
+        );
+
+    if let Some(ref ping) = app.connect_ping {
+        if !ping.ok {
+            content = content.child(notice_banner(
+                IconName::TriangleAlert,
+                PillTone::Ochre,
+                format!(
+                    "MCP 连通失败：{}",
+                    ping.error.as_deref().unwrap_or("未找到 mrecall 或超时")
+                ),
+            ));
+        }
+    }
+    if let Some(err) = preview_error {
+        content = content.child(notice_banner(
+            IconName::CircleX,
+            PillTone::Rose,
+            format!("预览失败：{err}"),
+        ));
+    }
+
+    content.into_any_element()
 }

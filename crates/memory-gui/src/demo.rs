@@ -154,6 +154,16 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
             "跨 Agent 上下文共享与北欧雾蓝桌面端视觉方案落地复盘及验收清单", "tool",
             "read_file docs/design/nordic-gpui-spec.md → 577 lines verified, contrast AA+ checked",
             "read_file nordic-gpui-spec.md", "2026-12-25T10:14:00Z", 1798193640),
+        // Empty-content tool-only record (must stay hidden when collapsed, show summary when expanded)
+        ev("demo-3b", "antigravity", "antigravity:10aaa29b", "memory-recall", &p1,
+            "跨 Agent 上下文共享与北欧雾蓝桌面端视觉方案落地复盘及验收清单", "tool",
+            "",
+            "rg --files crates/memory-gui/src", "2026-12-25T10:14:20Z", 1798193660),
+        // Totally blank non-text turn (must NEVER render an empty bubble)
+        ev("demo-3c", "antigravity", "antigravity:10aaa29b", "memory-recall", &p1,
+            "跨 Agent 上下文共享与北欧雾蓝桌面端视觉方案落地复盘及验收清单", "assistant",
+            "   ",
+            "", "2026-12-25T10:14:40Z", 1798193680),
         ev("demo-4", "antigravity", "antigravity:10aaa29b", "memory-recall", &p1,
             "跨 Agent 上下文共享与北欧雾蓝桌面端视觉方案落地复盘及验收清单", "assistant",
             "决定：MCP 接入中心默认推荐「项目级（Project-Scoped）」模式，避免无关项目的上下文污染；所有自动写入配置前都必须先备份原文件至 ~/.memory-recall/backups/ 并展示真实统一 diff。",
@@ -218,6 +228,67 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
             "", "2026-12-21T20:16:00Z", 1797884160),
     ];
 
+    let mut events = events;
+    // Seed 21 additional projects (24 total) to stress-test sidebar top-8 + searchable Project Picker.
+    let extra_projects = [
+        ("nova-gateway", "codex", "HTTP/3 边缘路由与限流配置检查", 1797800000i64),
+        ("orbit-scheduler", "claude", "分布式 Cron 租约续期边界排查", 1797790000),
+        ("pulse-telemetry", "opencode", "OpenTelemetry 采样率与 Span 聚合规则", 1797780000),
+        ("kestrel-auth", "dsh", "OAuth2 PKCE 刷新令牌轮换校验", 1797770000),
+        ("harbor-sync", "codex", "增量快照压缩与断点续传状态机", 1797760000),
+        ("quartz-search", "claude", "倒排索引分片合并阈值调优", 1797750000),
+        ("verge-ui", "antigravity", "设计令牌对比度回归验证清单", 1797740000),
+        ("cobalt-worker", "opencode", "任务队列背压与死信重放脚本", 1797730000),
+        ("drift-etl", "dsh", "Parquet Schema 演化兼容测试", 1797720000),
+        ("lumen-docs", "claude", "多语言 API 文档静态构建加速", 1797710000),
+        ("relay-proxy", "codex", "WebSocket 心跳超时重连退避", 1797700000),
+        ("amber-cache", "opencode", "LRU-K 淘汰策略基准测试结果", 1797690000),
+        ("forge-ci", "claude", "Windows NSIS 打包 UTF-8 参数修复", 1797680000),
+        ("beacon-alerts", "antigravity", "告警聚合静默窗口规则重构", 1797670000),
+        ("strata-db", "codex", "SQLite WAL Checkpoint 锁竞争分析", 1797660000),
+        ("nexus-cli", "dsh", "子命令补全脚本生成与安装路径", 1797650000),
+        ("delta-billing", "opencode", "按量计费阶梯单价舍入校验", 1797640000),
+        ("cypress-qa", "claude", "端到端截图回归基线更新规范", 1797630000),
+        ("frost-edge", "codex", "CDN 缓存键规范化规则整理", 1797620000),
+        ("solaris-api", "antigravity", "GraphQL 查询复杂度限额设定", 1797610000),
+        ("timber-logs", "dsh", "结构化日志脱敏字段白名单审查", 1797600000),
+    ];
+    for (idx, (slug, source, title, epoch)) in extra_projects.iter().enumerate() {
+        let proj_dir = home.root().join("repos").join(slug);
+        fs::create_dir_all(&proj_dir)?;
+        let p_str = proj_dir.to_string_lossy().into_owned();
+        let sid = format!("{source}:stress-{idx:02}");
+        let ts_day = 20u32.saturating_sub((idx / 2) as u32).max(1);
+        let ts_u = format!("2026-12-{ts_day:02}T09:{:02}:00Z", idx % 55);
+        let ts_a = format!("2026-12-{ts_day:02}T09:{:02}:30Z", idx % 55);
+        events.push(ev(
+            &format!("stress-{idx:02}-u"),
+            source,
+            &sid,
+            slug,
+            &p_str,
+            title,
+            "user",
+            &format!("检查 {slug} 模块的近期决策与配置边界：{title}。"),
+            "",
+            &ts_u,
+            *epoch,
+        ));
+        events.push(ev(
+            &format!("stress-{idx:02}-a"),
+            source,
+            &sid,
+            slug,
+            &p_str,
+            title,
+            "assistant",
+            &format!("决定：保持 {slug} 默认安全策略并补充单元测试与回滚说明。"),
+            "",
+            &ts_a,
+            epoch + 30,
+        ));
+    }
+
     db.insert_events_batch(&events)?;
     db.set_session_starred("claude:3b7e9d10", true)?;
     db.set_session_starred("antigravity:10aaa29b", true)?;
@@ -240,7 +311,12 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
     // Confirmed project memories (L1)
     let ev_decision_id = db
         .get_session_detail("antigravity:10aaa29b", 20)?
-        .and_then(|d| d.events.get(3).map(|e| e.id));
+        .and_then(|d| {
+            d.events
+                .iter()
+                .find(|e| e.event_uid == "demo-4")
+                .map(|e| e.id)
+        });
     let ev_dsh_id = db
         .get_session_detail("claude:3b7e9d10", 20)?
         .and_then(|d| d.events.get(1).map(|e| e.id));

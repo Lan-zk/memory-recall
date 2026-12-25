@@ -9,13 +9,14 @@ use gpui_kit::component::{h_flex, v_flex, Icon, Sizable};
 use gpui_kit::*;
 
 use crate::app::MemoryRecallApp;
-use crate::state::{compose_selective_draft, ActiveView, TransferMode};
+use crate::state::{compose_selective_draft, is_text_turn, ActiveView, TransferMode};
 use crate::theme::{
     action_btn, agent_short_name, card_surface, code_well, empty_state_card, ghost_btn,
-    notice_banner, pill, pill_with_icon, tonal_well, BtnKind, PillTone, BG_CARD, BG_HOVER,
-    BG_SOFT, BG_WELL, BORDER, BORDER_FOCUS, BORDER_SOFT, FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE,
-    FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM, INDIGO_BORDER, INDIGO_META,
-    INDIGO_WASH, INK, INK_2, INK_DISABLED, INK_MUTED, MONO_FONT, OK, OK_BORDER, OK_META, OK_SOFT,
+    notice_banner, pill, pill_with_icon, spinner_action_btn, tonal_well, BtnKind, PillTone,
+    BG_CARD, BG_HOVER, BG_SOFT, BG_WELL, BORDER, BORDER_FOCUS, BORDER_SOFT, FONT_BODY,
+    FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM,
+    INDIGO_BORDER, INDIGO_META, INDIGO_WASH, INK, INK_2, INK_DISABLED, INK_MUTED, MONO_FONT, OK,
+    OK_BORDER, OK_META, OK_SOFT,
 };
 
 pub fn render_transfer_view(
@@ -79,7 +80,7 @@ pub fn render_transfer_view(
                     Some(IconName::ArrowLeft),
                     true,
                     cx.listener(|this, _, _, cx| {
-                        this.active_view = ActiveView::Conversations;
+                        this.set_view(ActiveView::Conversations);
                         cx.notify();
                     }),
                 ))
@@ -156,11 +157,7 @@ fn render_native_mode(
     compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    let text_events: Vec<_> = detail
-        .events
-        .iter()
-        .filter(|e| matches!(e.role.as_str(), "user" | "assistant" | "summary"))
-        .collect();
+    let text_events: Vec<_> = detail.events.iter().filter(|e| is_text_turn(e)).collect();
 
     let agents_meta = [
         ("codex", "Codex CLI", "原生历史导入 · 支持 resume", "native"),
@@ -235,7 +232,7 @@ fn render_native_mode(
                         INK_MUTED
                     }))
                     .child(if disabled {
-                        "未检测到本地安装，请先安装或改用交接稿"
+                        "未安装"
                     } else {
                         *desc
                     }),
@@ -310,17 +307,18 @@ fn render_native_mode(
                             .child(target_dir),
                     ),
             )
-            .child(action_btn(
+            .child(spinner_action_btn(
                 "btn-do-native-import",
                 if app.is_migrating {
-                    format!("正在迁移到 {target_label}…")
+                    format!("迁移至 {target_label}…")
                 } else {
-                    format!("执行原生迁移至 {target_label}")
+                    format!("迁移至 {target_label}")
                 },
                 BtnKind::Primary,
                 Some(IconName::ArrowRightLeft),
                 false,
-                app.is_migrating || text_events.is_empty(),
+                app.is_migrating,
+                text_events.is_empty(),
                 cx.listener(|this, _, _, cx| {
                     this.execute_native_migration(cx);
                 }),
@@ -334,7 +332,7 @@ fn render_native_mode(
         .child(notice_banner(
             IconName::ShieldCheck,
             PillTone::Accent,
-            "安全承诺：迁移前会自动脱敏密钥（Bearer / sk- / api_key / 密码），若目标文件已存在则先备份至 ~/.memory-recall/backups/；重复执行自动复用已有会话。",
+            "自动脱敏密钥 · 覆盖前备份至 backups/",
         ));
 
     if let Some(ref receipt) = app.transfer_receipt {
@@ -483,7 +481,7 @@ fn render_native_mode(
                         div()
                             .text_size(px(FONT_CAPTION))
                             .text_color(rgb(INK_MUTED))
-                            .child("仅迁移用户与助手正文，不含工具调用与附件；敏感凭据已预览掩码。"),
+                            .child("仅含用户与助手文本"),
                     ),
             )
             .child(verify_rows),
@@ -499,7 +497,7 @@ fn render_draft_mode(
     let text_events: Vec<_> = detail
         .events
         .iter()
-        .filter(|e| matches!(e.role.as_str(), "user" | "assistant" | "summary"))
+        .filter(|e| is_text_turn(e))
         .cloned()
         .collect();
     let all_ids: Vec<i64> = text_events.iter().map(|e| e.id).collect();

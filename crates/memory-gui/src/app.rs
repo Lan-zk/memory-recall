@@ -4,28 +4,36 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{h_flex, v_flex, Icon, Sizable, TitleBar};
 use gpui_kit::*;
 
 use memory_core::adapters::generic::import_generic_file;
 use memory_core::{
     apply_mcp_patch, approve_memory, archive_memory, build_handoff_draft, detect_agents,
-    execute_readonly_sql, get_project_context, install_skill, list_handoffs, list_memories,
-    migrate_session_native, preview_mcp_patch, resolve_conflict, save_handoff,
-    set_hook_enabled_with_bin, sync_all, sync_project_markdown, sync_source, test_mcp_binary,
-    upsert_memory, write_l0, AdapterRoots, ConflictResolution, ConnectScope, HandoffDraftRequest,
-    HomePaths, MemoryDb, MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest, OverviewStats,
-    SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind, SqlQueryResult, TargetRoots,
+    distill_project_memories, execute_readonly_sql, get_project_context, install_skill,
+    list_memories, migrate_session_native, preview_mcp_patch, resolve_conflict,
+    save_handoff, set_hook_enabled_with_bin, sync_all, sync_project_markdown, sync_source,
+    test_mcp_binary, upsert_memory, write_l0, AdapterRoots, ConflictResolution, ConnectScope,
+    HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome, MemoryInput, MemoryWatcher,
+    MigrationRequest, OverviewStats, SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind,
+    SqlQueryResult, TargetRoots,
 };
 
 use crate::demo::{ensure_demo_skill_source, fake_home_if_seeded};
 use crate::paths::{resolve_bundled_mrecall, resolve_bundled_skill_path};
 use crate::state::{
-    build_palette_items, parse_initial_view, ActiveView, ConnectPreviewData, DevTab, PaletteAction,
-    ProjectTab, ReviewScope, Snapshot, ToastState, ToastTone, TransferMode, TransferReceipt,
+    build_palette_items, filter_projects, is_text_turn, parse_initial_view, ActiveView,
+    ConnectPreviewData, DevTab, PaletteAction, ProjectTab, ReviewScope, Snapshot, ToastState,
+    ToastTone, TransferMode, TransferReceipt,
 };
-use crate::theme::{BG_CANVAS, INK};
+use crate::theme::{
+    ease_out_expo, BG_CANVAS, BG_CARD, BG_HOVER, BG_SIDEBAR, BORDER, FONT_CAPTION, FONT_MONO_META,
+    FONT_UI_SM, INDIGO, INDIGO_ACTIVE, INDIGO_BORDER, INDIGO_SOFT, INK, INK_2, INK_MUTED,
+    MONO_FONT, PALETTE_SHORTCUT_LABEL,
+};
 use crate::views::{connect, conversations, overlays, project, settings, sidebar, transfer};
 
 gpui_kit::actions!(
@@ -77,22 +85,33 @@ pub struct MemoryRecallApp {
     pub relay_kinds: BTreeMap<i64, String>,
     pub relay_include_citations: bool,
     pub review_scope: ReviewScope,
+    pub is_distilling: bool,
+    pub project_picker_open: bool,
+    pub project_picker_query: String,
+    pub project_picker_selected: usize,
+    pub project_picker_gen: u64,
 
     // Connect state
     pub connect_agent_id: String,
     pub connect_scope: ConnectScope,
     pub connect_preview: Option<ConnectPreviewData>,
     pub connect_ping: Option<memory_core::McpPingResult>,
+    pub connect_applying: bool,
+    pub connect_pinging: bool,
+    pub connect_diff_open: bool,
 
     // Settings / Developer Inspector state (ALWAYS collapsed by default!)
     pub is_syncing: bool,
+    pub syncing_source: Option<String>,
     pub dev_inspector_open: bool,
     pub dev_tab: DevTab,
     pub sql_result: Option<SqlQueryResult>,
     pub sql_error: Option<String>,
 
-    // Command palette & toast
+    // Motion, command palette & toast
+    pub view_transition_gen: u64,
     pub palette_open: bool,
+    pub palette_open_gen: u64,
     pub palette_query: String,
     pub palette_selected: usize,
     pub toast: Option<ToastState>,
@@ -108,11 +127,13 @@ pub struct MemoryRecallApp {
     pub custom_source_path_input: Entity<InputState>,
     pub sql_query_input: Entity<InputState>,
     pub palette_input: Entity<InputState>,
+    pub project_picker_input: Entity<InputState>,
     pub focus_handle: FocusHandle,
     pub settings_scroll_handle: ScrollHandle,
     _subscriptions: Vec<Subscription>,
     _watcher: Option<MemoryWatcher>,
     brief_synced_project: String,
+    pending_brief_text: Option<String>,
 }
 
 impl MemoryRecallApp {
@@ -137,11 +158,10 @@ impl MemoryRecallApp {
             )
         };
 
-        let (init_view, init_tr_mode, init_proj_tab, init_dev_open, init_palette) =
-            initial_view_arg
-                .as_deref()
-                .map(parse_initial_view)
-                .unwrap_or((ActiveView::Conversations, None, None, false, false));
+        let init_cfg = initial_view_arg
+            .as_deref()
+            .map(parse_initial_view)
+            .unwrap_or_default();
 
         // Load initial snapshot synchronously once so frame 1 is populated cleanly.
         let initial_snapshot = load_snapshot_blocking(
@@ -154,6 +174,12 @@ impl MemoryRecallApp {
             None,
         )
         .unwrap_or_else(|_| empty_snapshot());
+
+        let initial_connected_cnt = initial_snapshot
+            .connect_agents
+            .iter()
+            .filter(|a| a.detected && a.mcp_configured)
+            .count();
 
         let initial_session_id = initial_snapshot
             .sessions
@@ -178,13 +204,7 @@ impl MemoryRecallApp {
         let initial_picked_events: BTreeSet<i64> = initial_snapshot
             .active_detail
             .as_ref()
-            .map(|d| {
-                d.events
-                    .iter()
-                    .filter(|e| matches!(e.role.as_str(), "user" | "assistant" | "summary"))
-                    .map(|e| e.id)
-                    .collect()
-            })
+            .map(|d| d.events.iter().filter(|e| is_text_turn(e)).map(|e| e.id).collect())
             .unwrap_or_default();
         let initial_relay_picked: BTreeSet<i64> = initial_snapshot
             .project_events
@@ -246,6 +266,9 @@ impl MemoryRecallApp {
         let palette_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("输入命令或搜索历史对话…")
         });
+        let project_picker_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("筛选项目名称或目录路径…")
+        });
 
         let mut subs = Vec::new();
         subs.push(cx.subscribe(&conv_search_input, |this, state, event: &InputEvent, cx| {
@@ -290,6 +313,19 @@ impl MemoryRecallApp {
                 _ => {}
             }
         }));
+        subs.push(cx.subscribe(&project_picker_input, |this, state, event: &InputEvent, cx| {
+            match event {
+                InputEvent::Change => {
+                    this.project_picker_query = state.read(cx).value().to_string();
+                    this.project_picker_selected = 0;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.execute_selected_project_item(cx);
+                }
+                _ => {}
+            }
+        }));
 
         let watcher = if initial_snapshot.config.watch_enabled
             && !initial_snapshot.config.privacy_paused
@@ -305,8 +341,8 @@ impl MemoryRecallApp {
             target_roots,
             home_paths,
             snapshot: initial_snapshot,
-            active_view: init_view,
-            show_onboarding: true,
+            active_view: init_cfg.view,
+            show_onboarding: initial_connected_cnt == 0,
             onboarding_transferred: false,
             conv_search_query: String::new(),
             conv_starred_only: false,
@@ -314,8 +350,8 @@ impl MemoryRecallApp {
             active_session_id: initial_session_id,
             highlight_event_id: None,
             in_thread_query: String::new(),
-            show_tool_calls: false,
-            transfer_mode: init_tr_mode.unwrap_or(TransferMode::Native),
+            show_tool_calls: init_cfg.show_tool_calls,
+            transfer_mode: init_cfg.transfer_mode.unwrap_or(TransferMode::Native),
             transfer_target_agent: "codex".to_string(),
             transfer_target_dir: initial_target_dir,
             transfer_picked_events: initial_picked_events,
@@ -326,23 +362,34 @@ impl MemoryRecallApp {
             transfer_receipt: None,
             is_migrating: false,
             active_project: initial_project.clone(),
-            project_tab: init_proj_tab.unwrap_or(ProjectTab::Context),
+            project_tab: init_cfg.project_tab.unwrap_or(ProjectTab::Context),
             receive_shared_prefs: true,
             relay_goal: default_relay_goal,
             relay_picked_ids: initial_relay_picked,
             relay_kinds: initial_relay_kinds,
             relay_include_citations: true,
             review_scope: ReviewScope::CurrentProject,
+            is_distilling: false,
+            project_picker_open: init_cfg.project_picker_open,
+            project_picker_query: String::new(),
+            project_picker_selected: 0,
+            project_picker_gen: if init_cfg.project_picker_open { 1 } else { 0 },
             connect_agent_id: initial_connect_agent,
             connect_scope: ConnectScope::ProjectScoped,
             connect_preview: None,
             connect_ping: None,
-            is_syncing: false,
-            dev_inspector_open: init_dev_open,
-            dev_tab: if init_dev_open { DevTab::Sql } else { DevTab::Tiers },
+            connect_applying: false,
+            connect_pinging: false,
+            connect_diff_open: init_cfg.connect_diff_open,
+            is_syncing: init_cfg.simulate_syncing,
+            syncing_source: None,
+            dev_inspector_open: init_cfg.dev_open,
+            dev_tab: init_cfg.dev_tab.unwrap_or(DevTab::Tiers),
             sql_result: None,
             sql_error: None,
-            palette_open: init_palette,
+            view_transition_gen: 0,
+            palette_open: init_cfg.palette_open,
+            palette_open_gen: if init_cfg.palette_open { 1 } else { 0 },
             palette_query: String::new(),
             palette_selected: 0,
             toast: None,
@@ -356,45 +403,32 @@ impl MemoryRecallApp {
             custom_source_path_input,
             sql_query_input,
             palette_input,
+            project_picker_input,
             focus_handle: cx.focus_handle(),
             settings_scroll_handle: ScrollHandle::new(),
             _subscriptions: subs,
             _watcher: watcher,
             brief_synced_project: initial_project,
+            pending_brief_text: None,
         };
 
-    if let Some(ref view) = initial_view_arg {
-        match view.trim().to_ascii_lowercase().as_str() {
-            "settings-tiers" => {
-                app.active_view = ActiveView::Settings;
-                app.dev_inspector_open = true;
-                app.dev_tab = DevTab::Tiers;
-                app.settings_scroll_handle.scroll_to_bottom();
-            }
-            "settings-mcp" => {
-                app.active_view = ActiveView::Settings;
-                app.dev_inspector_open = true;
-                app.dev_tab = DevTab::Mcp;
-                app.settings_scroll_handle.scroll_to_bottom();
-            }
-            "settings-sql-reject" => {
-                app.active_view = ActiveView::Settings;
-                app.dev_inspector_open = true;
-                app.dev_tab = DevTab::Sql;
+        if init_cfg.dev_open {
+            app.settings_scroll_handle.scroll_to_bottom();
+            if init_cfg.sql_reject_demo {
                 app.test_sql_write_rejection(window, cx);
-                app.settings_scroll_handle.scroll_to_bottom();
+            } else {
+                app.run_readonly_sql(cx);
             }
-            "settings-dev" | "dev" => {
-                app.settings_scroll_handle.scroll_to_bottom();
-            }
-            _ => {}
         }
-    }
-    app.refresh_connect_preview(cx);
-        if app.dev_inspector_open {
-            app.run_readonly_sql(cx);
-        }
+        app.refresh_connect_preview(cx);
         app
+    }
+
+    pub fn set_view(&mut self, view: ActiveView) {
+        if self.active_view != view {
+            self.active_view = view;
+            self.view_transition_gen += 1;
+        }
     }
 
     pub fn reload_snapshot(&mut self, cx: &mut Context<Self>) {
@@ -444,10 +478,20 @@ impl MemoryRecallApp {
                 self.transfer_picked_events = detail
                     .events
                     .iter()
-                    .filter(|e| matches!(e.role.as_str(), "user" | "assistant" | "summary"))
+                    .filter(|e| is_text_turn(e))
                     .map(|e| e.id)
                     .collect();
             }
+        }
+        if self.brief_synced_project != self.active_project {
+            let brief = snap
+                .active_memories
+                .iter()
+                .find(|m| m.tier == "l0")
+                .map(|m| m.body.clone())
+                .unwrap_or_default();
+            self.pending_brief_text = Some(brief);
+            self.brief_synced_project = self.active_project.clone();
         }
         self.snapshot = snap;
         cx.notify();
@@ -474,7 +518,7 @@ impl MemoryRecallApp {
             self.conv_source_filter = Some(src);
         }
         self.conv_starred_only = false;
-        self.active_view = ActiveView::Conversations;
+        self.set_view(ActiveView::Conversations);
         self.reload_snapshot(cx);
     }
 
@@ -487,7 +531,7 @@ impl MemoryRecallApp {
     }
 
     pub fn jump_to_session_event(&mut self, sid: String, eid: Option<i64>, cx: &mut Context<Self>) {
-        self.active_view = ActiveView::Conversations;
+        self.set_view(ActiveView::Conversations);
         self.conv_starred_only = false;
         self.conv_source_filter = None;
         self.select_session(sid, eid, cx);
@@ -497,7 +541,8 @@ impl MemoryRecallApp {
         let changed = self.active_project != project_id;
         self.active_project = project_id;
         self.project_tab = tab;
-        self.active_view = ActiveView::Project;
+        self.set_view(ActiveView::Project);
+        self.project_picker_open = false;
         if changed {
             self.brief_synced_project.clear();
             self.relay_picked_ids.clear();
@@ -543,11 +588,11 @@ impl MemoryRecallApp {
             self.transfer_picked_events = detail
                 .events
                 .iter()
-                .filter(|e| matches!(e.role.as_str(), "user" | "assistant" | "summary"))
+                .filter(|e| is_text_turn(e))
                 .map(|e| e.id)
                 .collect();
         }
-        self.active_view = ActiveView::Transfer;
+        self.set_view(ActiveView::Transfer);
         cx.notify();
     }
 
@@ -802,6 +847,62 @@ impl MemoryRecallApp {
                 Err(e) => {
                     app.show_toast_tone(format!("保存交接稿失败：{e}"), ToastTone::Error, cx);
                 }
+            });
+        })
+        .detach();
+    }
+
+    pub fn distill_active_project(&mut self, cx: &mut Context<Self>) {
+        if self.is_distilling || self.active_project.trim().is_empty() {
+            return;
+        }
+        self.is_distilling = true;
+        cx.notify();
+
+        let home = self.home.clone();
+        let proj = self.active_project.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    let report = distill_project_memories(&db, &proj, false)?;
+                    let brief = list_memories(&db, Some("project"), Some(&proj), Some("l0"), Some("active"))?
+                        .into_iter()
+                        .next()
+                        .map(|m| m.body);
+                    Ok::<_, memory_core::MemoryError>((report, brief))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.is_distilling = false;
+                match res {
+                    Ok((rep, brief_opt)) => {
+                        if rep.brief_created || rep.brief_updated {
+                            if let Some(b) = brief_opt {
+                                app.pending_brief_text = Some(b);
+                                app.brief_synced_project = app.active_project.clone();
+                            }
+                        }
+                        let msg = match (rep.brief_created || rep.brief_updated, rep.candidates_created) {
+                            (true, n) if n > 0 => format!("已生成项目简报与 {n} 条候选记忆"),
+                            (true, _) => "已生成项目简报".to_string(),
+                            (false, n) if n > 0 => format!("已生成 {n} 条候选记忆（待审）"),
+                            _ => "暂无新的可提炼记忆".to_string(),
+                        };
+                        let tone = if rep.brief_created || rep.brief_updated || rep.candidates_created > 0 {
+                            ToastTone::Ok
+                        } else {
+                            ToastTone::Info
+                        };
+                        app.show_toast_tone(msg, tone, cx);
+                        app.reload_snapshot(cx);
+                    }
+                    Err(e) => {
+                        app.show_toast_tone(format!("提炼失败：{e}"), ToastTone::Error, cx);
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -1123,6 +1224,9 @@ impl MemoryRecallApp {
     }
 
     pub fn apply_mcp_config(&mut self, agent: String, cx: &mut Context<Self>) {
+        if self.connect_applying {
+            return;
+        }
         let Some(preview) = self
             .connect_preview
             .as_ref()
@@ -1130,33 +1234,44 @@ impl MemoryRecallApp {
             .and_then(|p| p.preview.as_ref().ok())
             .cloned()
         else {
-            self.show_toast_tone("请等待差异预览加载完成后再写入", ToastTone::Warn, cx);
+            self.show_toast_tone("配置预览尚未就绪，请稍候", ToastTone::Warn, cx);
             return;
         };
+        self.connect_applying = true;
+        cx.notify();
         let backups = self.home.backups_dir();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move { apply_mcp_patch(&backups, &preview) })
                 .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(r) => {
-                    let msg = if r.backup_path.is_some() {
-                        "已备份原配置并写入 MCP（重启客户端后生效）"
-                    } else {
-                        "已写入 MCP 配置（重启客户端后生效）"
-                    };
-                    app.show_toast_tone(msg, ToastTone::Ok, cx);
-                    app.reload_snapshot(cx);
-                    app.refresh_connect_preview(cx);
+            let _ = this.update(cx, |app, cx| {
+                app.connect_applying = false;
+                match res {
+                    Ok(r) => {
+                        let msg = if r.backup_path.is_some() {
+                            "已备份并写入 MCP 配置"
+                        } else {
+                            "已写入 MCP 配置"
+                        };
+                        app.show_toast_tone(msg, ToastTone::Ok, cx);
+                        app.reload_snapshot(cx);
+                        app.refresh_connect_preview(cx);
+                    }
+                    Err(e) => app.show_toast_tone(format!("写入失败：{e}"), ToastTone::Error, cx),
                 }
-                Err(e) => app.show_toast_tone(format!("写入失败：{e}"), ToastTone::Error, cx),
+                cx.notify();
             });
         })
         .detach();
     }
 
     pub fn test_mcp_connection(&mut self, cx: &mut Context<Self>) {
+        if self.connect_pinging {
+            return;
+        }
+        self.connect_pinging = true;
+        cx.notify();
         let mrecall_bin = resolve_bundled_mrecall();
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -1164,6 +1279,7 @@ impl MemoryRecallApp {
                 .spawn(async move { test_mcp_binary(&mrecall_bin, Duration::from_secs(3)) })
                 .await;
             let _ = this.update(cx, |app, cx| {
+                app.connect_pinging = false;
                 match res {
                     Ok(p) => app.connect_ping = Some(p),
                     Err(e) => app.show_toast_tone(format!("连通性检测失败：{e}"), ToastTone::Error, cx),
@@ -1273,9 +1389,14 @@ impl MemoryRecallApp {
     }
 
     pub fn rescan_single_source(&mut self, src: String, cx: &mut Context<Self>) {
+        if self.syncing_source.is_some() || self.is_syncing {
+            return;
+        }
         let Some(kind) = SourceKind::parse(&src) else {
             return;
         };
+        self.syncing_source = Some(src.clone());
+        cx.notify();
         let home = self.home.clone();
         let roots = self.adapter_roots.clone();
         let cfg = self.snapshot.config.clone();
@@ -1287,20 +1408,24 @@ impl MemoryRecallApp {
                     sync_source(&db, &roots, kind, &cfg)
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(st) => {
-                    app.show_toast_tone(
-                        format!(
-                            "{} 重扫完成（新增 {} 条）",
-                            crate::theme::agent_short_name(&src),
-                            st.events_inserted
-                        ),
-                        ToastTone::Ok,
-                        cx,
-                    );
-                    app.reload_snapshot(cx);
+            let _ = this.update(cx, |app, cx| {
+                app.syncing_source = None;
+                match res {
+                    Ok(st) => {
+                        app.show_toast_tone(
+                            format!(
+                                "{} 重扫完成（新增 {} 条）",
+                                crate::theme::agent_short_name(&src),
+                                st.events_inserted
+                            ),
+                            ToastTone::Ok,
+                            cx,
+                        );
+                        app.reload_snapshot(cx);
+                    }
+                    Err(e) => app.show_toast_tone(format!("重扫失败：{e}"), ToastTone::Error, cx),
                 }
-                Err(e) => app.show_toast_tone(format!("重扫失败：{e}"), ToastTone::Error, cx),
+                cx.notify();
             });
         })
         .detach();
@@ -1512,7 +1637,9 @@ impl MemoryRecallApp {
     // Command Palette & Toast helpers
     // -----------------------------------------------------------------------
     pub fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.project_picker_open = false;
         self.palette_open = true;
+        self.palette_open_gen += 1;
         self.palette_selected = 0;
         self.palette_input.update(cx, |s, cx| {
             s.focus(window, cx);
@@ -1520,11 +1647,32 @@ impl MemoryRecallApp {
         cx.notify();
     }
 
+    pub fn open_project_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_open = false;
+        self.project_picker_open = true;
+        self.project_picker_gen += 1;
+        self.project_picker_query.clear();
+        self.project_picker_selected = 0;
+        self.project_picker_input.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn execute_selected_project_item(&mut self, cx: &mut Context<Self>) {
+        let filtered = filter_projects(&self.snapshot.projects, &self.project_picker_query);
+        if let Some(proj) = filtered.get(self.project_picker_selected.min(filtered.len().saturating_sub(1))) {
+            let pid = proj.project.clone();
+            self.open_project(pid, self.project_tab, cx);
+        }
+    }
+
     pub fn run_palette_action(&mut self, action: PaletteAction, cx: &mut Context<Self>) {
         self.palette_open = false;
         match action {
             PaletteAction::SwitchView(v) => {
-                self.active_view = v;
+                self.set_view(v);
                 if v == ActiveView::Connect {
                     self.refresh_connect_preview(cx);
                 }
@@ -1538,7 +1686,7 @@ impl MemoryRecallApp {
                 return;
             }
             PaletteAction::OpenDevInspector => {
-                self.active_view = ActiveView::Settings;
+                self.set_view(ActiveView::Settings);
                 self.dev_inspector_open = true;
                 self.dev_tab = DevTab::Sql;
                 self.run_readonly_sql(cx);
@@ -1547,7 +1695,7 @@ impl MemoryRecallApp {
                 self.run_sync_all(cx);
             }
             PaletteAction::OpenSession(sid) => {
-                self.active_view = ActiveView::Conversations;
+                self.set_view(ActiveView::Conversations);
                 self.select_session(sid, None, cx);
                 return;
             }
@@ -1604,9 +1752,153 @@ impl MemoryRecallApp {
 
 impl Render for MemoryRecallApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(next_brief) = self.pending_brief_text.take() {
+            let brief_input = self.project_brief_input.clone();
+            window.defer(cx, move |window, cx| {
+                brief_input.update(cx, |s, cx| {
+                    s.set_value(next_brief, window, cx);
+                });
+            });
+        }
+
         let vp = window.viewport_size();
-        let compact = f32::from(vp.width) < 1120.0;
+        let vp_w = f32::from(vp.width).max(320.0);
+        let compact = vp_w < 1120.0;
         let short = f32::from(vp.height) <= 680.0;
+
+        let busy_label: Option<&'static str> = if self.is_syncing || self.syncing_source.is_some() {
+            Some("同步中…")
+        } else if self.is_distilling {
+            Some("提炼中…")
+        } else if self.is_migrating {
+            Some("迁移中…")
+        } else {
+            None
+        };
+
+        let breadcrumb = match self.active_view {
+            ActiveView::Conversations => {
+                if self.conv_starred_only {
+                    "我的收藏".to_string()
+                } else {
+                    "全部对话".to_string()
+                }
+            }
+            ActiveView::Transfer => "续作迁移".to_string(),
+            ActiveView::Project => {
+                if self.active_project.is_empty() {
+                    "项目记忆".to_string()
+                } else {
+                    format!("项目记忆 · {}", self.active_project)
+                }
+            }
+            ActiveView::Connect => "Agent 接入".to_string(),
+            ActiveView::Settings => "设置".to_string(),
+        };
+
+        let mut tb_right = h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(8.))
+            .pr(px(10.));
+        if let Some(stage) = busy_label {
+            tb_right = tb_right.child(
+                h_flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .h(px(22.))
+                    .px(px(8.))
+                    .rounded_full()
+                    .bg(rgb(INDIGO_SOFT))
+                    .border_1()
+                    .border_color(rgb(INDIGO_BORDER))
+                    .text_color(rgb(INDIGO_ACTIVE))
+                    .text_size(px(FONT_CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(Spinner::new().xsmall().color(Hsla::from(rgb(INDIGO_ACTIVE))))
+                    .child(stage),
+            );
+        }
+        tb_right = tb_right.child(
+            div()
+                .id("tb-cmd-btn")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(5.))
+                .h(px(22.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .bg(rgb(BG_CARD))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .text_color(rgb(INK_2))
+                .text_size(px(FONT_CAPTION))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(INK)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_command_palette(window, cx);
+                }))
+                .child(Icon::new(IconName::Search).xsmall().text_color(rgb(INK_MUTED)))
+                .child(
+                    div()
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .text_color(rgb(INK_MUTED))
+                        .child(PALETTE_SHORTCUT_LABEL),
+                ),
+        );
+
+        let title_bar = TitleBar::new()
+            .window_controls(true)
+            .bg(rgb(BG_SIDEBAR))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .flex_1()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(
+                        div()
+                            .size(px(19.))
+                            .rounded(px(5.))
+                            .bg(rgb(INDIGO))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .child(Icon::new(IconName::Layers).xsmall().text_color(rgb(BG_CARD))),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SM))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(INK))
+                            .flex_shrink_0()
+                            .child("Memory Recall"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .text_color(rgb(INK_MUTED))
+                            .flex_shrink_0()
+                            .child("/"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(FONT_UI_SM))
+                            .text_color(rgb(INK_2))
+                            .child(breadcrumb),
+                    ),
+            )
+            .child(tb_right);
 
         let main_view: AnyElement = match self.active_view {
             ActiveView::Conversations => {
@@ -1625,6 +1917,69 @@ impl Render for MemoryRecallApp {
                 settings::render_settings_view(self, compact, cx).into_any_element()
             }
         };
+
+        let animated_main = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .h_full()
+            .overflow_hidden()
+            .child(main_view)
+            .with_animation(
+                SharedString::from(format!("view-enter-{}", self.view_transition_gen)),
+                Animation::new(Duration::from_millis(150)).with_easing(ease_out_expo),
+                |el, delta| el.opacity(0.68 + 0.32 * delta),
+            );
+
+        let mut shell = v_flex()
+            .size_full()
+            .min_h_0()
+            .overflow_hidden()
+            .child(title_bar);
+
+        if busy_label.is_some() {
+            let beam_w = (vp_w * 0.28).clamp(160.0, 380.0);
+            shell = shell.child(
+                div()
+                    .w_full()
+                    .h(px(2.))
+                    .flex_shrink_0()
+                    .bg(rgb(INDIGO_SOFT))
+                    .overflow_hidden()
+                    .relative()
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .h_full()
+                            .w(px(beam_w))
+                            .rounded_full()
+                            .bg(rgb(INDIGO))
+                            .with_animation(
+                                "global-progress-beam",
+                                Animation::new(Duration::from_millis(1150))
+                                    .repeat()
+                                    .with_easing(ease_in_out),
+                                move |el, delta| {
+                                    let x = -beam_w + (vp_w + beam_w) * delta;
+                                    el.left(px(x))
+                                },
+                            ),
+                    ),
+            );
+        }
+
+        shell = shell
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(sidebar::render_sidebar(self, compact, cx))
+                    .child(animated_main),
+            )
+            .child(sidebar::render_status_bar(self, cx));
 
         let mut root = div()
             .id("memory-recall-root")
@@ -1648,11 +2003,17 @@ impl Render for MemoryRecallApp {
                 if this.palette_open {
                     this.palette_open = false;
                     cx.notify();
+                } else if this.project_picker_open {
+                    this.project_picker_open = false;
+                    cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &PaletteUp, _, cx| {
                 if this.palette_open {
                     this.palette_selected = this.palette_selected.saturating_sub(1);
+                    cx.notify();
+                } else if this.project_picker_open {
+                    this.project_picker_selected = this.project_picker_selected.saturating_sub(1);
                     cx.notify();
                 }
             }))
@@ -1663,40 +2024,29 @@ impl Render for MemoryRecallApp {
                         this.palette_selected = (this.palette_selected + 1).min(count - 1);
                     }
                     cx.notify();
+                } else if this.project_picker_open {
+                    let count = filter_projects(&this.snapshot.projects, &this.project_picker_query).len();
+                    if count > 0 {
+                        this.project_picker_selected = (this.project_picker_selected + 1).min(count - 1);
+                    }
+                    cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &PaletteEnter, _, cx| {
                 if this.palette_open {
                     this.execute_selected_palette_item(cx);
+                } else if this.project_picker_open {
+                    this.execute_selected_project_item(cx);
                 }
             }))
-            .child(
-                v_flex()
-                    .size_full()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .child(sidebar::render_sidebar(self, compact, cx))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .min_h_0()
-                                    .h_full()
-                                    .overflow_hidden()
-                                    .child(main_view),
-                            ),
-                    )
-                    .child(sidebar::render_status_bar(self, cx)),
-            );
+            .child(shell);
 
         if self.palette_open {
             root = root.child(overlays::render_command_palette(self, cx));
+        }
+
+        if self.project_picker_open {
+            root = root.child(overlays::render_project_picker(self, cx));
         }
 
         if let Some(toast_el) = overlays::render_toast(self, cx) {
@@ -1793,7 +2143,6 @@ fn load_snapshot_blocking(
         .filter(|m| matches!(m.status.as_str(), "pending" | "conflict" | "stale"))
         .cloned()
         .collect();
-    let handoffs = list_handoffs(&db, Some(&proj_name))?;
 
     // Gather non-private turns across sessions in active project for Project Relay Workbench
     let mut project_events = Vec::new();
@@ -1803,7 +2152,7 @@ fn load_snapshot_blocking(
     {
         if let Some(detail) = db.get_session_detail(&sess.session_id, 50)? {
             for ev in detail.events {
-                if matches!(ev.role.as_str(), "user" | "assistant") {
+                if matches!(ev.role.as_str(), "user" | "assistant") && !ev.content.trim().is_empty() {
                     project_events.push((sess.clone(), ev));
                 }
             }
@@ -1828,7 +2177,6 @@ fn load_snapshot_blocking(
         review_memories,
         all_memories,
         global_prefs,
-        handoffs,
         connect_agents,
         registered_sources,
         mcp_traces,
@@ -1863,7 +2211,6 @@ fn empty_snapshot() -> Snapshot {
         review_memories: vec![],
         all_memories: vec![],
         global_prefs: vec![],
-        handoffs: vec![],
         connect_agents: vec![],
         registered_sources: vec![],
         mcp_traces: vec![],

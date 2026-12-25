@@ -1,17 +1,36 @@
 //! Persistent left navigation rail and symmetric 28px bottom status bar.
+//!
+//! Visual hierarchy rules:
+//! - Recessed chrome (`#E0E8F1`), zero bordered unselected items.
+//! - Plain tabular muted numerals for routine counts (no pill soup); tinted pills
+//!   reserved strictly for attention badges (`待审 N`).
+//! - Compact vertical rhythm fits 8 recent projects + "全部 N 个项目…" + all 6 sources
+//!   at 860px window height without clipping.
+
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable};
 use gpui_kit::*;
 
 use crate::app::MemoryRecallApp;
 use crate::state::{short_hhmm, ActiveView, ProjectTab};
 use crate::theme::{
-    agent_short_name, pill, status_dot, PillTone, BG_CARD, BG_HOVER, BG_SIDEBAR, BORDER,
-    DOT_IDLE, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, INDIGO, INDIGO_ACTIVE,
-    INK, INK_2, INK_DISABLED, INK_MUTED, MONO_FONT, OK_DOT, PALETTE_SHORTCUT_LABEL, STAR_GOLD,
+    agent_short_name, pill, status_dot, PillTone, BG_CARD, BG_HOVER, BG_SIDEBAR, BORDER, DOT_IDLE,
+    FONT_CAPTION, FONT_UI_SM, INDIGO, INDIGO_ACTIVE, INK, INK_2, INK_DISABLED, INK_MUTED,
+    MONO_FONT, OK_DOT, OCHRE, STAR_GOLD,
 };
+
+fn quiet_count(text: impl Into<SharedString>, muted: bool) -> AnyElement {
+    div()
+        .text_size(px(FONT_CAPTION))
+        .text_color(rgb(if muted { INK_DISABLED } else { INK_MUTED }))
+        .flex_shrink_0()
+        .child(text.into())
+        .into_any_element()
+}
 
 fn nav_row(
     id: impl Into<ElementId>,
@@ -32,16 +51,16 @@ fn nav_row(
         .items_center()
         .gap(px(6.))
         .px(px(8.))
-        .py(px(6.5))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(if active {
-            rgb(BORDER).into()
+        .py(px(4.5))
+        .rounded(px(7.))
+        .bg(if active {
+            rgb(BG_CARD).into()
         } else {
             gpui::transparent_black()
         })
-        .bg(if active {
-            rgb(BG_CARD).into()
+        .border_1()
+        .border_color(if active {
+            rgb(BORDER).into()
         } else {
             gpui::transparent_black()
         })
@@ -94,12 +113,7 @@ pub fn render_sidebar(
     compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    let width = if compact { px(218.) } else { px(224.) };
-    let top_pad = if cfg!(target_os = "macos") {
-        px(36.)
-    } else {
-        px(12.)
-    };
+    let width = if compact { px(190.) } else { px(214.) };
 
     let all_conv_cnt = app.snapshot.all_sessions_count;
     let starred_cnt = app.snapshot.starred_count;
@@ -122,25 +136,51 @@ pub fn render_sidebar(
         && app.conv_source_filter.is_none();
     let is_star_active = app.active_view == ActiveView::Conversations && app.conv_starred_only;
 
-    let mut project_rows = v_flex().gap(px(2.));
-    if app.snapshot.projects.is_empty() {
+    // Top 8 recent projects + active project if outside top 8
+    let total_projects = app.snapshot.projects.len();
+    let mut visible_projects: Vec<&memory_core::ProjectSummary> =
+        app.snapshot.projects.iter().take(8).collect();
+    if !app.active_project.is_empty()
+        && !visible_projects.iter().any(|p| p.project == app.active_project)
+    {
+        if let Some(extra) = app
+            .snapshot
+            .projects
+            .iter()
+            .find(|p| p.project == app.active_project)
+        {
+            visible_projects.push(extra);
+        }
+    }
+
+    let mut project_rows = v_flex().gap(px(1.));
+    if visible_projects.is_empty() {
         project_rows = project_rows.child(
             div()
                 .px(px(9.))
-                .py(px(4.))
+                .py(px(3.))
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(INK_MUTED))
-                .child("暂无项目档案"),
+                .child("暂无项目"),
         );
     } else {
-        for proj in &app.snapshot.projects {
+        for proj in visible_projects {
             let pid = proj.project.clone();
             let pid_click = pid.clone();
             let pr_cnt = (proj.pending_count + proj.conflict_count) as usize;
             let active =
                 app.active_view == ActiveView::Project && app.active_project == proj.project;
+            // Quiet ochre count numeral instead of competing circle badges
             let trailing = if pr_cnt > 0 {
-                Some(pill(pr_cnt.to_string(), PillTone::Ochre).into_any_element())
+                Some(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(OCHRE))
+                        .flex_shrink_0()
+                        .child(pr_cnt.to_string())
+                        .into_any_element(),
+                )
             } else {
                 None
             };
@@ -148,7 +188,7 @@ pub fn render_sidebar(
                 SharedString::from(format!("sb-proj-{pid}")),
                 active,
                 false,
-                status_dot(INDIGO).into_any_element(),
+                status_dot(if active { INDIGO } else { 0x94a3b8 }).into_any_element(),
                 pid,
                 true,
                 trailing,
@@ -157,10 +197,28 @@ pub fn render_sidebar(
                 }),
             ));
         }
+        if total_projects > 8 {
+            project_rows = project_rows.child(nav_row(
+                "sb-proj-all",
+                false,
+                false,
+                Icon::new(IconName::Folder)
+                    .xsmall()
+                    .text_color(rgb(INK_MUTED))
+                    .flex_shrink_0()
+                    .into_any_element(),
+                format!("全部 {total_projects} 个项目…"),
+                false,
+                None,
+                cx.listener(|this, _, window, cx| {
+                    this.open_project_picker(window, cx);
+                }),
+            ));
+        }
     }
 
     let source_order = ["codex", "claude", "opencode", "antigravity", "dsh", "zcode"];
-    let mut source_rows = v_flex().gap(px(2.));
+    let mut source_rows = v_flex().gap(px(1.));
     for src_id in source_order {
         let detected = app
             .snapshot
@@ -192,14 +250,7 @@ pub fn render_sidebar(
             status_dot(if has_data { OK_DOT } else { DOT_IDLE }).into_any_element(),
             agent_short_name(src_id),
             false,
-            Some(
-                div()
-                    .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(if has_data { INK_MUTED } else { INK_DISABLED }))
-                    .flex_shrink_0()
-                    .child(trailing_label)
-                    .into_any_element(),
-            ),
+            Some(quiet_count(trailing_label, !has_data)),
             cx.listener(move |this, _, _, cx| {
                 this.toggle_source_filter(sid.clone(), cx);
             }),
@@ -213,54 +264,10 @@ pub fn render_sidebar(
         .bg(rgb(BG_SIDEBAR))
         .border_r_1()
         .border_color(rgb(BORDER))
-        .pt(top_pad)
+        .pt(px(8.))
         .px(px(10.))
-        .pb(px(10.))
-        .gap(px(10.))
-        // Brand row (NO fake traffic lights; real macOS lights sit cleanly above in top_pad)
-        .child(
-            h_flex()
-                .items_center()
-                .gap(px(9.))
-                .px(px(6.))
-                .pb(px(10.))
-                .border_b_1()
-                .border_color(rgb(BORDER))
-                .child(
-                    div()
-                        .size(px(28.))
-                        .rounded(px(8.))
-                        .bg(rgb(INDIGO))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .flex_shrink_0()
-                        .child(Icon::new(IconName::Layers).small().text_color(rgb(BG_CARD))),
-                )
-                .child(
-                    v_flex()
-                        .min_w_0()
-                        .flex_1()
-                        .child(
-                            div()
-                                .text_size(px(FONT_CARD_TITLE))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(INK))
-                                .line_height(px(17.))
-                                .truncate()
-                                .child("Memory Recall"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(INK_MUTED))
-                                .line_height(px(15.))
-                                .truncate()
-                                .child("跨 Agent 记忆与续作"),
-                        ),
-                ),
-        )
-        // Scrollable nav sections
+        .pb(px(8.))
+        .gap(px(8.))
         .child(
             v_flex()
                 .id("sidebar-nav-scroll")
@@ -271,7 +278,7 @@ pub fn render_sidebar(
                 // Primary workspace nav
                 .child(
                     v_flex()
-                        .gap(px(2.))
+                        .gap(px(1.))
                         .child(nav_row(
                             "nav-all-conv",
                             is_all_active,
@@ -283,14 +290,11 @@ pub fn render_sidebar(
                                 .into_any_element(),
                             "全部对话",
                             false,
-                            Some(
-                                pill(all_conv_cnt.to_string(), PillTone::Neutral)
-                                    .into_any_element(),
-                            ),
+                            Some(quiet_count(all_conv_cnt.to_string(), false)),
                             cx.listener(|this, _, _, cx| {
                                 this.conv_starred_only = false;
                                 this.conv_source_filter = None;
-                                this.active_view = ActiveView::Conversations;
+                                this.set_view(ActiveView::Conversations);
                                 this.refresh_sessions_async(cx);
                                 cx.notify();
                             }),
@@ -306,14 +310,11 @@ pub fn render_sidebar(
                                 .into_any_element(),
                             "我的收藏",
                             false,
-                            Some(
-                                pill(starred_cnt.to_string(), PillTone::Neutral)
-                                    .into_any_element(),
-                            ),
+                            Some(quiet_count(starred_cnt.to_string(), false)),
                             cx.listener(|this, _, _, cx| {
                                 this.conv_starred_only = true;
                                 this.conv_source_filter = None;
-                                this.active_view = ActiveView::Conversations;
+                                this.set_view(ActiveView::Conversations);
                                 this.refresh_sessions_async(cx);
                                 cx.notify();
                             }),
@@ -331,7 +332,7 @@ pub fn render_sidebar(
                                 }))
                                 .flex_shrink_0()
                                 .into_any_element(),
-                            "项目记忆与接力",
+                            "项目记忆",
                             false,
                             if review_cnt > 0 {
                                 Some(
@@ -342,19 +343,19 @@ pub fn render_sidebar(
                                 None
                             },
                             cx.listener(|this, _, _, cx| {
-                                this.active_view = ActiveView::Project;
+                                this.set_view(ActiveView::Project);
                                 this.reload_snapshot(cx);
                             }),
                         )),
                 )
-                // Projects list
+                // Projects list (top 8 + all picker)
                 .child(
                     v_flex()
                         .gap(px(2.))
                         .child(
                             div()
-                                .px(px(9.))
-                                .pb(px(2.))
+                                .px(px(8.))
+                                .pb(px(1.))
                                 .text_size(px(FONT_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(INK_MUTED))
@@ -368,8 +369,8 @@ pub fn render_sidebar(
                         .gap(px(2.))
                         .child(
                             div()
-                                .px(px(9.))
-                                .pb(px(2.))
+                                .px(px(8.))
+                                .pb(px(1.))
                                 .text_size(px(FONT_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(INK_MUTED))
@@ -381,40 +382,10 @@ pub fn render_sidebar(
         // Footer utility nav
         .child(
             v_flex()
-                .pt(px(8.))
+                .pt(px(6.))
                 .border_t_1()
                 .border_color(rgb(BORDER))
-                .gap(px(2.))
-                .child(nav_row(
-                    "nav-cmd-palette",
-                    false,
-                    false,
-                    Icon::new(IconName::Search)
-                        .small()
-                        .text_color(rgb(INK_2))
-                        .flex_shrink_0()
-                        .into_any_element(),
-                    "快速命令",
-                    false,
-                    Some(
-                        div()
-                            .px(px(6.))
-                            .py(px(1.))
-                            .rounded(px(5.))
-                            .bg(rgb(BG_CARD))
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .font_family(MONO_FONT)
-                            .text_size(px(FONT_MONO_META))
-                            .text_color(rgb(INK_MUTED))
-                            .flex_shrink_0()
-                            .child(PALETTE_SHORTCUT_LABEL)
-                            .into_any_element(),
-                    ),
-                    cx.listener(|this, _, window, cx| {
-                        this.open_command_palette(window, cx);
-                    }),
-                ))
+                .gap(px(1.))
                 .child(nav_row(
                     "nav-connect",
                     app.active_view == ActiveView::Connect,
@@ -428,14 +399,11 @@ pub fn render_sidebar(
                         }))
                         .flex_shrink_0()
                         .into_any_element(),
-                    "Agent 接入中心",
+                    "Agent 接入",
                     false,
-                    Some(
-                        pill(format!("{connected_cnt}/{detected_cnt}"), PillTone::Accent)
-                            .into_any_element(),
-                    ),
+                    Some(quiet_count(format!("{connected_cnt}/{detected_cnt}"), false)),
                     cx.listener(|this, _, _, cx| {
-                        this.active_view = ActiveView::Connect;
+                        this.set_view(ActiveView::Connect);
                         this.refresh_connect_preview(cx);
                         cx.notify();
                     }),
@@ -457,7 +425,7 @@ pub fn render_sidebar(
                     false,
                     None,
                     cx.listener(|this, _, _, cx| {
-                        this.active_view = ActiveView::Settings;
+                        this.set_view(ActiveView::Settings);
                         this.reload_snapshot(cx);
                     }),
                 )),
@@ -469,23 +437,25 @@ pub fn render_status_bar(
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let paused = app.snapshot.config.privacy_paused;
+    let is_busy = app.is_syncing || app.syncing_source.is_some() || app.is_distilling || app.is_migrating;
     let detected = app
         .snapshot
         .connect_agents
         .iter()
         .filter(|a| a.detected)
         .count();
-    let watch_label = if paused {
-        ""
+    let status_text = if app.is_syncing || app.syncing_source.is_some() {
+        "正在增量同步本地来源…".to_string()
+    } else if app.is_distilling {
+        format!("正在从 {} 提炼项目记忆…", app.active_project)
+    } else if app.is_migrating {
+        "正在迁移会话…".to_string()
+    } else if paused {
+        "已暂停采集".to_string()
     } else if app.snapshot.config.watch_enabled {
-        " · 实时监听"
+        format!("本机在线 · {detected} 来源 · 实时监听")
     } else {
-        " · 监听已关"
-    };
-    let status_text = if paused {
-        "已暂停本地采集（隐私模式）".to_string()
-    } else {
-        format!("本机在线 · {detected} 个本地来源 · 自动脱敏{watch_label}")
+        format!("本机在线 · {detected} 来源 · 自动脱敏")
     };
     let last_sync = app
         .snapshot
@@ -494,6 +464,39 @@ pub fn render_status_bar(
         .as_deref()
         .map(short_hhmm)
         .unwrap_or_else(|| "尚未同步".to_string());
+
+    let dot_color = if is_busy {
+        INDIGO
+    } else if paused {
+        STAR_GOLD
+    } else {
+        OK_DOT
+    };
+    let dot_el = if is_busy {
+        status_dot(dot_color)
+            .with_animation(
+                "sb-status-pulse",
+                Animation::new(Duration::from_millis(900))
+                    .repeat()
+                    .with_easing(bounce(ease_in_out)),
+                |el, delta| el.opacity(1.0 - delta * 0.65),
+            )
+            .into_any_element()
+    } else {
+        status_dot(dot_color).into_any_element()
+    };
+
+    let sync_icon = if app.is_syncing {
+        Spinner::new()
+            .xsmall()
+            .color(Hsla::from(rgb(INDIGO_ACTIVE)))
+            .into_any_element()
+    } else {
+        Icon::new(IconName::RefreshCw)
+            .xsmall()
+            .text_color(rgb(INK_2))
+            .into_any_element()
+    };
 
     h_flex()
         .h(px(28.))
@@ -514,7 +517,7 @@ pub fn render_status_bar(
                 .flex_1()
                 .items_center()
                 .gap(px(6.))
-                .child(status_dot(if paused { STAR_GOLD } else { OK_DOT }))
+                .child(dot_el)
                 .child(div().min_w_0().truncate().child(status_text)),
         )
         .child(
@@ -540,7 +543,7 @@ pub fn render_status_bar(
                         .px(px(7.))
                         .rounded(px(5.))
                         .cursor_pointer()
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(if app.is_syncing { INDIGO_ACTIVE } else { INK_2 }))
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .whitespace_nowrap()
@@ -548,7 +551,7 @@ pub fn render_status_bar(
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.run_sync_all(cx);
                         }))
-                        .child(Icon::new(IconName::RefreshCw).xsmall().text_color(rgb(INK_2)))
+                        .child(sync_icon)
                         .child(if app.is_syncing { "同步中…" } else { "立即同步" }),
                 ),
         )
