@@ -105,6 +105,25 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
         fs::create_dir_all(claude_skill.parent().unwrap())?;
         fs::write(&claude_skill, "# memory-recall skill (demo)\n")?;
     }
+    let codex_skill = fake_home.join(".codex/skills/memory-recall/SKILL.md");
+    if !codex_skill.exists() {
+        fs::create_dir_all(codex_skill.parent().unwrap())?;
+        fs::write(&codex_skill, "# memory-recall skill (demo)\n")?;
+    }
+    #[cfg(unix)]
+    {
+        let demo_bin_dir = home.root().join("demo-bin");
+        let demo_bin = demo_bin_dir.join("mrecall");
+        if !demo_bin.exists() {
+            fs::create_dir_all(&demo_bin_dir)?;
+            fs::write(&demo_bin, "#!/bin/sh\necho demo\n")?;
+        }
+        let local_link = fake_home.join(".local/bin/mrecall");
+        if std::fs::symlink_metadata(&local_link).is_err() {
+            fs::create_dir_all(local_link.parent().unwrap())?;
+            let _ = std::os::unix::fs::symlink(&demo_bin, &local_link);
+        }
+    }
     let claude_hooks = fake_home.join(".claude/settings.json");
     if !claude_hooks.exists() {
         fs::write(
@@ -131,6 +150,12 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
     fs::create_dir_all(&proj_mr)?;
     fs::create_dir_all(&proj_atlas)?;
     fs::create_dir_all(&proj_notes)?;
+
+    // Ensure config.json exists in demo home so inspect_uninstall_plan reflects default watch_enabled=true.
+    if !home.config_path().exists() {
+        let cfg = home.load_config().unwrap_or_default();
+        home.save_config(&cfg)?;
+    }
 
     // Only seed DB once.
     if db.overview_stats()?.total_events > 0 {
@@ -356,11 +381,11 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
     db.set_session_starred("antigravity:10aaa29b", true)?;
     db.set_session_private("claude:priv-901", true)?;
 
-    // Project brief (L0)
+    // Project brief (L0) — realistic multi-line overview to verify read/edit modes with zero clipping.
     write_l0(
         db,
         "memory-recall",
-        "统一收录 Claude Code / Codex CLI / OpenCode / DSH / Antigravity 本地对话与决策，主推跨 Agent 原生续作、精选交接稿与项目记忆接力。所有数据默认留在本机并自动脱敏。",
+        "统一收录 Claude Code / Codex CLI / OpenCode / DSH / Antigravity 的本地对话与关键决策，主推跨 Agent 原生续作、精选交接稿与项目记忆接力。\n技术栈：Rust Workspace（memory-core / memory-cli / memory-mcp / memory-gui），SQLite WAL + FTS5 中文 Bigram，GPUI 1.1.0 北欧雾蓝桌面端。\n常用命令：cargo test --workspace、cargo build --bin memory-recall-app、mrecall context --project memory-recall。\n安全边界：默认仅存本机 ~/.memory-recall，改写外部配置前必备份并展示统一 diff，自动脱敏常见密钥与令牌。\n当前推进：已完成干净卸载引擎、项目简报阅读/编辑态优化与 CLI 检索对齐，正在验收 1360×860 与 960×640 桌面端布局。",
         Some("antigravity"),
     )?;
     write_l0(

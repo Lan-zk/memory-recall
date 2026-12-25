@@ -6,6 +6,7 @@ use memory_core::{
     is_noise_project_path, AgentConnectStatus, AppConfig, ConfigPatchPreview, ConnectScope,
     EventRecord, McpTraceRecord, MemoryRecord, OverviewStats, ProjectSummary,
     RegisteredSourceRecord, SessionDetail, SessionRecord, SourceStats, SqlQueryResult, TableSchema,
+    UninstallAgentItem, UninstallPlan,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +87,7 @@ pub struct Snapshot {
     pub mcp_traces: Vec<McpTraceRecord>,
     pub schema_tables: Vec<TableSchema>,
     pub project_events: Vec<(SessionRecord, EventRecord)>,
+    pub uninstall_plan: Option<UninstallPlan>,
 }
 
 #[derive(Clone, Debug)]
@@ -132,6 +134,9 @@ pub struct InitialViewConfig {
     pub project_tab: Option<ProjectTab>,
     pub dev_open: bool,
     pub dev_tab: Option<DevTab>,
+    pub settings_uninstall_open: bool,
+    pub settings_uninstall_agents_open: bool,
+    pub project_brief_editing: bool,
     pub palette_open: bool,
     pub project_picker_open: bool,
     pub project_picker_tab: ProjectPickerTab,
@@ -151,6 +156,9 @@ impl Default for InitialViewConfig {
             project_tab: None,
             dev_open: false,
             dev_tab: None,
+            settings_uninstall_open: false,
+            settings_uninstall_agents_open: false,
+            project_brief_editing: false,
             palette_open: false,
             project_picker_open: false,
             project_picker_tab: ProjectPickerTab::Curated,
@@ -212,6 +220,20 @@ pub fn parse_initial_view(s: &str) -> InitialViewConfig {
         }
         "settings" | "settings-default" => {
             cfg.view = ActiveView::Settings;
+        }
+        "settings-uninstall" | "uninstall" => {
+            cfg.view = ActiveView::Settings;
+            cfg.settings_uninstall_open = true;
+        }
+        "settings-uninstall-agents" => {
+            cfg.view = ActiveView::Settings;
+            cfg.settings_uninstall_open = true;
+            cfg.settings_uninstall_agents_open = true;
+        }
+        "project-brief-edit" => {
+            cfg.view = ActiveView::Project;
+            cfg.project_tab = Some(ProjectTab::Context);
+            cfg.project_brief_editing = true;
         }
         "settings-dev" | "dev" => {
             cfg.view = ActiveView::Settings;
@@ -660,6 +682,70 @@ pub fn build_palette_items(
     out
 }
 
+pub fn uninstall_has_removable(plan: Option<&UninstallPlan>, purge_data: bool) -> bool {
+    if purge_data {
+        return true;
+    }
+    let Some(p) = plan else {
+        return false;
+    };
+    !p.agents.is_empty() || !p.cli_paths.is_empty() || p.watch_active
+}
+
+pub fn uninstall_agent_artifact_tags(item: &UninstallAgentItem) -> String {
+    let mut parts = Vec::new();
+    if item.mcp_config_path.is_some() {
+        parts.push("MCP");
+    }
+    if item.skill_path.is_some() {
+        parts.push("Skill");
+    }
+    if item.hook_config_path.is_some() {
+        parts.push("Hooks");
+    }
+    parts.join(" · ")
+}
+
+pub fn uninstall_summary_subtitle(plan: Option<&UninstallPlan>) -> String {
+    let Some(p) = plan else {
+        return "未检测到可移除的接入项，本地数据目录仍保留".to_string();
+    };
+    let mut parts = Vec::new();
+    if !p.agents.is_empty() {
+        let mut kinds = Vec::new();
+        if p.agents.iter().any(|a| a.mcp_config_path.is_some()) {
+            kinds.push("MCP");
+        }
+        if p.agents.iter().any(|a| a.skill_path.is_some()) {
+            kinds.push("Skill");
+        }
+        if p.agents.iter().any(|a| a.hook_config_path.is_some()) {
+            kinds.push("Hooks");
+        }
+        if kinds.is_empty() {
+            parts.push(format!("{} 个 Agent 接入项", p.agents.len()));
+        } else {
+            parts.push(format!(
+                "{} 个 Agent 接入项（{}）",
+                p.agents.len(),
+                kinds.join(" / ")
+            ));
+        }
+    }
+    if !p.cli_paths.is_empty() {
+        parts.push("mrecall CLI 入口".to_string());
+    }
+    if p.watch_active {
+        parts.push("后台实时监听".to_string());
+    }
+    match parts.len() {
+        0 => "未检测到可移除的接入项，本地数据目录默认保留".to_string(),
+        1 => parts.remove(0),
+        2 => format!("{}与{}", parts[0], parts[1]),
+        _ => format!("{}、{}与{}", parts[0], parts[1], parts[2]),
+    }
+}
+
 pub fn format_sql_meta(res: &SqlQueryResult) -> String {
     if res.truncated {
         format!(
@@ -818,5 +904,55 @@ mod tests {
         let hidden = filter_projects_for_tab(&merged, &cfg, ProjectPickerTab::Hidden, "");
         assert_eq!(hidden.len(), 1);
         assert_eq!(hidden[0].project, "noise-bot");
+    }
+
+    #[test]
+    fn uninstall_summary_and_enablement_helpers() {
+        let empty = UninstallPlan {
+            agents: vec![],
+            cli_paths: vec![],
+            watch_active: false,
+            data_dir: "/tmp/demo/.memory-recall".into(),
+            data_size_bytes: 0,
+        };
+        assert!(!uninstall_has_removable(Some(&empty), false));
+        assert!(uninstall_has_removable(Some(&empty), true));
+        assert!(uninstall_summary_subtitle(Some(&empty)).contains("未检测到"));
+
+        let full = UninstallPlan {
+            agents: vec![
+                UninstallAgentItem {
+                    agent: "claude".into(),
+                    display_name: "Claude Code".into(),
+                    mcp_config_path: Some("/tmp/.claude.json".into()),
+                    skill_path: Some("/tmp/.claude/skills/memory-recall/SKILL.md".into()),
+                    hook_config_path: Some("/tmp/.claude/settings.json".into()),
+                },
+                UninstallAgentItem {
+                    agent: "opencode".into(),
+                    display_name: "OpenCode".into(),
+                    mcp_config_path: Some("/tmp/opencode.json".into()),
+                    skill_path: None,
+                    hook_config_path: None,
+                },
+            ],
+            cli_paths: vec!["/tmp/.local/bin/mrecall".into()],
+            watch_active: true,
+            data_dir: "/tmp/.memory-recall".into(),
+            data_size_bytes: 4096,
+        };
+        assert!(uninstall_has_removable(Some(&full), false));
+        assert_eq!(
+            uninstall_agent_artifact_tags(&full.agents[0]),
+            "MCP · Skill · Hooks"
+        );
+        assert_eq!(
+            uninstall_summary_subtitle(Some(&full)),
+            "2 个 Agent 接入项（MCP / Skill / Hooks）、mrecall CLI 入口与后台实时监听"
+        );
+
+        let cfg = parse_initial_view("settings-uninstall");
+        assert_eq!(cfg.view, ActiveView::Settings);
+        assert!(cfg.settings_uninstall_open);
     }
 }

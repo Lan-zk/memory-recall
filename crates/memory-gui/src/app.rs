@@ -14,12 +14,13 @@ use memory_core::adapters::generic::import_generic_file;
 use memory_core::{
     apply_mcp_patch, approve_memory, archive_memory, build_agent_summary_prompt, build_handoff_draft,
     canonical_project_from_path, detect_agents, distill_project_memories, execute_readonly_sql,
-    get_project_context, install_skill, list_memories, migrate_session_native, preview_mcp_patch,
+    execute_uninstall, get_project_context, inspect_uninstall_plan, install_skill,
+    invalidate_memory, list_memories, migrate_session_native, preview_mcp_patch, read_l0,
     resolve_conflict, save_handoff, set_hook_enabled_with_bin, sync_all, sync_project_markdown,
     sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots, ConflictResolution,
     ConnectScope, CustomProjectConfig, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome,
     MemoryInput, MemoryWatcher, MigrationRequest, OverviewStats, SaveHandoffRequest, SearchQuery,
-    SessionFilter, SourceKind, SqlQueryResult, TargetRoots,
+    SessionFilter, SourceKind, SqlQueryResult, TargetRoots, UninstallOptions,
 };
 
 use crate::demo::{ensure_demo_skill_source, fake_home_if_seeded};
@@ -104,9 +105,15 @@ pub struct MemoryRecallApp {
     pub connect_pinging: bool,
     pub connect_diff_open: bool,
 
-    // Settings / Developer Inspector state (ALWAYS collapsed by default!)
+    // Settings / Uninstall / Developer Inspector state (ALWAYS collapsed by default!)
     pub is_syncing: bool,
     pub syncing_source: Option<String>,
+    pub uninstall_card_open: bool,
+    pub uninstall_agents_expanded: bool,
+    pub uninstall_purge_data: bool,
+    pub is_uninstalling: bool,
+    pub uninstall_completed_hint: Option<String>,
+    pub brief_editing: bool,
     pub dev_inspector_open: bool,
     pub dev_tab: DevTab,
     pub sql_result: Option<SqlQueryResult>,
@@ -135,6 +142,7 @@ pub struct MemoryRecallApp {
     pub add_project_path_input: Entity<InputState>,
     pub focus_handle: FocusHandle,
     pub settings_scroll_handle: ScrollHandle,
+    pending_settings_scroll_frames: u8,
     _subscriptions: Vec<Subscription>,
     _watcher: Option<MemoryWatcher>,
     brief_synced_project: String,
@@ -402,6 +410,12 @@ impl MemoryRecallApp {
             connect_diff_open: init_cfg.connect_diff_open,
             is_syncing: init_cfg.simulate_syncing,
             syncing_source: None,
+            uninstall_card_open: init_cfg.settings_uninstall_open,
+            uninstall_agents_expanded: init_cfg.settings_uninstall_agents_open,
+            uninstall_purge_data: false,
+            is_uninstalling: false,
+            uninstall_completed_hint: None,
+            brief_editing: init_cfg.project_brief_editing,
             dev_inspector_open: init_cfg.dev_open,
             dev_tab: init_cfg.dev_tab.unwrap_or(DevTab::Tiers),
             sql_result: None,
@@ -426,6 +440,11 @@ impl MemoryRecallApp {
             add_project_path_input,
             focus_handle: cx.focus_handle(),
             settings_scroll_handle: ScrollHandle::new(),
+            pending_settings_scroll_frames: if init_cfg.dev_open || init_cfg.settings_uninstall_open {
+                4
+            } else {
+                0
+            },
             _subscriptions: subs,
             _watcher: watcher,
             brief_synced_project: initial_project,
@@ -439,6 +458,8 @@ impl MemoryRecallApp {
             } else {
                 app.run_readonly_sql(cx);
             }
+        } else if init_cfg.settings_uninstall_open {
+            app.settings_scroll_handle.scroll_to_bottom();
         }
         app.refresh_connect_preview(cx);
         app
@@ -565,6 +586,7 @@ impl MemoryRecallApp {
         self.project_picker_open = false;
         if changed {
             self.brief_synced_project.clear();
+            self.brief_editing = false;
             self.relay_picked_ids.clear();
         }
         let home = self.home.clone();
@@ -928,8 +950,43 @@ impl MemoryRecallApp {
         .detach();
     }
 
+    pub fn start_edit_project_brief(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self
+            .snapshot
+            .active_memories
+            .iter()
+            .find(|m| m.tier == "l0")
+            .map(|m| m.body.clone())
+            .unwrap_or_default();
+        self.project_brief_input.update(cx, |s, cx| {
+            s.set_value(current, window, cx);
+            s.focus(window, cx);
+        });
+        self.brief_editing = true;
+        cx.notify();
+    }
+
+    pub fn cancel_edit_project_brief(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self
+            .snapshot
+            .active_memories
+            .iter()
+            .find(|m| m.tier == "l0")
+            .map(|m| m.body.clone())
+            .unwrap_or_default();
+        self.project_brief_input.update(cx, |s, cx| {
+            s.set_value(current, window, cx);
+        });
+        self.brief_editing = false;
+        cx.notify();
+    }
+
     pub fn save_project_brief(&mut self, cx: &mut Context<Self>) {
         let body = self.project_brief_input.read(cx).value().to_string();
+        if body.trim().is_empty() {
+            self.clear_project_brief(cx);
+            return;
+        }
         let proj = self.active_project.clone();
         let home = self.home.clone();
         cx.spawn(async move |this, cx| {
@@ -942,10 +999,38 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {
+                    app.brief_editing = false;
                     app.show_toast_tone("已保存项目简报", ToastTone::Ok, cx);
                     app.reload_snapshot(cx);
                 }
                 Err(e) => app.show_toast_tone(format!("保存简报失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn clear_project_brief(&mut self, cx: &mut Context<Self>) {
+        let proj = self.active_project.clone();
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    if let Some(l0) = read_l0(&db, &proj)? {
+                        invalidate_memory(&db, &l0.id)?;
+                    }
+                    Ok::<(), memory_core::MemoryError>(())
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => {
+                    app.brief_editing = false;
+                    app.pending_brief_text = Some(String::new());
+                    app.show_toast_tone("已清空项目简报", ToastTone::Info, cx);
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("清空简报失败：{e}"), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -1140,10 +1225,15 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {
+                    let msg = if prev_status == "active" {
+                        "已将记忆移出自动装载"
+                    } else {
+                        "已忽略该条记录"
+                    };
                     app.toast_generation += 1;
                     let gen = app.toast_generation;
                     app.toast = Some(ToastState {
-                        text: "已忽略该条记录".into(),
+                        text: msg.into(),
                         tone: ToastTone::Info,
                         undo_archive_id: Some(id_toast),
                         undo_prev_status: Some(prev_status),
@@ -1195,7 +1285,7 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {
-                    app.show_toast_tone("已恢复该条待审记录", ToastTone::Ok, cx);
+                    app.show_toast_tone("已恢复该条记忆", ToastTone::Ok, cx);
                     app.reload_snapshot(cx);
                 }
                 Err(e) => app.show_toast_tone(format!("撤销失败：{e}"), ToastTone::Error, cx),
@@ -1451,6 +1541,105 @@ impl MemoryRecallApp {
         .detach();
     }
 
+    pub fn open_uninstall_confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let plan = self.snapshot.uninstall_plan.clone();
+        let purge = self.uninstall_purge_data;
+        overlays::open_uninstall_confirm_modal(cx.entity().clone(), plan, purge, window, cx);
+    }
+
+    pub fn request_settings_scroll_bottom(&mut self) {
+        self.pending_settings_scroll_frames = 3;
+        self.settings_scroll_handle.scroll_to_bottom();
+    }
+
+    pub fn run_clean_uninstall(&mut self, cx: &mut Context<Self>) {
+        if self.is_uninstalling {
+            return;
+        }
+        self.is_uninstalling = true;
+        cx.notify();
+
+        let home = self.home.clone();
+        let hp = self.home_paths.clone();
+        let opts = UninstallOptions {
+            remove_agent_integrations: true,
+            remove_cli_links: true,
+            disable_watch: true,
+            purge_data_dir: self.uninstall_purge_data,
+        };
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { execute_uninstall(&home, &hp, &opts) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.is_uninstalling = false;
+                match res {
+                    Ok(report) => {
+                        if report.watch_disabled {
+                            app._watcher = None;
+                            app.snapshot.config.watch_enabled = false;
+                        }
+                        app.uninstall_purge_data = false;
+
+                        #[cfg(target_os = "macos")]
+                        let platform_hint =
+                            "若不再使用桌面端，可将 /Applications 中的 Memory Recall.app 拖入废纸篓。";
+                        #[cfg(target_os = "windows")]
+                        let platform_hint =
+                            "若不再使用桌面端，请运行安装目录下的 Uninstall.exe 或在系统“应用”中卸载。";
+                        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                        let platform_hint = "若不再使用桌面端，请移除对应的可执行文件或安装包。";
+
+                        let data_note = if report.data_purged {
+                            "本地数据目录已删除。"
+                        } else {
+                            "本地数据库、备份与各 Agent 原始历史已保留。"
+                        };
+                        let warn_note = if report.warnings.is_empty() {
+                            String::new()
+                        } else {
+                            format!("（另有 {} 项提醒）", report.warnings.len())
+                        };
+                        let summary = format!(
+                            "已清理 {} 个 Agent、{} 个 CLI 入口{warn_note}。{data_note}{platform_hint}",
+                            report.agents_cleaned.len(),
+                            report.cli_links_removed.len(),
+                        );
+                        app.uninstall_completed_hint = Some(summary.clone());
+                        app.show_toast_tone(
+                            if report.warnings.is_empty() {
+                                format!("卸载清理完成。{data_note}")
+                            } else {
+                                summary
+                            },
+                            if report.warnings.is_empty() {
+                                ToastTone::Ok
+                            } else {
+                                ToastTone::Warn
+                            },
+                            cx,
+                        );
+                        if report.data_purged {
+                            // Never call reload_snapshot after purge — open_home would recreate the DB!
+                            app.snapshot.uninstall_plan =
+                                inspect_uninstall_plan(&app.home, &app.home_paths).ok();
+                            app.snapshot.config.watch_enabled = false;
+                            app.snapshot.overview.db_size_bytes = 0;
+                        } else {
+                            app.reload_snapshot(cx);
+                        }
+                    }
+                    Err(e) => {
+                        app.show_toast_tone(format!("卸载失败：{e}"), ToastTone::Error, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn set_watch_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         let mut cfg = self.snapshot.config.clone();
         cfg.watch_enabled = enabled;
@@ -1464,6 +1653,7 @@ impl MemoryRecallApp {
             None
         };
         self.snapshot.config = cfg;
+        self.snapshot.uninstall_plan = inspect_uninstall_plan(&self.home, &self.home_paths).ok();
         self.show_toast(
             if enabled {
                 "已开启实时文件监听"
@@ -1899,6 +2089,20 @@ impl MemoryRecallApp {
 
 impl Render for MemoryRecallApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_settings_scroll_frames > 0 && self.active_view == ActiveView::Settings {
+            self.pending_settings_scroll_frames -= 1;
+            self.settings_scroll_handle.scroll_to_bottom();
+            let more = self.pending_settings_scroll_frames > 0;
+            let handle = self.settings_scroll_handle.clone();
+            window.defer(cx, move |window, cx| {
+                handle.scroll_to_bottom();
+                if more {
+                    window.refresh();
+                }
+                let _ = cx;
+            });
+        }
+
         if let Some(next_brief) = self.pending_brief_text.take() {
             let brief_input = self.project_brief_input.clone();
             window.defer(cx, move |window, cx| {
@@ -2252,6 +2456,7 @@ fn load_snapshot_blocking(
             until_epoch: None,
             include_private: true,
             limit: Some(100),
+            sort_by_time: false,
         })?;
         let mut seen = BTreeSet::new();
         let mut matched = Vec::new();
@@ -2317,6 +2522,13 @@ fn load_snapshot_blocking(
     let registered_sources = db.list_registered_sources()?;
     let mcp_traces = db.list_mcp_traces(50)?;
     let schema_tables = memory_core::describe_schema(&home.db_path()).unwrap_or_default();
+    let mut uninstall_plan = inspect_uninstall_plan(home, home_paths).ok();
+    if let Some(ref mut plan) = uninstall_plan {
+        // AppConfig::default() enables watch; keep plan consistent before first config save.
+        if !home.config_path().exists() {
+            plan.watch_active = config.watch_enabled;
+        }
+    }
 
     Ok(Snapshot {
         config,
@@ -2336,6 +2548,7 @@ fn load_snapshot_blocking(
         mcp_traces,
         schema_tables,
         project_events,
+        uninstall_plan,
     })
 }
 
@@ -2370,6 +2583,7 @@ fn empty_snapshot() -> Snapshot {
         mcp_traces: vec![],
         schema_tables: vec![],
         project_events: vec![],
+        uninstall_plan: None,
     }
 }
 

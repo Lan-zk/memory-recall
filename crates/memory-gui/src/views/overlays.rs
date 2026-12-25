@@ -12,19 +12,20 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable, WindowExt};
 use gpui_kit::*;
 
-use memory_core::is_noise_project_path;
+use memory_core::{is_noise_project_path, UninstallPlan};
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
     build_palette_items, count_curated_projects, count_hidden_projects, filter_projects_for_tab,
-    is_hidden_project, is_pinned_project, merge_projects_with_custom, PaletteAction,
+    format_bytes, is_hidden_project, is_pinned_project, merge_projects_with_custom, PaletteAction,
     ProjectPickerTab, ToastTone,
 };
 use crate::theme::{
-    action_btn, code_well, ease_out_expo, modal_shadow, pill, status_dot, toast_shadow, BtnKind,
-    PillTone, BG_BACKDROP, BG_CARD, BG_HOVER, BG_SELECTED, BG_SOFT, BG_WELL, BORDER, BORDER_SOFT,
-    FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, INDIGO, INDIGO_ACTIVE, INK, INK_2,
-    INK_INVERSE, INK_MUTED, MONO_FONT, OK_DOT, ROSE_BORDER, STAR_GOLD,
+    action_btn, code_well, ease_out_expo, modal_shadow, notice_banner, pill, status_dot,
+    toast_shadow, tonal_well, BtnKind, PillTone, BG_BACKDROP, BG_CARD, BG_HOVER, BG_SELECTED,
+    BG_SOFT, BG_WELL, BORDER, BORDER_SOFT, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META,
+    FONT_UI_SM, INDIGO, INDIGO_ACTIVE, INK, INK_2, INK_INVERSE, INK_MUTED, MONO_FONT, OK_DOT,
+    ROSE_BORDER, STAR_GOLD,
 };
 
 pub fn render_command_palette(
@@ -955,6 +956,196 @@ pub fn open_text_preview_modal(
                         true,
                         false,
                         |_, window, cx| {
+                            window.close_dialog(cx);
+                        },
+                    )),
+            )
+    });
+}
+
+/// Confirmation modal for Clean Uninstall naming exact items to be removed.
+pub fn open_uninstall_confirm_modal(
+    app_entity: Entity<MemoryRecallApp>,
+    plan: Option<UninstallPlan>,
+    purge_data: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.open_dialog(cx, move |dialog: Dialog, _, _| {
+        let mut items = v_flex().gap(px(6.));
+        if let Some(ref p) = plan {
+            for ag in &p.agents {
+                let mut parts = Vec::new();
+                if ag.mcp_config_path.is_some() {
+                    parts.push("MCP");
+                }
+                if ag.skill_path.is_some() {
+                    parts.push("Skill");
+                }
+                if ag.hook_config_path.is_some() {
+                    parts.push("Hooks");
+                }
+                items = items.child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .text_size(px(FONT_UI_SM))
+                        .child(
+                            div()
+                                .text_color(rgb(INK))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(ag.display_name.clone()),
+                        )
+                        .child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_size(px(FONT_MONO_META))
+                                .text_color(rgb(INK_MUTED))
+                                .child(parts.join(" · ")),
+                        ),
+                );
+            }
+            for cli in &p.cli_paths {
+                items = items.child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .text_size(px(FONT_UI_SM))
+                        .child(div().text_color(rgb(INK)).child("mrecall 命令行入口"))
+                        .child(
+                            div()
+                                .max_w(px(260.))
+                                .truncate()
+                                .font_family(MONO_FONT)
+                                .text_size(px(FONT_MONO_META))
+                                .text_color(rgb(INK_MUTED))
+                                .child(cli.clone()),
+                        ),
+                );
+            }
+            if p.watch_active {
+                items = items.child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .text_size(px(FONT_UI_SM))
+                        .child(div().text_color(rgb(INK)).child("后台实时监听（Watch）"))
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(INK_MUTED))
+                                .child("将会停止"),
+                        ),
+                );
+            }
+            if purge_data {
+                items = items.child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .pt(px(4.))
+                        .border_t_1()
+                        .border_color(rgb(BORDER_SOFT))
+                        .text_size(px(FONT_UI_SM))
+                        .child(
+                            div()
+                                .text_color(rgb(0xbe123c))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("本地数据目录（永久删除）"),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(240.))
+                                .truncate()
+                                .font_family(MONO_FONT)
+                                .text_size(px(FONT_MONO_META))
+                                .text_color(rgb(0xbe123c))
+                                .child(format!(
+                                    "{} ({})",
+                                    p.data_dir,
+                                    format_bytes(p.data_size_bytes)
+                                )),
+                        ),
+                );
+            }
+        }
+
+        let summary_banner = if purge_data {
+            notice_banner(
+                IconName::TriangleAlert,
+                PillTone::Rose,
+                "此操作将永久删除本地数据库、配置与备份，且无法撤销。各 Agent 原始对话历史不会被触碰。",
+            )
+        } else {
+            notice_banner(
+                IconName::Info,
+                PillTone::Neutral,
+                "仅移除 memory-recall 自身接入项与后台监听；本地数据库、备份与各 Agent 原始历史均会保留。",
+            )
+        };
+
+        let app_confirm = app_entity.clone();
+        dialog
+            .w(px(520.))
+            .title(
+                div()
+                    .text_size(px(FONT_CARD_TITLE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(INK))
+                    .child("确认卸载 Memory Recall 接入项"),
+            )
+            .child(
+                v_flex()
+                    .gap(px(10.))
+                    .child(summary_banner)
+                    .child(
+                        v_flex()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(INK_2))
+                                    .child("将执行的清理项目"),
+                            )
+                            .child(tonal_well().bg(rgb(BG_SOFT)).gap(px(6.)).child(items)),
+                    ),
+            )
+            .footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(action_btn(
+                        "uninst-dlg-cancel",
+                        "取消",
+                        BtnKind::Secondary,
+                        None,
+                        false,
+                        false,
+                        |_, window, cx| {
+                            window.close_dialog(cx);
+                        },
+                    ))
+                    .child(action_btn(
+                        "uninst-dlg-confirm",
+                        if purge_data {
+                            "确认卸载并删除数据"
+                        } else {
+                            "确认卸载"
+                        },
+                        BtnKind::DangerSolid,
+                        Some(IconName::Trash),
+                        false,
+                        false,
+                        move |_, window, cx| {
+                            app_confirm.update(cx, |this, cx| {
+                                this.run_clean_uninstall(cx);
+                            });
                             window.close_dialog(cx);
                         },
                     )),

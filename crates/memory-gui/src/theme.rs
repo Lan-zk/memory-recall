@@ -406,6 +406,7 @@ pub enum BtnKind {
     Ochre,
     Ok,
     Danger,
+    DangerSolid,
 }
 
 /// Crisp Nordic Mist button with uniform hover, active, disabled, and icon geometry.
@@ -427,6 +428,7 @@ pub fn action_btn(
         BtnKind::Ochre => (OCHRE_SOFT, OCHRE, OCHRE_BORDER, 0xfde68a, 0xfcd34d, OCHRE),
         BtnKind::Ok => (OK_SOFT, OK, OK_BORDER, 0xa7f3d0, 0x6ee7b7, OK),
         BtnKind::Danger => (ROSE_SOFT, ROSE, ROSE_BORDER, 0xfecdd3, 0xfda4af, ROSE_STRONG_BORDER),
+        BtnKind::DangerSolid => (ROSE, BG_CARD, ROSE, 0x9f1239, 0x881337, 0x9f1239),
     };
 
     let height = if compact { px(26.) } else { px(30.) };
@@ -449,8 +451,10 @@ pub fn action_btn(
     };
     let text_col = if disabled { INK_DISABLED } else { fg };
 
+    let label_str: SharedString = label.into();
     let mut el = div()
         .id(id.into())
+        .aria_label(label_str.clone())
         .flex()
         .flex_row()
         .items_center()
@@ -476,7 +480,7 @@ pub fn action_btn(
         };
         el = el.child(icon_el.text_color(rgb(text_col)));
     }
-    el = el.child(label.into());
+    el = el.child(label_str);
 
     if disabled {
         el.cursor_default()
@@ -524,6 +528,7 @@ pub fn spinner_action_btn(
         BtnKind::Ochre => (OCHRE_SOFT, OCHRE, OCHRE_BORDER, 0xfde68a, 0xfcd34d, OCHRE),
         BtnKind::Ok => (OK_SOFT, OK, OK_BORDER, 0xa7f3d0, 0x6ee7b7, OK),
         BtnKind::Danger => (ROSE_SOFT, ROSE, ROSE_BORDER, 0xfecdd3, 0xfda4af, ROSE_STRONG_BORDER),
+        BtnKind::DangerSolid => (ROSE, BG_CARD, ROSE, 0x9f1239, 0x881337, 0x9f1239),
     };
 
     let height = if compact { px(26.) } else { px(30.) };
@@ -532,6 +537,8 @@ pub fn spinner_action_btn(
 
     let base_bg = if loading && matches!(kind, BtnKind::Primary) {
         rgb(INDIGO).into()
+    } else if loading && matches!(kind, BtnKind::DangerSolid) {
+        rgb(ROSE).into()
     } else if matches!(kind, BtnKind::Ghost) {
         gpui::transparent_black()
     } else if is_disabled && !loading {
@@ -541,6 +548,8 @@ pub fn spinner_action_btn(
     };
     let base_brd = if loading && matches!(kind, BtnKind::Primary) {
         rgb(INDIGO).into()
+    } else if loading && matches!(kind, BtnKind::DangerSolid) {
+        rgb(ROSE).into()
     } else if matches!(kind, BtnKind::Ghost) {
         gpui::transparent_black()
     } else if is_disabled && !loading {
@@ -554,8 +563,10 @@ pub fn spinner_action_btn(
         fg
     };
 
+    let label_str: SharedString = label.into();
     let mut el = div()
         .id(id.into())
+        .aria_label(label_str.clone())
         .flex()
         .flex_row()
         .items_center()
@@ -583,7 +594,7 @@ pub fn spinner_action_btn(
         };
         el = el.child(icon_el.text_color(rgb(text_col)));
     }
-    el = el.child(label.into());
+    el = el.child(label_str);
 
     if is_disabled {
         el.cursor_default()

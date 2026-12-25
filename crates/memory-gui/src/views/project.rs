@@ -207,11 +207,11 @@ fn render_context_tab(
         .iter()
         .filter(|m| m.tier == "l1")
         .collect();
-    let brief_tok = app
-        .snapshot
-        .active_memories
-        .iter()
-        .find(|m| m.tier == "l0")
+    let brief_record = app.snapshot.active_memories.iter().find(|m| m.tier == "l0");
+    let brief_body = brief_record
+        .map(|m| m.body.trim())
+        .filter(|s| !s.is_empty());
+    let brief_tok = brief_record
         .map(|m| m.token_estimate.max(0) as usize)
         .unwrap_or(0);
     let loaded_cards: Vec<_> = own_cards.iter().filter(|m| m.auto_load).collect();
@@ -277,6 +277,12 @@ fn render_context_tab(
                         )
                         .child(
                             div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(INDIGO_META))
+                                .child("·"),
+                        )
+                        .child(
+                            div()
                                 .font_family(MONO_FONT)
                                 .text_size(px(FONT_CAPTION))
                                 .text_color(rgb(INDIGO_META))
@@ -295,33 +301,17 @@ fn render_context_tab(
                         .child(spinner_action_btn(
                             "pj-distill",
                             if app.is_distilling {
-                                "提炼中…"
+                                "筛选中…"
                             } else {
-                                "自动提炼记忆"
+                                "筛候选"
                             },
-                            BtnKind::Secondary,
-                            Some(IconName::Sparkles),
+                            BtnKind::Ghost,
+                            Some(IconName::ListFilter),
                             true,
                             app.is_distilling,
                             false,
                             cx.listener(|this, _, _, cx| {
                                 this.distill_active_project(cx);
-                            }),
-                        ))
-                        .child(spinner_action_btn(
-                            "pj-copy-prompt",
-                            if app.is_copying_prompt {
-                                "生成中…"
-                            } else {
-                                "复制总结 Prompt"
-                            },
-                            BtnKind::Secondary,
-                            Some(IconName::Copy),
-                            true,
-                            app.is_copying_prompt,
-                            app.active_project.is_empty(),
-                            cx.listener(|this, _, _, cx| {
-                                this.copy_agent_summary_prompt(cx);
                             }),
                         ))
                         .child(action_btn(
@@ -344,6 +334,22 @@ fn render_context_tab(
                             false,
                             cx.listener(|this, _, _, cx| {
                                 this.sync_project_markdown_action(cx);
+                            }),
+                        ))
+                        .child(spinner_action_btn(
+                            "pj-copy-prompt",
+                            if app.is_copying_prompt {
+                                "生成中…"
+                            } else {
+                                "让 Agent 总结"
+                            },
+                            BtnKind::Secondary,
+                            Some(IconName::Copy),
+                            true,
+                            app.is_copying_prompt,
+                            app.active_project.is_empty(),
+                            cx.listener(|this, _, _, cx| {
+                                this.copy_agent_summary_prompt(cx);
                             }),
                         ))
                         .child(action_btn(
@@ -388,35 +394,230 @@ fn render_context_tab(
                 ),
         );
 
-    // Compact Project Brief editor (placed BELOW confirmed memories so real cards lead above-the-fold)
-    let brief_card = card_surface()
-        .p(px(12.))
-        .gap(px(6.))
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.))
-                .child(
+    // Project Brief: Read mode by default (zero clipping!), generous 180px edit mode on demand.
+    let brief_card = if app.brief_editing {
+        card_surface()
+            .p(px(14.))
+            .gap(px(10.))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_size(px(FONT_CARD_TITLE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(INK_FOCAL))
+                            .child("编辑项目简报"),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(action_btn(
+                                "pj-cancel-brief",
+                                "取消",
+                                BtnKind::Ghost,
+                                None,
+                                true,
+                                false,
+                                cx.listener(|this, _, window, cx| {
+                                    this.cancel_edit_project_brief(window, cx);
+                                }),
+                            ))
+                            .child(action_btn(
+                                "pj-save-brief",
+                                "保存",
+                                BtnKind::Primary,
+                                Some(IconName::Check),
+                                true,
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    this.save_project_brief(cx);
+                                }),
+                            )),
+                    ),
+            )
+            .child(Textarea::new(&app.project_brief_input).h(px(180.)))
+            .child(
+                div()
+                    .text_size(px(FONT_CAPTION))
+                    .text_color(rgb(INK_MUTED))
+                    .child("支持多行要点（技术栈、构建命令与当前推进），保存时自动脱敏常见密钥。"),
+            )
+    } else if let Some(text) = brief_body {
+        let mut lines_col = v_flex().w_full().gap(px(5.));
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                lines_col = lines_col.child(
                     div()
-                        .text_size(px(FONT_CARD_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK))
-                        .child("项目简报"),
-                )
-                .child(action_btn(
-                    "pj-save-brief",
-                    "保存简报",
-                    BtnKind::Ghost,
-                    Some(IconName::Check),
-                    true,
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.save_project_brief(cx);
-                    }),
-                )),
-        )
-        .child(Textarea::new(&app.project_brief_input).h(px(58.)));
+                        .w_full()
+                        .text_size(px(FONT_BODY))
+                        .line_height(px(20.))
+                        .text_color(rgb(INK_2))
+                        .child(trimmed.to_string()),
+                );
+            }
+        }
+        let brief_meta = if let Some(src) = brief_record.and_then(|m| m.source_agent.as_deref()) {
+            format!("{} · ~{} tok", agent_short_name(src), brief_tok.max(1))
+        } else {
+            format!("~{} tok", brief_tok.max(1))
+        };
+
+        card_surface()
+            .p(px(14.))
+            .gap(px(10.))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(
+                        h_flex()
+                            .items_baseline()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_CARD_TITLE))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(INK_FOCAL))
+                                    .child("项目简报"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(FONT_MONO_META))
+                                    .text_color(rgb(INK_MUTED))
+                                    .child(brief_meta),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .flex_wrap()
+                            .child(spinner_action_btn(
+                                "pj-brief-agent-update",
+                                if app.is_copying_prompt {
+                                    "生成中…"
+                                } else {
+                                    "让 Agent 更新"
+                                },
+                                BtnKind::Ghost,
+                                Some(IconName::Copy),
+                                true,
+                                app.is_copying_prompt,
+                                app.active_project.is_empty(),
+                                cx.listener(|this, _, _, cx| {
+                                    this.copy_agent_summary_prompt(cx);
+                                }),
+                            ))
+                            .child(action_btn(
+                                "pj-clear-brief",
+                                "清空",
+                                BtnKind::Ghost,
+                                Some(IconName::Trash),
+                                true,
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    this.clear_project_brief(cx);
+                                }),
+                            ))
+                            .child(action_btn(
+                                "pj-edit-brief",
+                                "编辑",
+                                BtnKind::Secondary,
+                                Some(IconName::Pencil),
+                                true,
+                                false,
+                                cx.listener(|this, _, window, cx| {
+                                    this.start_edit_project_brief(window, cx);
+                                }),
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .id("pj-brief-read")
+                    .w_full()
+                    .min_h(px(88.))
+                    .max_h(px(280.))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .rounded(px(8.))
+                    .bg(rgb(BG_SOFT))
+                    .overflow_y_scrollbar()
+                    .child(lines_col),
+            )
+    } else {
+        card_surface()
+            .p(px(14.))
+            .gap(px(10.))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .flex_wrap()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(220.))
+                            .gap(px(3.))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_CARD_TITLE))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(INK_FOCAL))
+                                    .child("项目简报"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SM))
+                                    .text_color(rgb(INK_MUTED))
+                                    .child("开场自动带给 Agent 的项目速览：技术栈、构建命令与当前推进。"),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .flex_wrap()
+                            .child(spinner_action_btn(
+                                "pj-brief-gen",
+                                if app.is_copying_prompt {
+                                    "生成中…"
+                                } else {
+                                    "让 Agent 生成简报"
+                                },
+                                BtnKind::Secondary,
+                                Some(IconName::Copy),
+                                true,
+                                app.is_copying_prompt,
+                                app.active_project.is_empty(),
+                                cx.listener(|this, _, _, cx| {
+                                    this.copy_agent_summary_prompt(cx);
+                                }),
+                            ))
+                            .child(action_btn(
+                                "pj-brief-write",
+                                "手动编写",
+                                BtnKind::Secondary,
+                                Some(IconName::Pencil),
+                                true,
+                                false,
+                                cx.listener(|this, _, window, cx| {
+                                    this.start_edit_project_brief(window, cx);
+                                }),
+                            )),
+                    ),
+            )
+    };
 
     // Confirmed memory cards grid (primary focal content directly under summary strip!)
     let cols = if compact { 2 } else { 3 };
@@ -445,25 +646,44 @@ fn render_context_tab(
         mem_section = mem_section.child(empty_state_card(
             IconName::BookmarkCheck,
             "暂无已确认记忆",
-            "可从近期对话自动提炼简报与候选记忆，或手动新增。",
+            "可复制总结提示词交给 Agent 深度梳理，或从历史对话筛出候选记忆。",
             Some(
-                spinner_action_btn(
-                    "pj-empty-distill",
-                    if app.is_distilling {
-                        "提炼中…"
-                    } else {
-                        "自动提炼记忆"
-                    },
-                    BtnKind::Primary,
-                    Some(IconName::Sparkles),
-                    false,
-                    app.is_distilling,
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.distill_active_project(cx);
-                    }),
-                )
-                .into_any_element(),
+                h_flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(spinner_action_btn(
+                        "pj-empty-agent-sum",
+                        if app.is_copying_prompt {
+                            "生成中…"
+                        } else {
+                            "让 Agent 总结"
+                        },
+                        BtnKind::Primary,
+                        Some(IconName::Copy),
+                        false,
+                        app.is_copying_prompt,
+                        app.active_project.is_empty(),
+                        cx.listener(|this, _, _, cx| {
+                            this.copy_agent_summary_prompt(cx);
+                        }),
+                    ))
+                    .child(spinner_action_btn(
+                        "pj-empty-distill",
+                        if app.is_distilling {
+                            "筛选中…"
+                        } else {
+                            "筛候选"
+                        },
+                        BtnKind::Secondary,
+                        Some(IconName::ListFilter),
+                        false,
+                        app.is_distilling,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.distill_active_project(cx);
+                        }),
+                    ))
+                    .into_any_element(),
             ),
         ));
     } else {
@@ -503,6 +723,7 @@ fn render_context_tab(
                     .into_any_element()
             };
 
+            let mid_remove = mid.clone();
             let card = card_surface()
                 .flex_1()
                 .min_w(px(230.))
@@ -552,6 +773,7 @@ fn render_context_tab(
                         .items_center()
                         .justify_between()
                         .gap(px(6.))
+                        .flex_wrap()
                         .child(
                             h_flex()
                                 .items_center()
@@ -572,7 +794,27 @@ fn render_context_tab(
                                         .child("自动装载"),
                                 ),
                         )
-                        .child(jump_btn),
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .child(jump_btn)
+                                .child(action_btn(
+                                    SharedString::from(format!("pj-remove-{mid_remove}")),
+                                    "移出",
+                                    BtnKind::Ghost,
+                                    Some(IconName::Trash),
+                                    true,
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.archive_memory_with_undo(
+                                            mid_remove.clone(),
+                                            "active".to_string(),
+                                            cx,
+                                        );
+                                    }),
+                                )),
+                        ),
                 );
 
             row = row.child(card);
