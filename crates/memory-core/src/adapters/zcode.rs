@@ -157,9 +157,12 @@ fn sync_zcode_sqlite(db: &MemoryDb, db_path: &Path, stats: &mut AdapterSyncStats
                         .get("state")
                         .and_then(|s| s.get("title"))
                         .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let summary = if !state_title.trim().is_empty() {
-                        format!("{tool_name}: {}", truncate_chars(state_title.trim(), 120))
+                        .unwrap_or("")
+                        .trim();
+                    let summary = if !state_title.is_empty()
+                        && !state_title.eq_ignore_ascii_case(tool_name)
+                    {
+                        format!("{tool_name}: {}", truncate_chars(state_title, 120))
                     } else {
                         tool_name.to_string()
                     };

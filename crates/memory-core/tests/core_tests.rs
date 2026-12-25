@@ -995,6 +995,12 @@ fn zcode_sqlite_syncs_text_and_tool_parts_idempotently() {
         .unwrap();
     zconn
         .execute(
+            "INSERT INTO part VALUES ('p3b','m2','s1',1794302298150,1794302298150,'{\"type\":\"tool\",\"tool\":\"Read\",\"state\":{\"title\":\"Read\"}}',2)",
+            [],
+        )
+        .unwrap();
+    zconn
+        .execute(
             "INSERT INTO part VALUES ('p4','m2','s1',1794302298200,1794302298200,'{\"type\":\"text\",\"text\":\"决定使用快照表备份 Iceberg 数据。\"}',3)",
             [],
         )
@@ -1011,9 +1017,10 @@ fn zcode_sqlite_syncs_text_and_tool_parts_idempotently() {
     let cfg = AppConfig::default();
     let r1 = sync_all(&db, &roots, &cfg).unwrap();
     let z1 = r1.adapters.iter().find(|a| a.source == "zcode").unwrap();
-    assert_eq!(z1.events_inserted, 3);
+    assert_eq!(z1.events_inserted, 4);
     let detail = db.get_session_detail("s1", 20).unwrap().unwrap();
-    assert!(detail.events.iter().any(|e| e.role == "tool" && e.content.contains("bash")));
+    assert!(detail.events.iter().any(|e| e.role == "tool" && e.content == "[tool: bash: run backup]"));
+    assert!(detail.events.iter().any(|e| e.role == "tool" && e.content == "[tool: Read]"));
     assert!(detail.events.iter().all(|e| !e.content.contains("hidden")));
 
     let r2 = sync_all(&db, &roots, &cfg).unwrap();
