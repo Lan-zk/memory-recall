@@ -1199,3 +1199,248 @@ fn distill_filters_raw_json_and_subagent_boilerplate() {
     assert_eq!(l1.len(), 1);
     assert!(l1[0].title.contains("SQLite WAL"));
 }
+
+#[test]
+fn canonical_project_merges_worktrees_flags_noise_and_walks_leaf_dirs() {
+    use memory_core::{canonical_project_from_path, is_noise_project_path};
+
+    assert_eq!(
+        canonical_project_from_path(
+            r"C:\Users\lzk\orca\workspaces\zoe-datagovernance-service\meta-om-push-bounded-pool"
+        ),
+        (
+            "zoe-datagovernance-service".to_string(),
+            r"C:\Users\lzk\orca\workspaces\zoe-datagovernance-service".to_string(),
+            false
+        )
+    );
+    assert_eq!(
+        canonical_project_from_path(r"C:\Users\lzk\orca\workspaces\label-studio\预标注开发"),
+        (
+            "label-studio".to_string(),
+            r"C:\Users\lzk\orca\workspaces\label-studio".to_string(),
+            false
+        )
+    );
+    assert_eq!(
+        canonical_project_from_path(r"C:\Users\lzk\ORCA\WorkSpaces\Motty\swordtail\src"),
+        (
+            "Motty".to_string(),
+            r"C:\Users\lzk\ORCA\WorkSpaces\Motty".to_string(),
+            false
+        )
+    );
+    assert_eq!(
+        canonical_project_from_path("/Users/alice/dev/worktrees/my-app/feat-x"),
+        (
+            "my-app".to_string(),
+            "/Users/alice/dev/worktrees/my-app".to_string(),
+            false
+        )
+    );
+    assert_eq!(
+        canonical_project_from_path("/Users/alice/dev/my-app/.worktrees/fix-y"),
+        (
+            "my-app".to_string(),
+            "/Users/alice/dev/my-app".to_string(),
+            false
+        )
+    );
+    assert_eq!(
+        canonical_project_from_path(r"C:\Users\lzk\.orca\bots\news\out"),
+        (
+            "news".to_string(),
+            r"C:\Users\lzk\.orca\bots\news".to_string(),
+            true
+        )
+    );
+    assert_eq!(
+        canonical_project_from_path(r"C:\Users\lzk\.zcode\workspace\draft-123\config"),
+        (
+            "draft-123".to_string(),
+            r"C:\Users\lzk\.zcode\workspace\draft-123".to_string(),
+            true
+        )
+    );
+    assert!(is_noise_project_path(r"C:\Users\lzk\AppData\Local\Temp\scratch"));
+    assert!(is_noise_project_path("/tmp/demo-proj"));
+    assert!(!is_noise_project_path(r"D:\WorkLocal\Code\foo\out"));
+    assert_eq!(
+        canonical_project_from_path(r"D:\WorkLocal\Code\foo\out"),
+        ("foo".to_string(), r"D:\WorkLocal\Code\foo".to_string(), false)
+    );
+    assert_eq!(
+        canonical_project_from_path(r"D:\out"),
+        ("out".to_string(), r"D:\out".to_string(), false)
+    );
+
+    // Local .git ancestor wins over single-level parent for generic leaf dirs.
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("real-repo");
+    let leaf = repo.join("packages/api/src");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(&leaf).unwrap();
+    let (name, canon_path, _noise) = canonical_project_from_path(&leaf.to_string_lossy());
+    assert_eq!(name, "real-repo");
+    assert_eq!(canon_path, repo.to_string_lossy());
+}
+
+#[test]
+fn reconcile_session_projects_merges_sessions_events_and_runs_on_open_home() {
+    let tmp = TempDir::new().unwrap();
+    let home = MemoryHome::from_path(tmp.path().join("mhome"));
+
+    {
+        let db = MemoryDb::open_home(&home).unwrap();
+        db.insert_events_batch(&[
+            memory_core::NewEvent {
+                event_uid: "rec-1".into(),
+                source: "claude".into(),
+                session_id: "rs1".into(),
+                project: "meta-om-push-bounded-pool".into(),
+                project_path: r"C:\Users\lzk\orca\workspaces\zoe-datagovernance-service\meta-om-push-bounded-pool".into(),
+                title: "Pool tuning".into(),
+                role: "user".into(),
+                content: "bounded pool tuning query".into(),
+                raw_tool_summary: String::new(),
+                ts: "2026-12-25T10:00:00Z".into(),
+                ts_epoch: 1766656800,
+                origin_path: "test".into(),
+                meta_json: "{}".into(),
+            },
+            memory_core::NewEvent {
+                event_uid: "rec-2".into(),
+                source: "zcode".into(),
+                session_id: "rs2".into(),
+                project: "out".into(),
+                project_path: r"C:\Users\lzk\.orca\bots\news\out".into(),
+                title: "News bot".into(),
+                role: "assistant".into(),
+                content: "generated digest".into(),
+                raw_tool_summary: String::new(),
+                ts: "2026-12-25T10:05:00Z".into(),
+                ts_epoch: 1766657100,
+                origin_path: "test".into(),
+                meta_json: "{}".into(),
+            },
+        ])
+        .unwrap();
+    }
+
+    // Re-opening home automatically reconciles existing DB rows.
+    let db = MemoryDb::open_home(&home).unwrap();
+    let s1 = db.get_session_detail("rs1", 10).unwrap().unwrap();
+    assert_eq!(s1.session.project, "zoe-datagovernance-service");
+    assert_eq!(
+        s1.session.project_path,
+        r"C:\Users\lzk\orca\workspaces\zoe-datagovernance-service"
+    );
+    assert_eq!(s1.events[0].project, "zoe-datagovernance-service");
+
+    let s2 = db.get_session_detail("rs2", 10).unwrap().unwrap();
+    assert_eq!(s2.session.project, "news");
+    assert_eq!(s2.events[0].project, "news");
+
+    // FTS5 trigger updated project column so project-scoped search finds the merged event.
+    let hits = db
+        .search_events(&SearchQuery {
+            text: "bounded pool".into(),
+            project: Some("zoe-datagovernance-service".into()),
+            limit: Some(10),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+
+    // Second reconcile is a fast no-op.
+    assert_eq!(db.reconcile_session_projects().unwrap(), 0);
+}
+
+#[test]
+fn app_config_project_fields_default_backwards_compatibly() {
+    let legacy: AppConfig = serde_json::from_str(r#"{"privacy_paused":true}"#).unwrap();
+    assert!(legacy.privacy_paused);
+    assert!(legacy.pinned_projects.is_empty());
+    assert!(legacy.hidden_projects.is_empty());
+    assert!(legacy.custom_projects.is_empty());
+
+    let cfg = AppConfig {
+        pinned_projects: vec!["memory-recall".into()],
+        hidden_projects: vec!["news".into()],
+        custom_projects: vec![memory_core::CustomProjectConfig {
+            name: "alpha".into(),
+            path: "/work/alpha".into(),
+        }],
+        ..Default::default()
+    };
+    let roundtrip: AppConfig = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(roundtrip.pinned_projects, vec!["memory-recall"]);
+    assert_eq!(roundtrip.hidden_projects, vec!["news"]);
+    assert_eq!(roundtrip.custom_projects, cfg.custom_projects);
+}
+
+#[test]
+fn build_agent_summary_prompt_groups_by_source_and_excludes_private() {
+    let db = MemoryDb::open_in_memory().unwrap();
+    db.insert_events_batch(&[
+        memory_core::NewEvent {
+            event_uid: "ap-1".into(),
+            source: "claude".into(),
+            session_id: "aps-1".into(),
+            project: "gamma".into(),
+            project_path: "/work/gamma".into(),
+            title: "Fix token=sk-1234567890abcdefghijklmnop leak".into(),
+            role: "user".into(),
+            content: "Please fix token leak".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-20T10:00:00Z".into(),
+            ts_epoch: 1766224800,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "ap-2".into(),
+            source: "zcode".into(),
+            session_id: "aps-2".into(),
+            project: "gamma".into(),
+            project_path: "/work/gamma".into(),
+            title: "WAL optimization".into(),
+            role: "assistant".into(),
+            content: "Switched to WAL mode".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-21T10:00:00Z".into(),
+            ts_epoch: 1766311200,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "ap-3".into(),
+            source: "codex".into(),
+            session_id: "aps-priv".into(),
+            project: "gamma".into(),
+            project_path: "/work/gamma".into(),
+            title: "Secret private session".into(),
+            role: "user".into(),
+            content: "Should not appear".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-22T10:00:00Z".into(),
+            ts_epoch: 1766397600,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+    ])
+    .unwrap();
+    db.set_session_private("aps-priv", true).unwrap();
+
+    let prompt = memory_core::build_agent_summary_prompt(&db, "gamma").unwrap();
+    assert!(prompt.contains("gamma"));
+    assert!(prompt.contains("/work/gamma"));
+    assert!(prompt.contains("### claude"));
+    assert!(prompt.contains("### zcode"));
+    assert!(prompt.contains("aps-1"));
+    assert!(prompt.contains("aps-2"));
+    assert!(!prompt.contains("aps-priv"));
+    assert!(!prompt.contains("sk-1234567890abcdefghijklmnop"));
+    assert!(prompt.contains("memory_l0_write"));
+    assert!(prompt.contains("propose_project_memory"));
+}

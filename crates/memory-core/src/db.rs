@@ -10,7 +10,7 @@ use crate::models::{
     SearchHit, SearchQuery, SessionDetail, SessionFilter, SessionRecord, SourceKind, SourceStats,
     WatermarkRecord,
 };
-use crate::text::{now_iso_and_epoch, snippet_around, truncate_chars};
+use crate::text::{canonical_project_from_path, now_iso_and_epoch, snippet_around, truncate_chars};
 use crate::tokenizer::{build_fts_query, tokenize_for_fts};
 
 pub struct MemoryDb {
@@ -35,7 +35,9 @@ impl MemoryDb {
 
     pub fn open_home(home: &MemoryHome) -> Result<Self> {
         home.ensure_dirs()?;
-        Self::open(home.db_path())
+        let db = Self::open(home.db_path())?;
+        let _ = db.reconcile_session_projects();
+        Ok(db)
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -982,6 +984,46 @@ impl MemoryDb {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    /// Reconcile existing `sessions` and `events` rows whose `project` differs from the
+    /// canonical repo name derived by [`canonical_project_from_path`].
+    /// Fast no-op once clean; returns the number of session rows updated.
+    pub fn reconcile_session_projects(&self) -> Result<usize> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT project, project_path FROM sessions WHERE TRIM(project_path) != ''",
+        )?;
+        let pairs: Vec<(String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let mut updates: Vec<(String, String, String, String)> = Vec::new();
+        for (project, project_path) in pairs {
+            let (canon_name, canon_path, _) = canonical_project_from_path(&project_path);
+            if canon_name != project {
+                updates.push((canon_name, canon_path, project, project_path));
+            }
+        }
+        if updates.is_empty() {
+            return Ok(0);
+        }
+
+        let tx = self.conn.unchecked_transaction()?;
+        let mut sessions_updated = 0usize;
+        for (canon_name, canon_path, old_project, old_path) in updates {
+            let n = tx.execute(
+                "UPDATE sessions SET project = ?1, project_path = ?2 WHERE project = ?3 AND project_path = ?4",
+                params![canon_name, canon_path, old_project, old_path],
+            )?;
+            sessions_updated += n;
+            tx.execute(
+                "UPDATE events SET project = ?1, project_path = ?2 WHERE project = ?3 AND project_path = ?4",
+                params![canon_name, canon_path, old_project, old_path],
+            )?;
+        }
+        tx.commit()?;
+        Ok(sessions_updated)
     }
 
     pub fn clear_mcp_traces(&self) -> Result<usize> {

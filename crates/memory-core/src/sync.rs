@@ -49,6 +49,8 @@ pub fn sync_all(db: &MemoryDb, roots: &AdapterRoots, config: &AppConfig) -> Resu
         adapters.push(st);
     }
 
+    let _ = db.reconcile_session_projects();
+
     let total_inserted = adapters.iter().map(|a| a.events_inserted).sum();
     let total_ignored = adapters.iter().map(|a| a.events_ignored).sum();
 

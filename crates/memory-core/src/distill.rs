@@ -1,7 +1,7 @@
 //! Deterministic zero-LLM distillation from L2 conversation events into L0 briefs
 //! and L1 candidate memory cards.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::db::MemoryDb;
 use crate::error::Result;
@@ -195,6 +195,76 @@ pub fn distill_project_memories(
     }
 
     Ok(report)
+}
+
+/// Build a concise, ready-to-paste prompt asking a coding agent to inspect recent
+/// non-private cross-agent sessions for `project` and write back L0 brief + L1 memories.
+pub fn build_agent_summary_prompt(db: &MemoryDb, project: &str) -> Result<String> {
+    let project = project.trim();
+    let sessions = if project.is_empty() {
+        Vec::new()
+    } else {
+        db.list_sessions(&SessionFilter {
+            project: Some(project.to_string()),
+            include_private: false,
+            limit: Some(MAX_SESSIONS_SCAN),
+            ..Default::default()
+        })?
+    };
+
+    let mut project_path = String::new();
+    let mut grouped: BTreeMap<String, Vec<(String, String, String)>> = BTreeMap::new();
+    for s in &sessions {
+        if project_path.is_empty() && !s.project_path.is_empty() {
+            project_path = s.project_path.clone();
+        }
+        let date = s.last_ts.chars().take(10).collect::<String>();
+        let clean_title = compact_whitespace(&redact_secrets(&s.title));
+        let title = if clean_title.is_empty() || is_xml_noise(&clean_title) {
+            "(untitled)".to_string()
+        } else {
+            truncate_chars(&clean_title, 72)
+        };
+        grouped
+            .entry(s.source.clone())
+            .or_default()
+            .push((s.session_id.clone(), date, title));
+    }
+
+    let mut out = String::new();
+    out.push_str(&format!(
+        "请为项目 `{project}` 整理跨 Agent 持久记忆（基于本地 memory-recall 归档）。\n"
+    ));
+    if !project_path.is_empty() {
+        out.push_str(&format!("项目目录：`{project_path}`\n"));
+    }
+    out.push_str(&format!("最近非私密会话数：{}\n\n", sessions.len()));
+
+    if grouped.is_empty() {
+        out.push_str("（当前暂无已归档会话；请先确认项目名或执行 `mrecall sync`。）\n\n");
+    } else {
+        out.push_str("## 最近会话（按来源分组）\n");
+        for (source, items) in &grouped {
+            out.push_str(&format!("### {source}（{}）\n", items.len()));
+            for (sid, date, title) in items.iter().take(10) {
+                out.push_str(&format!("- `{sid}` | {date} | {title}\n"));
+            }
+            if items.len() > 10 {
+                out.push_str(&format!("- … 其余 {} 条已省略\n", items.len() - 10));
+            }
+        }
+        out.push('\n');
+    }
+
+    out.push_str("## 执行步骤\n");
+    out.push_str("1. 用 `memory_session_read`（或 `mrecall session <id> --limit 40`）按需阅读高价值会话，跳过纯工具输出与噪音。\n");
+    out.push_str(&format!(
+        "2. 用 `memory_l0_write` 更新 `{project}` 的 L0 项目简报（定位、关键目录、构建/测试命令、核心约定、当前主线，精简 ≤ 800 字）。\n"
+    ));
+    out.push_str(&format!(
+        "3. 用 `propose_project_memory` 提炼并写入 `{project}` 的高价值 L1 记忆（`decision` / `rule` / `pitfall`），每条写明结论与依据，避免重复，严禁写入密钥或 token。\n"
+    ));
+    Ok(out)
 }
 
 fn is_xml_noise(s: &str) -> bool {

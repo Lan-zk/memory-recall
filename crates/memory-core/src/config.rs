@@ -18,6 +18,12 @@ pub struct CustomSourceConfig {
     pub enabled: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CustomProjectConfig {
+    pub name: String,
+    pub path: String,
+}
+
 fn default_source_format() -> String {
     "jsonl".to_string()
 }
@@ -79,6 +85,12 @@ pub struct AppConfig {
     #[serde(default)]
     pub excluded_projects: Vec<String>,
     #[serde(default)]
+    pub pinned_projects: Vec<String>,
+    #[serde(default)]
+    pub hidden_projects: Vec<String>,
+    #[serde(default)]
+    pub custom_projects: Vec<CustomProjectConfig>,
+    #[serde(default)]
     pub hook_enabled_agents: Vec<String>,
 }
 
@@ -91,6 +103,9 @@ impl Default for AppConfig {
             registered_sources: Vec::new(),
             ui: UiPreferences::default(),
             excluded_projects: Vec::new(),
+            pinned_projects: Vec::new(),
+            hidden_projects: Vec::new(),
+            custom_projects: Vec::new(),
             hook_enabled_agents: Vec::new(),
         }
     }

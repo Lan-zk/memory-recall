@@ -135,6 +135,164 @@ pub fn project_name_from_path(path: &str) -> String {
         .to_string()
 }
 
+const GENERIC_LEAF_DIRS: &[&str] = &[
+    "src", "out", "config", "docs", "web", "dist", "build", "tests", "scripts", "target", "bin",
+];
+
+struct PathSeg<'a> {
+    text: &'a str,
+    lower: String,
+    end: usize,
+}
+
+fn split_path_segments(trimmed: &str) -> Vec<PathSeg<'_>> {
+    let mut segs = Vec::new();
+    let mut start: Option<usize> = None;
+    for (idx, ch) in trimmed.char_indices() {
+        if ch == '/' || ch == '\\' {
+            if let Some(s) = start.take() {
+                let text = &trimmed[s..idx];
+                segs.push(PathSeg {
+                    text,
+                    lower: text.to_ascii_lowercase(),
+                    end: idx,
+                });
+            }
+        } else if start.is_none() {
+            start = Some(idx);
+        }
+    }
+    if let Some(s) = start {
+        let text = &trimmed[s..];
+        segs.push(PathSeg {
+            text,
+            lower: text.to_ascii_lowercase(),
+            end: trimmed.len(),
+        });
+    }
+    segs
+}
+
+fn is_windows_drive(seg: &str) -> bool {
+    let bytes = seg.as_bytes();
+    bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn find_git_ancestor(path: &std::path::Path, max_levels: usize) -> Option<std::path::PathBuf> {
+    let mut current = Some(path);
+    for _ in 0..=max_levels {
+        let dir = current?;
+        if dir.join(".git").exists() {
+            return Some(dir.to_path_buf());
+        }
+        current = dir.parent();
+    }
+    None
+}
+
+/// Canonicalize a project directory path into `(canonical_name, canonical_path, is_noise_or_bot)`.
+///
+/// Matches path segments case-insensitively across `/` and `\` while preserving the original
+/// separators and casing in `canonical_path`:
+/// - `.../orca/workspaces/<repo>/<worktree>...` -> `<repo>` (not noise)
+/// - `.../worktrees/<repo>/<branch>...` -> `<repo>` (not noise)
+/// - `<repo>/.worktrees/<branch>...` -> `<repo>` (not noise)
+/// - `.../.orca/bots/<bot>/...` -> `<bot>` (`is_noise = true`)
+/// - `.../.zcode/workspace/<entry>/...`, `/tmp/`, `/temp/`, `/appdata/local/temp/` -> `is_noise = true`
+/// - Generic leaf dirs (`src`, `out`, `config`, ...) walk up to nearest local `.git` ancestor
+///   (within 4 levels) or parent directory name.
+pub fn canonical_project_from_path(path: &str) -> (String, String, bool) {
+    let trimmed = path.trim().trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        return ("general".to_string(), String::new(), false);
+    }
+
+    let segs = split_path_segments(trimmed);
+    if segs.is_empty() {
+        return ("general".to_string(), trimmed.to_string(), false);
+    }
+
+    // 1. Bot & scratch workspace prefixes: /.orca/bots/<bot>/... and /.zcode/workspace/<dir>/...
+    for i in 0..segs.len().saturating_sub(1) {
+        if segs[i].lower == ".orca" && segs[i + 1].lower == "bots" {
+            let idx = (i + 2).min(segs.len() - 1);
+            let seg = &segs[idx];
+            return (seg.text.to_string(), trimmed[..seg.end].to_string(), true);
+        }
+        if segs[i].lower == ".zcode" && segs[i + 1].lower == "workspace" {
+            let idx = (i + 2).min(segs.len() - 1);
+            let seg = &segs[idx];
+            return (seg.text.to_string(), trimmed[..seg.end].to_string(), true);
+        }
+    }
+
+    // 2. Orca worktrees: .../orca/workspaces/<repo>/<worktree>...
+    for i in 0..segs.len().saturating_sub(1) {
+        if segs[i].lower == "orca" && segs[i + 1].lower == "workspaces" && i + 2 < segs.len() {
+            let repo = &segs[i + 2];
+            return (repo.text.to_string(), trimmed[..repo.end].to_string(), false);
+        }
+    }
+
+    // 3. Dot-worktrees: <repo>/.worktrees/<branch>...
+    for i in 0..segs.len() {
+        if segs[i].lower == ".worktrees" && i >= 1 && !is_windows_drive(segs[i - 1].text) {
+            let repo = &segs[i - 1];
+            return (repo.text.to_string(), trimmed[..repo.end].to_string(), false);
+        }
+    }
+
+    // 4. Generic worktrees: .../worktrees/<repo>/<branch>...
+    for i in 0..segs.len() {
+        if segs[i].lower == "worktrees" && i + 1 < segs.len() {
+            let repo = &segs[i + 1];
+            return (repo.text.to_string(), trimmed[..repo.end].to_string(), false);
+        }
+    }
+
+    // Detect temp/scratch noise paths across POSIX & Windows layouts.
+    let joined_lower = segs
+        .iter()
+        .map(|s| s.lower.as_str())
+        .collect::<Vec<_>>()
+        .join("/");
+    let norm = format!("/{joined_lower}/");
+    let is_noise = norm.contains("/tmp/")
+        || norm.contains("/temp/")
+        || norm.contains("/appdata/local/temp/");
+
+    // 5. Generic leaf dirs: walk up to nearest local `.git` ancestor (<= 4 levels) or parent dir.
+    let last = &segs[segs.len() - 1];
+    if GENERIC_LEAF_DIRS.contains(&last.lower.as_str()) {
+        let local_path = std::path::Path::new(trimmed);
+        if local_path.exists() {
+            if let Some(git_root) = find_git_ancestor(local_path, 4) {
+                let root_str = git_root
+                    .to_string_lossy()
+                    .trim_end_matches(['/', '\\'])
+                    .to_string();
+                let name = project_name_from_path(&root_str);
+                return (name, root_str, is_noise);
+            }
+        }
+        if segs.len() >= 2 && !is_windows_drive(segs[segs.len() - 2].text) {
+            let parent = &segs[segs.len() - 2];
+            return (
+                parent.text.to_string(),
+                trimmed[..parent.end].to_string(),
+                is_noise,
+            );
+        }
+    }
+
+    (last.text.to_string(), trimmed.to_string(), is_noise)
+}
+
+/// Return true if `path` belongs to a bot, draft workspace, or temporary scratch directory.
+pub fn is_noise_project_path(path: &str) -> bool {
+    canonical_project_from_path(path).2
+}
+
 /// Encode a filesystem path into Claude Code's project directory naming style (`/a/b_c` -> `-a-b-c`).
 pub fn encode_claude_project_dir(path: &str) -> String {
     path.trim()

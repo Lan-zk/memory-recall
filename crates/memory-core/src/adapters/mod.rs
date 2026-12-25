@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::db::MemoryDb;
 use crate::error::Result;
 use crate::models::{AdapterSyncStats, NewEvent, WatermarkRecord};
-use crate::text::{fnv1a_64, now_iso_and_epoch, project_name_from_path, truncate_chars};
+use crate::text::{canonical_project_from_path, fnv1a_64, now_iso_and_epoch, truncate_chars};
 
 pub mod antigravity;
 pub mod claude;
@@ -235,15 +235,17 @@ pub(crate) fn extract_content_and_tools(value: &Value) -> (String, String) {
 }
 
 pub(crate) fn finalize_project(project_path: &str, fallback_name: &str) -> (String, String) {
-    let cleaned_path = project_path.trim().to_string();
-    let project = if !cleaned_path.is_empty() {
-        project_name_from_path(&cleaned_path)
-    } else if !fallback_name.trim().is_empty() {
+    let cleaned_path = project_path.trim();
+    if !cleaned_path.is_empty() {
+        let (canonical_name, canonical_path, _) = canonical_project_from_path(cleaned_path);
+        return (canonical_name, canonical_path);
+    }
+    let project = if !fallback_name.trim().is_empty() {
         fallback_name.trim().to_string()
     } else {
         "general".to_string()
     };
-    (project, cleaned_path)
+    (project, String::new())
 }
 
 pub(crate) fn apply_batch_stats(
