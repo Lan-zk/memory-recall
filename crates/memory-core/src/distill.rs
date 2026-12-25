@@ -47,11 +47,6 @@ pub fn distill_project_memories(
         .iter()
         .any(|m| m.tier == "l0" && m.status == "active" && !m.body.trim().is_empty());
 
-    let mut agents = BTreeSet::new();
-    let mut project_path = String::new();
-    let mut topics = Vec::new();
-    let mut latest_goal = String::new();
-
     struct ScoredCandidate {
         score: i32,
         kind: &'static str,
@@ -65,19 +60,6 @@ pub fn distill_project_memories(
     let mut candidates: Vec<ScoredCandidate> = Vec::new();
 
     for sess in &sessions {
-        agents.insert(sess.source.clone());
-        if project_path.is_empty() && !sess.project_path.is_empty() {
-            project_path = sess.project_path.clone();
-        }
-        let clean_title = compact_whitespace(&redact_secrets(&sess.title));
-        if !clean_title.is_empty()
-            && !is_xml_noise(&clean_title)
-            && topics.len() < 5
-            && !topics.contains(&clean_title)
-        {
-            topics.push(truncate_chars(&clean_title, 48));
-        }
-
         let Some(detail) = db.get_session_detail(&sess.session_id, MAX_EVENTS_PER_SESSION)? else {
             continue;
         };
@@ -86,18 +68,7 @@ pub fn distill_project_memories(
                 continue;
             }
             let text = ev.content.trim();
-            if text.is_empty() || is_xml_noise(text) {
-                continue;
-            }
-            if latest_goal.is_empty()
-                && ev.role == "user"
-                && text.chars().count() >= 6
-                && !is_candidate_noise(text)
-            {
-                latest_goal = truncate_chars(&compact_whitespace(&redact_secrets(text)), 120);
-            }
-
-            if is_candidate_noise(text) {
+            if text.is_empty() || is_xml_noise(text) || is_candidate_noise(text) {
                 continue;
             }
             if let Some((score, kind)) = score_turn(&ev.role, text) {
@@ -121,33 +92,7 @@ pub fn distill_project_memories(
         }
     }
 
-    // 1) Synthesize L0 project brief if missing
-    if !has_active_l0 {
-        let mut lines = Vec::new();
-        lines.push(format!("项目：{project}"));
-        if !project_path.is_empty() {
-            lines.push(format!("目录：{project_path}"));
-        }
-        if !agents.is_empty() {
-            let list: Vec<_> = agents.into_iter().collect();
-            lines.push(format!("活跃来源：{}", list.join("、")));
-        }
-        lines.push(format!("已归档会话：{} 条（自动提炼）", sessions.len()));
-        if !topics.is_empty() {
-            lines.push("近期主题：".to_string());
-            for t in &topics {
-                lines.push(format!("- {t}"));
-            }
-        }
-        if !latest_goal.is_empty() {
-            lines.push(format!("最近诉求：{latest_goal}"));
-        }
-        let body = truncate_chars(&lines.join("\n"), 800);
-        let _ = write_l0(db, project, &body, Some("distill"))?;
-        report.brief_created = true;
-    }
-
-    // 2) Rank and propose top diverse L1 candidates
+    // 1) Rank and propose top diverse L1 candidates
     candidates.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.ts_epoch.cmp(&a.ts_epoch)));
 
     let mut seen_titles: Vec<String> = existing
@@ -155,6 +100,7 @@ pub fn distill_project_memories(
         .filter(|m| m.tier == "l1" && m.status != "archived")
         .map(|m| m.title.clone())
         .collect();
+    let mut accepted_bullets: Vec<String> = Vec::new();
 
     for c in candidates {
         if report.candidates_created >= MAX_CANDIDATES {
@@ -173,7 +119,7 @@ pub fn distill_project_memories(
             tier: "l1".to_string(),
             kind: c.kind.to_string(),
             title: c.title.clone(),
-            summary,
+            summary: summary.clone(),
             body: c.body,
             status: Some(if auto_approve { "active" } else { "pending" }.to_string()),
             auto_load: auto_approve,
@@ -190,8 +136,16 @@ pub fn distill_project_memories(
         } else {
             let _ = propose_memory(db, &input)?;
         }
+        accepted_bullets.push(format!("- {}: {}", c.title, summary));
         seen_titles.push(c.title);
         report.candidates_created += 1;
+    }
+
+    // 2) Only write L0 when missing AND concrete distilled takeaways were actually found.
+    if !has_active_l0 && !accepted_bullets.is_empty() {
+        let body = truncate_chars(&accepted_bullets.into_iter().take(6).collect::<Vec<_>>().join("\n"), 800);
+        let _ = write_l0(db, project, &body, Some("distill"))?;
+        report.brief_created = true;
     }
 
     Ok(report)
@@ -280,11 +234,31 @@ fn is_xml_noise(s: &str) -> bool {
 
 fn is_candidate_noise(s: &str) -> bool {
     let t = s.trim_start();
-    t.starts_with('{')
+    if t.starts_with('{')
         || t.starts_with('[')
         || t.starts_with("Available agent types")
         || t.starts_with("Tool result:")
         || t.starts_with("<task-notification>")
+    {
+        return true;
+    }
+    let lower = t.to_ascii_lowercase();
+    const NOISE_SUBSTRINGS_EXACT: &[&str] = &[
+        "Base directory for this skill:",
+        "## 项目识别",
+        "本 skill 是",
+        "我先复述一下",
+        "确认无误后再",
+        "我目前做的假设",
+        "你想知道",
+        "请确认",
+        "本地工作区原本处于干净状态",
+        "同步 master 分支",
+    ];
+    const NOISE_SUBSTRINGS_LOWER: &[&str] = &["git checkout ", "git pull ", "clean compile"];
+
+    NOISE_SUBSTRINGS_EXACT.iter().any(|p| t.contains(p))
+        || NOISE_SUBSTRINGS_LOWER.iter().any(|p| lower.contains(p))
 }
 
 fn score_turn(role: &str, text: &str) -> Option<(i32, &'static str)> {

@@ -1,6 +1,7 @@
 mod cli;
 mod output;
 
+use std::collections::{BTreeSet, HashSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,14 +11,16 @@ use clap::ArgMatches;
 use memory_core::adapters::generic::{import_generic_file, save_turn, sync_generic_path};
 use memory_core::{
     apply_mcp_patch, approve_memory, archive_memory, build_handoff_draft, delete_memory,
-    describe_schema, detect_agents, distill_project_memories, execute_readonly_sql, get_memory,
-    get_project_context, install_skill, invalidate_memory, list_handoffs, list_hooks,
-    list_memories, migrate_session_native, preview_mcp_patch, project_name_from_path,
-    propose_memory, read_l0, redact_with_count, resolve_conflict, save_handoff, set_hook_enabled,
-    sync_all, sync_project_markdown, sync_source, test_mcp_binary, upsert_memory, write_l0,
-    AdapterRoots, ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb,
-    MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest, MigrationSupport, SaveHandoffRequest,
-    SearchQuery, SessionFilter, SourceKind, TargetRoots,
+    describe_schema, detect_agents, discover_by_needle, distill_project_memories,
+    execute_readonly_sql, execute_uninstall, get_memory, get_project_context,
+    inspect_uninstall_plan, install_skill, invalidate_memory, list_handoffs, list_hooks,
+    list_memories, migrate_session_native, parse_date_bound, preview_mcp_patch,
+    project_name_from_path, propose_memory, read_l0, redact_with_count, resolve_conflict,
+    save_handoff, set_hook_enabled, set_hook_enabled_with_options, sync_all,
+    sync_project_markdown, sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots,
+    ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome,
+    MemoryInput, MemoryWatcher, MigrationRequest, MigrationSupport, SaveHandoffRequest,
+    SearchQuery, SessionFilter, SourceKind, TargetRoots, UninstallOptions,
 };
 use memory_mcp::{run_stdio, McpScope};
 use serde_json::{json, Value};
@@ -41,12 +44,12 @@ fn main() -> Result<()> {
         }
         Some(("sync", sub)) => cmd_sync(&home, sub, json_mode)?,
         Some(("watch", sub)) => cmd_watch(&home, sub)?,
-        Some(("discover", _)) => cmd_discover(json_mode)?,
+        Some(("discover", sub)) => cmd_discover(sub, json_mode)?,
         Some(("register", sub)) => cmd_register(&home, sub, json_mode)?,
         Some(("import", sub)) => cmd_import(&home, sub, json_mode)?,
         Some(("save", sub)) => cmd_save(&home, global_project, sub, json_mode)?,
         Some(("search", sub)) => cmd_search(&home, global_project, sub, json_mode)?,
-        Some(("overview", _)) => cmd_overview(&home, json_mode)?,
+        Some(("overview", sub)) => cmd_overview(&home, sub, json_mode)?,
         Some(("session", sub)) => cmd_session(&home, global_project, sub, json_mode)?,
         Some(("handoff", sub)) => cmd_handoff(&home, global_project, sub, json_mode)?,
         Some(("transfer", sub)) => cmd_transfer(&home, sub, json_mode)?,
@@ -58,6 +61,7 @@ fn main() -> Result<()> {
         Some(("connect", sub)) => cmd_connect(&home, sub, json_mode)?,
         Some(("hook", sub)) => cmd_hook(&home, global_project, sub)?,
         Some(("install-hooks", sub)) => cmd_install_hooks(&home, sub, json_mode)?,
+        Some(("uninstall", sub)) => cmd_uninstall(&home, sub, json_mode)?,
         Some(("distill", sub)) => cmd_distill(&home, global_project, sub, json_mode)?,
         _ => unreachable!("subcommand_required is set"),
     }
@@ -210,9 +214,37 @@ fn cmd_watch(home: &MemoryHome, sub: &ArgMatches) -> Result<()> {
     }
 }
 
-fn cmd_discover(json_mode: bool) -> Result<()> {
-    let roots = AdapterRoots::default_local();
+fn parse_optional_date(opt: Option<&String>, flag: &str, end_of_day: bool) -> Result<Option<i64>> {
+    let Some(raw) = opt else {
+        return Ok(None);
+    };
+    parse_date_bound(raw, end_of_day)
+        .map(Some)
+        .with_context(|| format!("invalid {flag} date `{raw}` (expected YYYY-MM-DD or RFC3339)"))
+}
+
+fn is_subagent_session_id(session_id: &str) -> bool {
+    session_id.starts_with("sess_subagent_") || session_id.starts_with("agent-")
+}
+
+fn cmd_discover(sub: &ArgMatches, json_mode: bool) -> Result<()> {
     let home_paths = HomePaths::default_local();
+    if let Some(needle) = sub.get_one::<String>("needle") {
+        let days = *sub.get_one::<u64>("days").unwrap_or(&7);
+        let matches = discover_by_needle(&home_paths.home_dir, needle, days, 20);
+        if json_mode {
+            output::print_json(&json!({
+                "needle": needle,
+                "days": days,
+                "matches": matches,
+            }))?;
+        } else {
+            output::print_needle_matches(needle, days, &matches);
+        }
+        return Ok(());
+    }
+
+    let roots = AdapterRoots::default_local();
     let agents = detect_agents(&home_paths);
     let entries = vec![
         ("claude", &roots.claude_projects_dir),
@@ -350,14 +382,22 @@ fn cmd_search(
     json_mode: bool,
 ) -> Result<()> {
     let query_text = sub.get_one::<String>("query").unwrap();
+    let since_epoch = parse_optional_date(sub.get_one::<String>("since"), "--since", false)?;
+    let until_epoch = parse_optional_date(sub.get_one::<String>("until"), "--until", true)?;
+    let sort_by_time = sub
+        .get_one::<String>("sort")
+        .map(|s| s == "time")
+        .unwrap_or(false);
     let q = SearchQuery {
         text: query_text.to_string(),
         source: sub.get_one::<String>("source").cloned(),
         project: resolve_optional_project_name(global_project),
         role: sub.get_one::<String>("role").cloned(),
+        since_epoch,
+        until_epoch,
         include_private: sub.get_flag("include-private"),
         limit: sub.get_one::<usize>("limit").copied(),
-        ..Default::default()
+        sort_by_time,
     };
     let db = MemoryDb::open_home(home)?;
     let hits = db.search_events(&q)?;
@@ -369,16 +409,34 @@ fn cmd_search(
     Ok(())
 }
 
-fn cmd_overview(home: &MemoryHome, json_mode: bool) -> Result<()> {
+fn cmd_overview(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Result<()> {
+    let since_epoch = parse_optional_date(sub.get_one::<String>("since"), "--since", false)?;
+    let until_epoch = parse_optional_date(sub.get_one::<String>("until"), "--until", true)?;
+    let source = sub.get_one::<String>("source").cloned();
+    let limit = *sub.get_one::<usize>("limit").unwrap_or(&20);
+    let include_subagents = sub.get_flag("include-subagents");
+
     let db = MemoryDb::open_home(home)?;
     let stats = db.overview_stats()?;
     let mut projects = db.list_projects()?;
     projects.truncate(10);
-    let recent = db.list_sessions(&SessionFilter {
+    let fetch_limit = if include_subagents {
+        limit
+    } else {
+        limit.saturating_mul(4).clamp(100, 1000)
+    };
+    let mut recent = db.list_sessions(&SessionFilter {
+        source,
+        since_epoch,
+        until_epoch,
         include_private: false,
-        limit: Some(10),
+        limit: Some(fetch_limit),
         ..Default::default()
     })?;
+    if !include_subagents {
+        recent.retain(|s| !is_subagent_session_id(&s.session_id));
+    }
+    recent.truncate(limit);
     if json_mode {
         output::print_json(&json!({
             "stats": stats,
@@ -455,9 +513,33 @@ fn cmd_session(
         .get_session_detail(sid, 5000)?
         .with_context(|| format!("session not found: {sid}"))?;
     if let Some(q) = sub.get_one::<String>("query").map(|s| s.to_lowercase()) {
-        detail
-            .events
-            .retain(|e| e.content.to_lowercase().contains(&q) || e.raw_tool_summary.to_lowercase().contains(&q));
+        let around = *sub.get_one::<usize>("around").unwrap_or(&0);
+        if around == 0 {
+            detail.events.retain(|e| {
+                e.content.to_lowercase().contains(&q)
+                    || e.raw_tool_summary.to_lowercase().contains(&q)
+            });
+        } else {
+            let total = detail.events.len();
+            let mut keep = BTreeSet::new();
+            for (idx, ev) in detail.events.iter().enumerate() {
+                if ev.content.to_lowercase().contains(&q)
+                    || ev.raw_tool_summary.to_lowercase().contains(&q)
+                {
+                    let start = idx.saturating_sub(around);
+                    let end = (idx + around).min(total.saturating_sub(1));
+                    for k in start..=end {
+                        keep.insert(k);
+                    }
+                }
+            }
+            detail.events = detail
+                .events
+                .into_iter()
+                .enumerate()
+                .filter_map(|(idx, ev)| keep.contains(&idx).then_some(ev))
+                .collect();
+        }
     }
     let total_matching = detail.events.len();
     let offset = *sub.get_one::<usize>("offset").unwrap_or(&0);
@@ -1118,6 +1200,125 @@ fn read_hook_stdin_json() -> Value {
     serde_json::from_str(buf.trim()).unwrap_or(Value::Null)
 }
 
+fn extract_prompt_terms(prompt: &str) -> Vec<String> {
+    const EN_STOP: &[&str] = &[
+        "the", "and", "for", "with", "this", "that", "what", "how", "why", "who", "when",
+        "where", "from", "are", "was", "were", "can", "could", "should", "would", "will", "have",
+        "has", "had", "not", "but", "you", "your", "our", "about", "into", "did", "does", "please",
+        "help",
+    ];
+    const CJK_STOP_PHRASES: &[&str] = &[
+        "可不可以", "总结一下", "是不是", "查一下", "看一下", "为什么", "怎么办", "怎么修",
+        "怎么做", "怎么处理", "有没有", "能不能", "以前", "之前", "上次", "那个", "这个",
+        "问题", "一下", "我们", "你们", "他们", "帮我", "请问", "如何", "怎么", "是否",
+        "什么", "哪个", "哪些", "哪里", "最近", "回顾", "盘点", "来着",
+    ];
+    const CJK_STOP_EXACT: &[&str] = &["处理", "解决", "总结", "查看", "查询", "修改", "修复"];
+
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut add = |t: &str| {
+        let trimmed = t.trim();
+        let char_len = trimmed.chars().count();
+        if char_len < 2 {
+            return;
+        }
+        let key = trimmed.to_lowercase();
+        if seen.insert(key) {
+            out.push(trimmed.to_string());
+        }
+    };
+
+    // 1. ASCII identifiers / codes / paths
+    let mut ascii_buf = String::new();
+    for ch in prompt.chars().chain(std::iter::once(' ')) {
+        let valid = ch.is_ascii_alphanumeric()
+            || (!ascii_buf.is_empty() && matches!(ch, '_' | '.' | '/' | ':' | '-'));
+        if valid {
+            ascii_buf.push(ch);
+        } else if !ascii_buf.is_empty() {
+            let tok = ascii_buf.trim_end_matches(['.', '/', ':', '-']);
+            if tok.len() >= 3 && !EN_STOP.contains(&tok.to_ascii_lowercase().as_str()) {
+                add(tok);
+            }
+            ascii_buf.clear();
+        }
+    }
+
+    // 2. CJK phrases with common conversational fillers stripped so FTS bigrams stay tight.
+    let mut cleaned = prompt.to_string();
+    for phrase in CJK_STOP_PHRASES {
+        cleaned = cleaned.replace(phrase, " ");
+    }
+    for chunk in cleaned.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                ',' | '，'
+                    | '。'
+                    | '？'
+                    | '?'
+                    | '！'
+                    | '!'
+                    | '；'
+                    | ';'
+                    | '：'
+                    | ':'
+                    | '、'
+                    | '（'
+                    | '）'
+                    | '('
+                    | ')'
+                    | '【'
+                    | '】'
+                    | '['
+                    | ']'
+                    | '"'
+                    | '\''
+                    | '“'
+                    | '”'
+                    | '‘'
+                    | '’'
+            )
+    }) {
+        let trimmed = chunk.trim_matches(|c: char| matches!(c, '的' | '了' | '吗' | '呢' | '啊' | '吧' | '呀' | '哦' | '和' | '与' | '及' | '或'));
+        let has_cjk = trimmed.chars().any(memory_core::is_cjk);
+        let char_len = trimmed.chars().count();
+        if has_cjk && char_len >= 2 && !CJK_STOP_EXACT.contains(&trimmed) {
+            let capped: String = trimmed.chars().take(18).collect();
+            add(&capped);
+        }
+    }
+
+    // Prefer longer (more specific) terms first, cap at 4.
+    out.sort_by(|a, b| b.chars().count().cmp(&a.chars().count()));
+    out.truncate(4);
+    out
+}
+
+fn looks_like_recap(prompt: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "之前", "以前", "上次", "最近", "上个月", "这个月", "都做了什么", "做过什么", "聊过什么",
+        "回顾", "盘点", "总结一下",
+    ];
+    if MARKERS.iter().any(|m| prompt.contains(m)) {
+        return true;
+    }
+    let chars: Vec<char> = prompt.chars().collect();
+    for i in 0..chars.len() {
+        if chars[i] == '月' && i > 0 {
+            let mut j = i;
+            while j > 0 && chars[j - 1].is_whitespace() {
+                j -= 1;
+            }
+            if j > 0 && chars[j - 1].is_ascii_digit() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -> Result<()> {
     let payload = read_hook_stdin_json();
     let cwd_hint = payload
@@ -1152,6 +1353,79 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 "has_active_handoff": ctx.active_handoff.is_some(),
                 "pending_count": ctx.pending_count,
                 "conflict_count": ctx.conflict_count,
+            }))?;
+        }
+        Some(("user-prompt-submit", _)) => {
+            let prompt = payload
+                .get("prompt")
+                .or_else(|| payload.get("user_prompt"))
+                .or_else(|| payload.get("userPrompt"))
+                .or_else(|| payload.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let terms = extract_prompt_terms(prompt);
+            let mut hits = Vec::new();
+            let mut seen_events = HashSet::new();
+            for term in &terms {
+                if hits.len() >= 3 {
+                    break;
+                }
+                let found = db
+                    .search_events(&SearchQuery {
+                        text: term.clone(),
+                        project: Some(project.clone()),
+                        include_private: false,
+                        limit: Some(3),
+                        ..Default::default()
+                    })
+                    .unwrap_or_default();
+                for h in found {
+                    if seen_events.insert(h.event_id) {
+                        hits.push(json!({
+                            "session_id": h.session_id,
+                            "source": h.source,
+                            "title": h.title,
+                            "role": h.role,
+                            "snippet": h.snippet,
+                            "ts": h.ts,
+                        }));
+                        if hits.len() >= 3 {
+                            break;
+                        }
+                    }
+                }
+            }
+            let mut reminder_parts = Vec::new();
+            if !hits.is_empty() {
+                let lines: Vec<String> = hits
+                    .iter()
+                    .map(|h| {
+                        format!(
+                            "[{}] {} | {} (session: {})",
+                            h["source"].as_str().unwrap_or(""),
+                            h["title"].as_str().unwrap_or(""),
+                            h["snippet"].as_str().unwrap_or(""),
+                            h["session_id"].as_str().unwrap_or(""),
+                        )
+                    })
+                    .collect();
+                reminder_parts.push(format!(
+                    "[memory-recall] Related history:\n{}",
+                    lines.join("\n")
+                ));
+            }
+            if looks_like_recap(prompt) {
+                reminder_parts.push(
+                    "[memory-recall] Recap request detected: run `mrecall overview --since ... --until ...` before drilling into `mrecall session`/`handoff`."
+                        .to_string(),
+                );
+            }
+            output::print_json(&json!({
+                "hook": "user-prompt-submit",
+                "project": project,
+                "terms": terms,
+                "hits": hits,
+                "reminder": reminder_parts.join("\n"),
             }))?;
         }
         Some(("stop", _)) => {
@@ -1191,6 +1465,7 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
 fn cmd_install_hooks(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Result<()> {
     let paths = HomePaths::default_local();
     let enabled = !sub.get_flag("disable");
+    let with_prompt_recall = sub.get_flag("with-prompt-recall");
     let target = sub.get_one::<String>("agent").unwrap();
     let agents: Vec<&str> = if target.eq_ignore_ascii_case("all") {
         vec!["claude", "codex", "zcode"]
@@ -1199,12 +1474,47 @@ fn cmd_install_hooks(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Re
     };
     let mut results = Vec::new();
     for a in agents {
-        results.push(set_hook_enabled(&paths, &home.backups_dir(), a, enabled)?);
+        results.push(set_hook_enabled_with_options(
+            &paths,
+            &home.backups_dir(),
+            a,
+            enabled,
+            "mrecall",
+            with_prompt_recall,
+        )?);
     }
     if json_mode {
         output::print_json(&results)?;
     } else {
         output::print_hooks(&results);
+    }
+    Ok(())
+}
+
+fn cmd_uninstall(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Result<()> {
+    let paths = HomePaths::default_local();
+    let dry_run = sub.get_flag("dry-run") || !sub.get_flag("yes");
+    if dry_run {
+        let plan = inspect_uninstall_plan(home, &paths)?;
+        if json_mode {
+            output::print_json(&plan)?;
+        } else {
+            output::print_uninstall_plan(&plan);
+        }
+        return Ok(());
+    }
+
+    let opts = UninstallOptions {
+        remove_agent_integrations: true,
+        remove_cli_links: !sub.get_flag("keep-cli"),
+        disable_watch: true,
+        purge_data_dir: sub.get_flag("purge-data"),
+    };
+    let report = execute_uninstall(home, &paths, &opts)?;
+    if json_mode {
+        output::print_json(&report)?;
+    } else {
+        output::print_uninstall_report(&report);
     }
     Ok(())
 }
@@ -1296,5 +1606,23 @@ mod tests {
             locate_default_skill_from(Some(&exe_dir), Some(&cwd)).as_deref(),
             Some(mac_skill.as_path())
         );
+    }
+
+    #[test]
+    fn extract_prompt_terms_skips_stopwords_and_caps_at_four() {
+        let terms = extract_prompt_terms("上次那个分页报错怎么修？看一下 pagination_fix 和 bm25 the and for");
+        assert!(terms.len() <= 4);
+        assert!(terms.iter().any(|t| t == "pagination_fix"));
+        assert!(terms.iter().any(|t| t == "分页报错"));
+        assert!(terms.iter().any(|t| t == "bm25"));
+        assert!(!terms.iter().any(|t| t == "the" || t == "and" || t == "上次"));
+    }
+
+    #[test]
+    fn looks_like_recap_detects_chinese_time_and_recap_prompts() {
+        assert!(looks_like_recap("11月我都做了什么"));
+        assert!(looks_like_recap("12 月回顾一下"));
+        assert!(looks_like_recap("上次聊过什么"));
+        assert!(!looks_like_recap("fix null pointer in parser.rs"));
     }
 }

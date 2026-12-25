@@ -1,7 +1,7 @@
 use memory_core::{
     truncate_chars, AgentConnectStatus, HandoffRecord, HookStatus, McpPingResult, MemoryRecord,
-    OverviewStats, ProjectContext, ProjectSummary, SearchHit, SessionDetail, SessionRecord,
-    SqlQueryResult, SyncReport, TableSchema,
+    NeedleMatch, OverviewStats, ProjectContext, ProjectSummary, SearchHit, SessionDetail,
+    SessionRecord, SqlQueryResult, SyncReport, TableSchema, UninstallPlan, UninstallReport,
 };
 use serde::Serialize;
 
@@ -258,5 +258,87 @@ pub fn print_ping(res: &McpPingResult) {
             res.latency_ms,
             res.error.as_deref().unwrap_or("unknown error")
         );
+    }
+}
+
+pub fn print_needle_matches(needle: &str, days: u64, matches: &[NeedleMatch]) {
+    if matches.is_empty() {
+        println!("No files matching `{needle}` within the last {days} day(s).");
+        return;
+    }
+    println!("Found {} candidate file(s) for `{needle}` (last {days} day(s)):", matches.len());
+    for (i, m) in matches.iter().enumerate() {
+        println!(
+            "[{}] {} ({} bytes) {}",
+            i + 1,
+            m.source_hint,
+            m.size_bytes,
+            m.path
+        );
+        println!("    {}", m.snippet);
+    }
+}
+
+pub fn print_uninstall_plan(plan: &UninstallPlan) {
+    println!("Uninstall Plan (dry-run — pass --yes to execute):");
+    if plan.agents.is_empty() {
+        println!("  Agents: none configured");
+    } else {
+        println!("  Agents ({}):", plan.agents.len());
+        for a in &plan.agents {
+            let mut parts = Vec::new();
+            if a.mcp_config_path.is_some() {
+                parts.push("mcp");
+            }
+            if a.skill_path.is_some() {
+                parts.push("skill");
+            }
+            if a.hook_config_path.is_some() {
+                parts.push("hooks");
+            }
+            println!("    - {} ({}): {}", a.display_name, a.agent, parts.join(", "));
+            if let Some(ref p) = a.mcp_config_path {
+                println!("        mcp:   {p}");
+            }
+            if let Some(ref p) = a.skill_path {
+                println!("        skill: {p}");
+            }
+            if let Some(ref p) = a.hook_config_path {
+                println!("        hooks: {p}");
+            }
+        }
+    }
+    if plan.cli_paths.is_empty() {
+        println!("  CLI links: none detected");
+    } else {
+        println!("  CLI links ({}):", plan.cli_paths.len());
+        for p in &plan.cli_paths {
+            println!("    - {p}");
+        }
+    }
+    println!("  Watch active: {}", plan.watch_active);
+    println!(
+        "  Data dir: {} ({} bytes; preserved unless --purge-data is passed)",
+        plan.data_dir, plan.data_size_bytes
+    );
+}
+
+pub fn print_uninstall_report(report: &UninstallReport) {
+    println!("Uninstall Complete:");
+    println!(
+        "  Agents cleaned: {}",
+        if report.agents_cleaned.is_empty() {
+            "none".to_string()
+        } else {
+            report.agents_cleaned.join(", ")
+        }
+    );
+    println!("  Files modified/removed: {}", report.files_modified.len());
+    println!("  Backups created: {}", report.backups_created.len());
+    println!("  CLI links removed: {}", report.cli_links_removed.len());
+    println!("  Watch disabled: {}", report.watch_disabled);
+    println!("  Data purged: {}", report.data_purged);
+    for w in &report.warnings {
+        println!("  warn: {w}");
     }
 }

@@ -505,8 +505,8 @@ impl MemoryDb {
             sql.push_str(&format!(" AND e.ts_epoch <= ?{}", param_values.len()));
         }
 
-        if fts_match.is_some() {
-            sql.push_str(" ORDER BY rank_score ASC, e.ts_epoch DESC");
+        if fts_match.is_some() && !q.sort_by_time {
+            sql.push_str(" ORDER BY rank_score ASC, e.ts_epoch DESC, e.id DESC");
         } else {
             sql.push_str(" ORDER BY e.ts_epoch DESC, e.id DESC");
         }

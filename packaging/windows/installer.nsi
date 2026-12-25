@@ -209,6 +209,14 @@ SectionEnd
 Section "Uninstall"
   SetShellVarContext current
 
+  ; Clean all Agent MCP/Skill/Hooks before deleting binaries (keeps ~/.memory-recall intact).
+  ; NSIS handles RemoveFromUserPath and deleting $INSTDIR below.
+  ${If} ${FileExists} "$INSTDIR\${CLI_EXE}"
+    nsExec::ExecToStack '"$INSTDIR\${CLI_EXE}" uninstall --yes --keep-cli --json'
+    Pop $0
+    Pop $1
+  ${EndIf}
+
   Call un.RemoveFromUserPath
 
   Delete "$DESKTOP\${APP_NAME}.lnk"

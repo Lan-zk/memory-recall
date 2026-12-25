@@ -1,7 +1,9 @@
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use walkdir::WalkDir;
 
@@ -12,7 +14,123 @@ use crate::adapters::{
 use crate::db::MemoryDb;
 use crate::error::{MemoryError, Result};
 use crate::models::{AdapterSyncStats, NewEvent};
-use crate::text::{normalize_timestamp, now_iso_and_epoch};
+use crate::text::{normalize_timestamp, now_iso_and_epoch, snippet_around};
+
+const NEEDLE_MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
+const NEEDLE_SKIP_DIRS: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    ".cargo",
+    ".rustup",
+    ".cache",
+    "Cache",
+    "GPUCache",
+    ".memory-recall",
+    ".Trash",
+];
+
+/// Candidate log file matched by [`discover_by_needle`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NeedleMatch {
+    pub path: String,
+    pub source_hint: String,
+    pub size_bytes: u64,
+    pub snippet: String,
+}
+
+/// Safely walk `search_root` looking for recent `.jsonl`/`.json`/`.log`/`.md` files (< 25 MB)
+/// that contain `needle` (case-insensitive), skipping noisy cache/build/archive directories.
+pub fn discover_by_needle(
+    search_root: &Path,
+    needle: &str,
+    max_days: u64,
+    max_hits: usize,
+) -> Vec<NeedleMatch> {
+    let trimmed = needle.trim();
+    if trimmed.is_empty() || max_hits == 0 || !search_root.exists() {
+        return Vec::new();
+    }
+    let needle_lower = trimmed.to_lowercase();
+    let cutoff = if max_days > 0 {
+        SystemTime::now().checked_sub(Duration::from_secs(max_days.saturating_mul(86_400)))
+    } else {
+        None
+    };
+
+    let mut matches = Vec::new();
+    let walker = WalkDir::new(search_root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            if entry.file_type().is_dir() {
+                if let Some(name) = entry.file_name().to_str() {
+                    return !NEEDLE_SKIP_DIRS.contains(&name);
+                }
+            }
+            true
+        });
+
+    for entry in walker.filter_map(|e| e.ok()) {
+        if matches.len() >= max_hits {
+            break;
+        }
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase());
+        if !matches!(
+            ext.as_deref(),
+            Some("jsonl") | Some("json") | Some("log") | Some("md")
+        ) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let size_bytes = meta.len();
+        if size_bytes == 0 || size_bytes > NEEDLE_MAX_FILE_BYTES {
+            continue;
+        }
+        if let Some(cutoff_time) = cutoff {
+            if let Ok(modified) = meta.modified() {
+                if modified < cutoff_time {
+                    continue;
+                }
+            }
+        }
+        let Ok(bytes) = fs::read(path) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        if !text.to_lowercase().contains(&needle_lower) {
+            continue;
+        }
+        let source_hint = path
+            .strip_prefix(search_root)
+            .ok()
+            .and_then(|rel| rel.components().next())
+            .and_then(|c| c.as_os_str().to_str())
+            .map(|s| s.trim_start_matches('.').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "generic".to_string());
+
+        matches.push(NeedleMatch {
+            path: path.to_string_lossy().into_owned(),
+            source_hint,
+            size_bytes,
+            snippet: snippet_around(&text, trimmed, 180),
+        });
+    }
+    matches
+}
 
 /// Sync a registered generic JSON/JSONL file or directory.
 pub fn sync_generic_path(

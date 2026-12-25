@@ -9,14 +9,16 @@ use tempfile::TempDir;
 use memory_core::{
     adapters::{generic, AdapterRoots},
     apply_mcp_patch, build_fts_query, build_handoff_draft, describe_schema, detect_agents,
-    execute_readonly_sql, format_hook_command, get_project_context, install_skill,
+    discover_by_needle, execute_readonly_sql, execute_uninstall, format_hook_command,
+    format_hook_command_for, get_project_context, inspect_uninstall_plan, install_skill,
     invalidate_memory, list_handoffs, list_hooks, list_memories, migrate_session_native,
-    preview_mcp_patch, propose_memory, redact_secrets, resolve_conflict, save_handoff,
-    set_hook_enabled, set_hook_enabled_with_bin, slice_chars,
-    snippet_around, sync_all, sync_project_markdown, tokenize_for_fts, truncate_chars, write_l0,
-    AppConfig, ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb,
-    MemoryHome, MemoryInput, MigrationRequest, MigrationSupport, SaveHandoffRequest, SearchQuery,
-    SessionFilter, TargetRoots,
+    parse_date_bound, preview_mcp_patch, propose_memory, redact_secrets, remove_mcp_config,
+    remove_skill, resolve_conflict, save_handoff, set_hook_enabled, set_hook_enabled_with_bin,
+    set_hook_enabled_with_options, slice_chars, snippet_around, sync_all, sync_project_markdown,
+    tokenize_for_fts, truncate_chars, write_l0, AppConfig, ConflictResolution, ConnectScope,
+    HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome, MemoryInput, MigrationRequest,
+    MigrationSupport, SaveHandoffRequest, SearchQuery, SessionFilter, TargetRoots,
+    UninstallOptions,
 };
 
 #[test]
@@ -1089,6 +1091,10 @@ fn distill_project_memories_creates_l0_and_l1_idempotently() {
     let r1 = memory_core::distill_project_memories(&db, "alpha", false).unwrap();
     assert!(r1.brief_created);
     assert!(r1.candidates_created >= 1);
+    let l0 = memory_core::read_l0(&db, "alpha").unwrap().unwrap();
+    assert!(l0.body.starts_with("- "));
+    assert!(!l0.body.contains("已归档会话："));
+    assert!(!l0.body.contains("目录："));
 
     let r2 = memory_core::distill_project_memories(&db, "alpha", false).unwrap();
     assert!(!r2.brief_created);
@@ -1175,6 +1181,51 @@ fn distill_filters_raw_json_and_subagent_boilerplate() {
             meta_json: "{}".into(),
         },
         memory_core::NewEvent {
+            event_uid: "dn-skill-1".into(),
+            source: "claude".into(),
+            session_id: "dns1".into(),
+            project: "beta".into(),
+            project_path: "/tmp/beta".into(),
+            title: "Noise filtering".into(),
+            role: "user".into(),
+            content: "Base directory for this skill: /Users/me/.claude/skills/foo\n## 项目识别\n本 skill 是用于默认配置和避免回归冲突的约定。".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-25T10:00:05Z".into(),
+            ts_epoch: 1766656805,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "dn-clarify-1".into(),
+            source: "codex".into(),
+            session_id: "dns1".into(),
+            project: "beta".into(),
+            project_path: "/tmp/beta".into(),
+            title: "Noise filtering".into(),
+            role: "assistant".into(),
+            content: "我先复述一下你的需求，我目前做的假设是默认配置端口 8080，你想知道架构选型吗？请确认无误后再继续。".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-25T10:00:06Z".into(),
+            ts_epoch: 1766656806,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "dn-git-1".into(),
+            source: "codex".into(),
+            session_id: "dns1".into(),
+            project: "beta".into(),
+            project_path: "/tmp/beta".into(),
+            title: "Noise filtering".into(),
+            role: "assistant".into(),
+            content: "本地工作区原本处于干净状态，已执行 git checkout main 和 git pull 同步 master 分支，默认配置完成 clean compile 避免报错。".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-25T10:00:07Z".into(),
+            ts_epoch: 1766656807,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
             event_uid: "dn-6".into(),
             source: "zcode".into(),
             session_id: "dns1".into(),
@@ -1184,8 +1235,8 @@ fn distill_filters_raw_json_and_subagent_boilerplate() {
             role: "assistant".into(),
             content: "决定统一使用 SQLite WAL 模式，避免只读连接执行写操作导致锁冲突，默认端口配置为 8080。".into(),
             raw_tool_summary: String::new(),
-            ts: "2026-12-25T10:00:05Z".into(),
-            ts_epoch: 1766656805,
+            ts: "2026-12-25T10:00:08Z".into(),
+            ts_epoch: 1766656808,
             origin_path: "test".into(),
             meta_json: "{}".into(),
         },
@@ -1195,9 +1246,35 @@ fn distill_filters_raw_json_and_subagent_boilerplate() {
     let report = memory_core::distill_project_memories(&db, "beta", false).unwrap();
     assert!(report.brief_created);
     assert_eq!(report.candidates_created, 1);
+    let l0 = memory_core::read_l0(&db, "beta").unwrap().unwrap();
+    assert!(!l0.body.contains("已归档会话："));
+    assert!(!l0.body.contains("目录："));
+    assert!(l0.body.contains("SQLite WAL"));
     let l1 = memory_core::list_memories(&db, Some("project"), Some("beta"), Some("l1"), None).unwrap();
     assert_eq!(l1.len(), 1);
     assert!(l1[0].title.contains("SQLite WAL"));
+
+    // Noise-only project must leave L0 empty rather than fabricating metadata filler.
+    db.insert_events_batch(&[memory_core::NewEvent {
+        event_uid: "dn-empty-1".into(),
+        source: "claude".into(),
+        session_id: "dnse1".into(),
+        project: "noise-only".into(),
+        project_path: "/tmp/noise-only".into(),
+        title: "Just a clarification".into(),
+        role: "assistant".into(),
+        content: "我先复述一下，请确认是否继续同步 master 分支并执行 git pull 保持 clean compile。".into(),
+        raw_tool_summary: String::new(),
+        ts: "2026-12-25T10:00:09Z".into(),
+        ts_epoch: 1766656809,
+        origin_path: "test".into(),
+        meta_json: "{}".into(),
+    }])
+    .unwrap();
+    let empty_report = memory_core::distill_project_memories(&db, "noise-only", false).unwrap();
+    assert!(!empty_report.brief_created);
+    assert_eq!(empty_report.candidates_created, 0);
+    assert!(memory_core::read_l0(&db, "noise-only").unwrap().is_none());
 }
 
 #[test]
@@ -1443,4 +1520,392 @@ fn build_agent_summary_prompt_groups_by_source_and_excludes_private() {
     assert!(!prompt.contains("sk-1234567890abcdefghijklmnop"));
     assert!(prompt.contains("memory_l0_write"));
     assert!(prompt.contains("propose_project_memory"));
+}
+
+#[test]
+fn remove_mcp_config_preserves_unrelated_servers_json_opencode_and_codex_toml() {
+    let tmp = TempDir::new().unwrap();
+    let paths = HomePaths::from_root(tmp.path().join("home"));
+    let backups = tmp.path().join("backups");
+
+    // Claude JSON with unrelated top-level keys and MCP server
+    let claude_cfg = paths.mcp_config_path("claude").unwrap();
+    fs::create_dir_all(claude_cfg.parent().unwrap()).unwrap();
+    fs::write(
+        &claude_cfg,
+        json!({
+            "theme": "dark",
+            "mcpServers": {
+                "other-server": { "command": "npx", "args": ["other"] },
+                "memory-recall": { "command": "mrecall", "args": ["mcp"] }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let removed = remove_mcp_config(&paths, &backups, "claude").unwrap();
+    assert_eq!(removed.as_deref(), Some(claude_cfg.as_path()));
+    let claude_after: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&claude_cfg).unwrap()).unwrap();
+    assert_eq!(claude_after["theme"], "dark");
+    assert!(claude_after["mcpServers"]["other-server"].is_object());
+    assert!(claude_after["mcpServers"].get("memory-recall").is_none());
+    assert!(remove_mcp_config(&paths, &backups, "claude").unwrap().is_none());
+
+    // OpenCode JSON using `mcp` map
+    let opencode_cfg = paths.mcp_config_path("opencode").unwrap();
+    fs::create_dir_all(opencode_cfg.parent().unwrap()).unwrap();
+    fs::write(
+        &opencode_cfg,
+        json!({
+            "model": "claude-sonnet",
+            "mcp": {
+                "keep-me": { "type": "local", "command": ["keep"] },
+                "memory-recall": { "type": "local", "command": ["mrecall", "mcp"], "enabled": true }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(remove_mcp_config(&paths, &backups, "opencode").unwrap().is_some());
+    let oc_after: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&opencode_cfg).unwrap()).unwrap();
+    assert_eq!(oc_after["model"], "claude-sonnet");
+    assert!(oc_after["mcp"]["keep-me"].is_object());
+    assert!(oc_after["mcp"].get("memory-recall").is_none());
+
+    // Codex TOML with subtable [mcp_servers.memory-recall.env] and unrelated servers
+    let codex_cfg = paths.mcp_config_path("codex").unwrap();
+    fs::create_dir_all(codex_cfg.parent().unwrap()).unwrap();
+    fs::write(
+        &codex_cfg,
+        concat!(
+            "model = \"o3\"\n\n",
+            "[mcp_servers.existing]\ncommand = \"foo\"\n\n",
+            "[mcp_servers.memory-recall]\ncommand = \"mrecall\"\nargs = [\"mcp\"]\n\n",
+            "[mcp_servers.memory-recall.env]\nFOO = \"bar\"\n\n",
+            "[mcp_servers.tail]\ncommand = \"bar\"\n",
+        ),
+    )
+    .unwrap();
+    assert!(remove_mcp_config(&paths, &backups, "codex").unwrap().is_some());
+    let codex_after = fs::read_to_string(&codex_cfg).unwrap();
+    assert!(codex_after.contains("model = \"o3\""));
+    assert!(codex_after.contains("[mcp_servers.existing]"));
+    assert!(codex_after.contains("[mcp_servers.tail]"));
+    assert!(!codex_after.contains("memory-recall"));
+    assert!(!codex_after.contains("FOO = \"bar\""));
+
+    // Verify backups were created for all three configs
+    let backup_count = fs::read_dir(&backups).unwrap().count();
+    assert_eq!(backup_count, 3);
+}
+
+#[test]
+fn remove_skill_backs_up_removes_file_and_empty_dir_only() {
+    let tmp = TempDir::new().unwrap();
+    let paths = HomePaths::from_root(tmp.path().join("home"));
+    let backups = tmp.path().join("backups");
+    let src = tmp.path().join("SKILL.md");
+    fs::write(&src, "# test skill\n").unwrap();
+
+    let claude_dst = install_skill(&paths, &src, "claude", &backups).unwrap();
+    assert!(claude_dst.exists());
+    let removed = remove_skill(&paths, &backups, "claude").unwrap();
+    assert_eq!(removed.as_deref(), Some(claude_dst.as_path()));
+    assert!(!claude_dst.exists());
+    assert!(!claude_dst.parent().unwrap().exists());
+    assert!(remove_skill(&paths, &backups, "claude").unwrap().is_none());
+
+    // Non-empty skill dir should be preserved even after SKILL.md removal
+    let codex_dst = install_skill(&paths, &src, "codex", &backups).unwrap();
+    let extra = codex_dst.parent().unwrap().join("notes.txt");
+    fs::write(&extra, "keep me").unwrap();
+    assert!(remove_skill(&paths, &backups, "codex").unwrap().is_some());
+    assert!(!codex_dst.exists());
+    assert!(extra.exists());
+}
+
+#[test]
+fn hooks_multi_event_toggle_and_disable_preserves_unrelated_entries() {
+    assert_eq!(
+        format_hook_command_for("/opt/My App/mrecall", "user-prompt-submit"),
+        "\"/opt/My App/mrecall\" hook user-prompt-submit"
+    );
+
+    let tmp = TempDir::new().unwrap();
+    let paths = HomePaths::from_root(tmp.path().join("home"));
+    let backups = tmp.path().join("backups");
+    let settings_path = paths.hook_config_path("claude").unwrap();
+    fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+    fs::write(
+        &settings_path,
+        json!({
+            "hooks": {
+                "SessionStart": [
+                    { "matcher": "", "hooks": [{ "type": "command", "command": "echo keep-start" }] }
+                ],
+                "UserPromptSubmit": [
+                    { "matcher": "", "hooks": [{ "type": "command", "command": "echo keep-prompt" }] }
+                ],
+                "Stop": [
+                    { "matcher": "", "hooks": [{ "type": "command", "command": "echo keep-stop" }] },
+                    { "matcher": "", "hooks": [{ "type": "command", "command": "mrecall hook stop", "_managed_by": "memory-recall" }] }
+                ],
+                "PreCompact": [
+                    { "matcher": "", "hooks": [{ "type": "command", "command": "mrecall hook compact", "_managed_by": "memory-recall" }] }
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    set_hook_enabled_with_options(&paths, &backups, "claude", true, "mrecall", true).unwrap();
+    let on_doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+    assert_eq!(on_doc["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
+    assert_eq!(on_doc["hooks"]["UserPromptSubmit"].as_array().unwrap().len(), 2);
+    assert_eq!(on_doc["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    assert!(on_doc["hooks"].get("PreCompact").is_none());
+
+    // Toggling include_prompt_recall off strips UserPromptSubmit managed entry only
+    set_hook_enabled_with_options(&paths, &backups, "claude", true, "mrecall", false).unwrap();
+    let no_prompt_doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+    assert_eq!(no_prompt_doc["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
+    assert_eq!(no_prompt_doc["hooks"]["UserPromptSubmit"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        no_prompt_doc["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
+        "echo keep-prompt"
+    );
+
+    // Disabling strips all managed entries across all events and leaves user hooks intact
+    set_hook_enabled_with_options(&paths, &backups, "claude", false, "mrecall", false).unwrap();
+    let off_doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+    assert_eq!(off_doc["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
+    assert_eq!(off_doc["hooks"]["UserPromptSubmit"].as_array().unwrap().len(), 1);
+    assert_eq!(off_doc["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    assert_eq!(off_doc["hooks"]["SessionStart"][0]["hooks"][0]["command"], "echo keep-start");
+    assert_eq!(off_doc["hooks"]["Stop"][0]["hooks"][0]["command"], "echo keep-stop");
+}
+
+#[cfg(unix)]
+#[test]
+fn uninstall_inspect_execute_and_safety_guards() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().unwrap();
+    let fake_home = tmp.path().join("user-home");
+    let mem_home = MemoryHome::from_path(tmp.path().join("mem-home"));
+    let paths = HomePaths::from_root(&fake_home);
+    mem_home.ensure_dirs().unwrap();
+    let _db = MemoryDb::open_home(&mem_home).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.watch_enabled = true;
+    mem_home.save_config(&cfg).unwrap();
+
+    // Fake original session file (MUST NEVER BE TOUCHED)
+    let session_file = fake_home.join(".claude/projects/demo/s1.jsonl");
+    fs::create_dir_all(session_file.parent().unwrap()).unwrap();
+    fs::write(&session_file, "{\"role\":\"user\",\"content\":\"precious\"}\n").unwrap();
+
+    // Configure Claude MCP + skill + hook
+    let prev = preview_mcp_patch(
+        &paths,
+        "claude",
+        ConnectScope::FullArchive,
+        None,
+        "/opt/memory-recall/mrecall",
+    )
+    .unwrap();
+    apply_mcp_patch(&mem_home.backups_dir(), &prev).unwrap();
+    let skill_src = tmp.path().join("SKILL.md");
+    fs::write(&skill_src, "# skill\n").unwrap();
+    install_skill(&paths, &skill_src, "claude", &mem_home.backups_dir()).unwrap();
+    set_hook_enabled_with_options(
+        &paths,
+        &mem_home.backups_dir(),
+        "claude",
+        true,
+        "/opt/memory-recall/mrecall",
+        true,
+    )
+    .unwrap();
+
+    // Configure a removable ~/.local/bin/mrecall symlink pointing to non-target binary
+    let local_bin = fake_home.join(".local/bin");
+    fs::create_dir_all(&local_bin).unwrap();
+    let app_bin = tmp.path().join("app/mrecall");
+    fs::create_dir_all(app_bin.parent().unwrap()).unwrap();
+    fs::write(&app_bin, b"binary").unwrap();
+    let cli_link = local_bin.join("mrecall");
+    symlink(&app_bin, &cli_link).unwrap();
+
+    // Inspect plan
+    let plan = inspect_uninstall_plan(&mem_home, &paths).unwrap();
+    assert_eq!(plan.agents.len(), 1);
+    assert_eq!(plan.agents[0].agent, "claude");
+    assert!(plan.agents[0].mcp_config_path.is_some());
+    assert!(plan.agents[0].skill_path.is_some());
+    assert!(plan.agents[0].hook_config_path.is_some());
+    assert_eq!(plan.cli_paths, vec![cli_link.to_string_lossy().into_owned()]);
+    assert!(plan.watch_active);
+    assert!(plan.data_size_bytes > 0);
+
+    // Unsafe purge targets MUST fail before any mutation
+    for unsafe_path in [
+        PathBuf::from("/"),
+        fake_home.clone(),
+        PathBuf::from("/Users/alice"),
+        PathBuf::from("/tmp/shallow"),
+        tmp.path().join("mem-home/../mem-home"),
+    ] {
+        let bad_home = MemoryHome::from_path(unsafe_path);
+        let err = execute_uninstall(
+            &bad_home,
+            &paths,
+            &UninstallOptions {
+                purge_data_dir: true,
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("unsafe"), "unexpected error: {err}");
+    }
+    // Claude integration is still untouched because safety check ran first
+    assert!(paths.skill_target_path("claude").unwrap().exists());
+
+    // Default uninstall: removes integrations/symlink/watch, backs up, keeps DB & original sessions
+    let report = execute_uninstall(&mem_home, &paths, &UninstallOptions::default()).unwrap();
+    assert_eq!(report.agents_cleaned, vec!["claude"]);
+    assert!(!report.backups_created.is_empty());
+    assert_eq!(report.cli_links_removed, vec![cli_link.to_string_lossy().into_owned()]);
+    assert!(report.watch_disabled);
+    assert!(!report.data_purged);
+    assert!(!cli_link.exists());
+    assert!(app_bin.exists());
+    assert!(mem_home.db_path().exists());
+    assert!(!mem_home.load_config().unwrap().watch_enabled);
+    assert!(session_file.exists());
+    assert!(inspect_uninstall_plan(&mem_home, &paths).unwrap().agents.is_empty());
+
+    // Cargo target symlink must NOT be detected or removed
+    let cargo_bin = tmp.path().join("repo/target/release/mrecall");
+    fs::create_dir_all(cargo_bin.parent().unwrap()).unwrap();
+    fs::write(&cargo_bin, b"cargo-bin").unwrap();
+    symlink(&cargo_bin, &cli_link).unwrap();
+    assert!(inspect_uninstall_plan(&mem_home, &paths).unwrap().cli_paths.is_empty());
+
+    // Explicit purge_data_dir removes mem-home while keeping original session file
+    let purge_report = execute_uninstall(
+        &mem_home,
+        &paths,
+        &UninstallOptions {
+            remove_agent_integrations: false,
+            remove_cli_links: false,
+            disable_watch: false,
+            purge_data_dir: true,
+        },
+    )
+    .unwrap();
+    assert!(purge_report.data_purged);
+    assert!(!mem_home.root().exists());
+    assert!(session_file.exists());
+}
+
+#[test]
+fn parse_date_bound_and_search_sort_by_time() {
+    assert_eq!(parse_date_bound("2026-11-01", false), Some(1793491200));
+    assert_eq!(parse_date_bound("2026-11-01", true), Some(1793577599));
+    assert_eq!(
+        parse_date_bound("2026-11-01T12:30:00Z", false),
+        Some(1793536200)
+    );
+    assert_eq!(parse_date_bound("not-a-date", false), None);
+
+    let db = MemoryDb::open_in_memory().unwrap();
+    db.insert_events_batch(&[
+        memory_core::NewEvent {
+            event_uid: "st-old".into(),
+            source: "claude".into(),
+            session_id: "s-old".into(),
+            project: "proj".into(),
+            project_path: "/work/proj".into(),
+            title: "needleword".into(),
+            role: "user".into(),
+            content: "needleword needleword needleword".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-10-01T10:00:00Z".into(),
+            ts_epoch: 1790848800,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "st-new".into(),
+            source: "codex".into(),
+            session_id: "s-new".into(),
+            project: "proj".into(),
+            project_path: "/work/proj".into(),
+            title: "other".into(),
+            role: "user".into(),
+            content: "a much longer message containing needleword only once at the end".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-11-15T10:00:00Z".into(),
+            ts_epoch: 1794736800,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+    ])
+    .unwrap();
+
+    let by_rel = db
+        .search_events(&SearchQuery {
+            text: "needleword".into(),
+            sort_by_time: false,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(by_rel[0].session_id, "s-old");
+
+    let by_time = db
+        .search_events(&SearchQuery {
+            text: "needleword".into(),
+            sort_by_time: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(by_time[0].session_id, "s-new");
+}
+
+#[test]
+fn discover_by_needle_skips_noisy_dirs_and_matches_recent_logs() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+
+    let good = root.join(".customagent/sessions/chat.jsonl");
+    fs::create_dir_all(good.parent().unwrap()).unwrap();
+    fs::write(&good, "{\"role\":\"user\",\"content\":\"UniqueMarkerXYZ 中文线索\"}\n").unwrap();
+
+    let skip_git = root.join(".git/info.log");
+    fs::create_dir_all(skip_git.parent().unwrap()).unwrap();
+    fs::write(&skip_git, "UniqueMarkerXYZ").unwrap();
+
+    let skip_nm = root.join("node_modules/pkg/readme.md");
+    fs::create_dir_all(skip_nm.parent().unwrap()).unwrap();
+    fs::write(&skip_nm, "UniqueMarkerXYZ").unwrap();
+
+    let skip_mem = root.join(".memory-recall/export.json");
+    fs::create_dir_all(skip_mem.parent().unwrap()).unwrap();
+    fs::write(&skip_mem, "UniqueMarkerXYZ").unwrap();
+
+    let skip_ext = root.join("notes.txt");
+    fs::write(&skip_ext, "UniqueMarkerXYZ").unwrap();
+
+    let hits = discover_by_needle(root, "uniquemarkerxyz", 7, 10);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].source_hint, "customagent");
+    assert!(hits[0].path.ends_with("chat.jsonl"));
+    assert!(hits[0].snippet.contains("UniqueMarkerXYZ"));
 }

@@ -15,6 +15,17 @@ use crate::models::{
 };
 
 const HOOK_MARKER: &str = "memory-recall";
+const HOOK_EVENTS: &[&str] = &["SessionStart", "UserPromptSubmit", "Stop", "PreCompact"];
+const CODEX_MCP_SECTION: &str = "[mcp_servers.memory-recall]";
+
+pub(crate) const KNOWN_AGENTS: &[(&str, &str, bool)] = &[
+    ("claude", "Claude Code", true),
+    ("codex", "Codex CLI", true),
+    ("opencode", "OpenCode", false),
+    ("antigravity", "Antigravity", false),
+    ("dsh", "DSH", false),
+    ("zcode", "ZCode", true),
+];
 
 /// Injectable home-directory layout for agent detection, MCP config patching, skills, and hooks.
 #[derive(Debug, Clone)]
@@ -91,16 +102,7 @@ impl HomePaths {
 }
 
 pub fn detect_agents(paths: &HomePaths) -> Vec<AgentConnectStatus> {
-    let agents = [
-        ("claude", "Claude Code", true),
-        ("codex", "Codex CLI", true),
-        ("opencode", "OpenCode", false),
-        ("antigravity", "Antigravity", false),
-        ("dsh", "DSH", false),
-        ("zcode", "ZCode", true),
-    ];
-
-    agents
+    KNOWN_AGENTS
         .iter()
         .map(|&(id, display, hook_supported)| {
             let dir = paths.agent_dir(id).unwrap();
@@ -108,16 +110,7 @@ pub fn detect_agents(paths: &HomePaths) -> Vec<AgentConnectStatus> {
             let cfg_exists = cfg_path.exists();
             let detected = dir.exists() || cfg_exists;
             let (mcp_configured, configured_scope) = if cfg_exists {
-                let raw = fs::read_to_string(&cfg_path).unwrap_or_default();
-                let has_key = raw.contains("memory-recall");
-                let scope = if !has_key {
-                    None
-                } else if raw.contains("--project") {
-                    Some("project_scoped".to_string())
-                } else {
-                    Some("full_archive".to_string())
-                };
-                (has_key, scope)
+                inspect_mcp_config(&cfg_path, id)
             } else {
                 (false, None)
             };
@@ -125,8 +118,7 @@ pub fn detect_agents(paths: &HomePaths) -> Vec<AgentConnectStatus> {
                 paths
                     .hook_config_path(id)
                     .ok()
-                    .and_then(|p| fs::read_to_string(p).ok())
-                    .map(|raw| raw.contains(HOOK_MARKER))
+                    .map(|p| has_managed_hooks(&p))
                     .unwrap_or(false)
             } else {
                 false
@@ -338,18 +330,91 @@ pub fn install_skill(
     Ok(dst)
 }
 
+/// Surgically remove ONLY the `memory-recall` MCP server entry from an agent's config file,
+/// backing up first and preserving every other key/server. Returns the modified config path if
+/// an entry was removed, or `None` if absent.
+pub fn remove_mcp_config(
+    paths: &HomePaths,
+    backups_dir: &Path,
+    agent: &str,
+) -> Result<Option<PathBuf>> {
+    let (modified, _) = remove_mcp_config_inner(paths, Some(backups_dir), agent)?;
+    Ok(modified)
+}
+
+pub(crate) fn remove_mcp_config_inner(
+    paths: &HomePaths,
+    backups_dir: Option<&Path>,
+    agent: &str,
+) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+    let agent = normalize_agent(agent)?;
+    let cfg_path = paths.mcp_config_path(agent)?;
+    if !cfg_path.exists() {
+        return Ok((None, None));
+    }
+    let original = fs::read_to_string(&cfg_path)?;
+    let (updated, removed) = match agent {
+        "codex" => remove_codex_toml_section(&original),
+        "opencode" => remove_json_server_key(&original, "mcp")?,
+        _ => remove_json_server_key(&original, "mcpServers")?,
+    };
+    if !removed {
+        return Ok((None, None));
+    }
+    let backup = match backups_dir {
+        Some(dir) => backup_file(&cfg_path, dir, &format!("mcp-uninstall-{agent}"))?,
+        None => None,
+    };
+    atomic_write(&cfg_path, updated.as_bytes())?;
+    Ok((Some(cfg_path), backup))
+}
+
+/// Back up and remove `<agent>/skills/memory-recall/SKILL.md`, then delete the `memory-recall`
+/// directory if it is now empty. Returns the removed skill path if it existed.
+pub fn remove_skill(
+    paths: &HomePaths,
+    backups_dir: &Path,
+    agent: &str,
+) -> Result<Option<PathBuf>> {
+    let (removed, _) = remove_skill_inner(paths, Some(backups_dir), agent)?;
+    Ok(removed)
+}
+
+pub(crate) fn remove_skill_inner(
+    paths: &HomePaths,
+    backups_dir: Option<&Path>,
+    agent: &str,
+) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+    let agent = normalize_agent(agent)?;
+    let dst = paths.skill_target_path(agent)?;
+    if !dst.exists() {
+        return Ok((None, None));
+    }
+    let backup = match backups_dir {
+        Some(dir) => backup_file(&dst, dir, &format!("skill-uninstall-{agent}"))?,
+        None => None,
+    };
+    fs::remove_file(&dst)?;
+    if let Some(parent) = dst.parent() {
+        if parent.file_name().and_then(|n| n.to_str()) == Some(HOOK_MARKER) {
+            let is_empty = fs::read_dir(parent)
+                .map(|mut it| it.next().is_none())
+                .unwrap_or(false);
+            if is_empty {
+                let _ = fs::remove_dir(parent);
+            }
+        }
+    }
+    Ok((Some(dst), backup))
+}
+
 pub fn list_hooks(paths: &HomePaths) -> Vec<HookStatus> {
-    let items = [
-        ("claude", "Claude Code"),
-        ("codex", "Codex CLI"),
-        ("zcode", "ZCode"),
-    ];
-    items
+    KNOWN_AGENTS
         .iter()
-        .map(|&(id, display)| {
+        .filter(|&&(_, _, hook_supported)| hook_supported)
+        .map(|&(id, display, _)| {
             let p = paths.hook_config_path(id).unwrap();
-            let raw = fs::read_to_string(&p).unwrap_or_default();
-            let installed = raw.contains(HOOK_MARKER);
+            let installed = has_managed_hooks(&p);
             HookStatus {
                 agent: id.to_string(),
                 display_name: display.to_string(),
@@ -362,8 +427,15 @@ pub fn list_hooks(paths: &HomePaths) -> Vec<HookStatus> {
         .collect()
 }
 
-/// Format a hook command string, quoting executable paths that contain whitespace or quotes.
+/// Format a hook command string for `session-start`, quoting executable paths that contain
+/// whitespace or quotes.
 pub fn format_hook_command(binary_path: &str) -> String {
+    format_hook_command_for(binary_path, "session-start")
+}
+
+/// Format a hook command string for a specific `mrecall hook <subcommand>`, quoting executable
+/// paths that contain whitespace or quotes.
+pub fn format_hook_command_for(binary_path: &str, hook_subcmd: &str) -> String {
     let trimmed = binary_path.trim();
     let bin = if trimmed.is_empty() {
         "mrecall"
@@ -373,9 +445,9 @@ pub fn format_hook_command(binary_path: &str) -> String {
     let already_quoted = bin.len() >= 2 && bin.starts_with('"') && bin.ends_with('"');
     if !already_quoted && (bin.chars().any(char::is_whitespace) || bin.contains('"')) {
         let escaped = bin.replace('"', "\\\"");
-        format!("\"{escaped}\" hook session-start")
+        format!("\"{escaped}\" hook {hook_subcmd}")
     } else {
-        format!("{bin} hook session-start")
+        format!("{bin} hook {hook_subcmd}")
     }
 }
 
@@ -399,8 +471,38 @@ pub fn set_hook_enabled_with_bin(
     enabled: bool,
     binary_path: &str,
 ) -> Result<HookStatus> {
+    set_hook_enabled_with_options(paths, backups_dir, agent, enabled, binary_path, false)
+}
+
+/// Install or remove memory-recall hooks with explicit binary path and optional
+/// `UserPromptSubmit` auto-recall hook (`mrecall hook user-prompt-submit`).
+///
+/// When `enabled == false`, strips only `memory-recall`-managed entries across all hook events
+/// (`SessionStart`, `UserPromptSubmit`, `Stop`, `PreCompact`) without touching unrelated hooks.
+pub fn set_hook_enabled_with_options(
+    paths: &HomePaths,
+    backups_dir: &Path,
+    agent: &str,
+    enabled: bool,
+    binary_path: &str,
+    include_prompt_recall: bool,
+) -> Result<HookStatus> {
     let agent = normalize_agent(agent)?;
     let cfg_path = paths.hook_config_path(agent)?;
+    let display = agent_display_name(agent);
+
+    if !enabled {
+        let _ = remove_all_hooks_inner(paths, Some(backups_dir), agent)?;
+        return Ok(HookStatus {
+            agent: agent.to_string(),
+            display_name: display.to_string(),
+            supported: true,
+            config_path: cfg_path.to_string_lossy().into_owned(),
+            installed: false,
+            enabled: false,
+        });
+    }
+
     let original = if cfg_path.exists() {
         fs::read_to_string(&cfg_path)?
     } else {
@@ -417,24 +519,36 @@ pub fn set_hook_enabled_with_bin(
         .as_object_mut()
         .ok_or_else(|| MemoryError::Config("hooks field must be a JSON object".into()))?;
 
-    let event_key = "SessionStart";
-    let hook_cmd = format_hook_command(binary_path);
+    // Strip any existing managed entries across all hook events first so toggling options is clean.
+    strip_managed_hooks_from_obj(hooks_obj);
 
-    let arr = hooks_obj
-        .entry(event_key)
+    let session_start_cmd = format_hook_command_for(binary_path, "session-start");
+    let session_arr = hooks_obj
+        .entry("SessionStart")
         .or_insert_with(|| Value::Array(Vec::new()))
         .as_array_mut()
-        .ok_or_else(|| MemoryError::Config(format!("hooks.{event_key} must be an array")))?;
+        .ok_or_else(|| MemoryError::Config("hooks.SessionStart must be an array".into()))?;
+    session_arr.push(json!({
+        "matcher": "",
+        "hooks": [{
+            "type": "command",
+            "command": session_start_cmd,
+            "_managed_by": HOOK_MARKER
+        }]
+    }));
 
-    // Remove only our own hook entries while leaving every other hook untouched.
-    arr.retain(|entry| !entry.to_string().contains(HOOK_MARKER));
-
-    if enabled {
-        arr.push(json!({
+    if include_prompt_recall {
+        let prompt_cmd = format_hook_command_for(binary_path, "user-prompt-submit");
+        let prompt_arr = hooks_obj
+            .entry("UserPromptSubmit")
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .ok_or_else(|| MemoryError::Config("hooks.UserPromptSubmit must be an array".into()))?;
+        prompt_arr.push(json!({
             "matcher": "",
             "hooks": [{
                 "type": "command",
-                "command": hook_cmd,
+                "command": prompt_cmd,
                 "_managed_by": HOOK_MARKER
             }]
         }));
@@ -444,20 +558,242 @@ pub fn set_hook_enabled_with_bin(
     let updated = format!("{}\n", serde_json::to_string_pretty(&doc)?);
     atomic_write(&cfg_path, updated.as_bytes())?;
 
-    let display = match agent {
-        "claude" => "Claude Code",
-        "codex" => "Codex CLI",
-        "zcode" => "ZCode",
-        other => other,
-    };
     Ok(HookStatus {
         agent: agent.to_string(),
         display_name: display.to_string(),
         supported: true,
         config_path: cfg_path.to_string_lossy().into_owned(),
-        installed: enabled,
-        enabled,
+        installed: true,
+        enabled: true,
     })
+}
+
+pub(crate) fn remove_all_hooks_inner(
+    paths: &HomePaths,
+    backups_dir: Option<&Path>,
+    agent: &str,
+) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+    let agent = normalize_agent(agent)?;
+    let cfg_path = paths.hook_config_path(agent)?;
+    if !cfg_path.exists() {
+        return Ok((None, None));
+    }
+    let original = fs::read_to_string(&cfg_path)?;
+    let mut doc: Value = serde_json::from_str(&original)
+        .map_err(|e| MemoryError::Config(format!("invalid json in {}: {e}", cfg_path.display())))?;
+    let Some(root) = doc.as_object_mut() else {
+        return Ok((None, None));
+    };
+    let Some(hooks_obj) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return Ok((None, None));
+    };
+    let removed = strip_managed_hooks_from_obj(hooks_obj);
+    if !removed {
+        return Ok((None, None));
+    }
+    if hooks_obj.is_empty() {
+        root.remove("hooks");
+    }
+    let backup = match backups_dir {
+        Some(dir) => backup_file(&cfg_path, dir, &format!("hook-{agent}"))?,
+        None => None,
+    };
+    let updated = format!("{}\n", serde_json::to_string_pretty(&doc)?);
+    atomic_write(&cfg_path, updated.as_bytes())?;
+    Ok((Some(cfg_path), backup))
+}
+
+fn is_managed_hook_entry(entry: &Value) -> bool {
+    if entry.get("_managed_by").and_then(Value::as_str) == Some(HOOK_MARKER) {
+        return true;
+    }
+    if let Some(arr) = entry.get("hooks").and_then(Value::as_array) {
+        if arr.iter().any(|h| {
+            h.get("_managed_by").and_then(Value::as_str) == Some(HOOK_MARKER)
+                || h.get("command")
+                    .and_then(Value::as_str)
+                    .map(|c| c.contains(HOOK_MARKER) || c.contains("mrecall hook "))
+                    .unwrap_or(false)
+        }) {
+            return true;
+        }
+    }
+    entry.to_string().contains(HOOK_MARKER)
+}
+
+fn strip_managed_hooks_from_obj(hooks_obj: &mut Map<String, Value>) -> bool {
+    let mut removed_any = false;
+    for &event_key in HOOK_EVENTS {
+        let mut became_empty = false;
+        if let Some(arr) = hooks_obj.get_mut(event_key).and_then(Value::as_array_mut) {
+            let before = arr.len();
+            arr.retain(|entry| !is_managed_hook_entry(entry));
+            if arr.len() < before {
+                removed_any = true;
+                became_empty = arr.is_empty();
+            }
+        }
+        if became_empty {
+            hooks_obj.remove(event_key);
+        }
+    }
+    removed_any
+}
+
+pub(crate) fn has_managed_hooks(cfg_path: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(cfg_path) else {
+        return false;
+    };
+    let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    let Some(hooks_obj) = doc.get("hooks").and_then(Value::as_object) else {
+        return false;
+    };
+    HOOK_EVENTS.iter().any(|&event_key| {
+        hooks_obj
+            .get(event_key)
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().any(is_managed_hook_entry))
+            .unwrap_or(false)
+    })
+}
+
+pub(crate) fn has_mcp_config(cfg_path: &Path, agent: &str) -> bool {
+    inspect_mcp_config(cfg_path, agent).0
+}
+
+fn inspect_mcp_config(cfg_path: &Path, agent: &str) -> (bool, Option<String>) {
+    let Ok(raw) = fs::read_to_string(cfg_path) else {
+        return (false, None);
+    };
+    match agent {
+        "codex" => {
+            let mut in_section = false;
+            let mut found = false;
+            let mut project_scoped = false;
+            for line in raw.lines() {
+                let trimmed = line.trim();
+                if is_codex_memory_recall_header(trimmed) {
+                    in_section = true;
+                    found = true;
+                    continue;
+                }
+                if in_section && trimmed.starts_with('[') && trimmed.ends_with(']') {
+                    in_section = false;
+                }
+                if in_section && trimmed.contains("--project") {
+                    project_scoped = true;
+                }
+            }
+            let scope = found.then(|| {
+                if project_scoped {
+                    "project_scoped".to_string()
+                } else {
+                    "full_archive".to_string()
+                }
+            });
+            (found, scope)
+        }
+        "opencode" => inspect_json_mcp_config(&raw, "mcp"),
+        _ => inspect_json_mcp_config(&raw, "mcpServers"),
+    }
+}
+
+fn inspect_json_mcp_config(raw: &str, container_key: &str) -> (bool, Option<String>) {
+    let Ok(doc) = serde_json::from_str::<Value>(raw) else {
+        return (false, None);
+    };
+    let Some(entry) = doc
+        .get(container_key)
+        .and_then(Value::as_object)
+        .and_then(|m| m.get(HOOK_MARKER))
+    else {
+        return (false, None);
+    };
+    let project_scoped = entry.to_string().contains("--project");
+    let scope = if project_scoped {
+        "project_scoped".to_string()
+    } else {
+        "full_archive".to_string()
+    };
+    (true, Some(scope))
+}
+
+fn remove_json_server_key(original: &str, container_key: &str) -> Result<(String, bool)> {
+    let mut doc: Value = serde_json::from_str(original)
+        .map_err(|e| MemoryError::Config(format!("invalid JSON config: {e}")))?;
+    let Some(root) = doc.as_object_mut() else {
+        return Ok((original.to_string(), false));
+    };
+    let Some(servers) = root.get_mut(container_key).and_then(Value::as_object_mut) else {
+        return Ok((original.to_string(), false));
+    };
+    if servers.remove(HOOK_MARKER).is_none() {
+        return Ok((original.to_string(), false));
+    }
+    Ok((format!("{}\n", serde_json::to_string_pretty(&doc)?), true))
+}
+
+fn is_codex_memory_recall_header(trimmed: &str) -> bool {
+    trimmed == CODEX_MCP_SECTION
+        || (trimmed.starts_with("[mcp_servers.memory-recall.") && trimmed.ends_with(']'))
+}
+
+fn remove_codex_toml_section(original: &str) -> (String, bool) {
+    let mut out_lines: Vec<&str> = Vec::new();
+    let mut skipping = false;
+    let mut removed = false;
+    let mut just_exited_removed = false;
+
+    for line in original.lines() {
+        let trimmed = line.trim();
+        if is_codex_memory_recall_header(trimmed) {
+            skipping = true;
+            removed = true;
+            just_exited_removed = false;
+            continue;
+        }
+        if skipping && trimmed.starts_with('[') && trimmed.ends_with(']') {
+            skipping = false;
+            just_exited_removed = true;
+        }
+        if skipping {
+            continue;
+        }
+        if just_exited_removed
+            && trimmed.is_empty()
+            && out_lines.last().map(|l| l.trim().is_empty()).unwrap_or(true)
+        {
+            just_exited_removed = false;
+            continue;
+        }
+        if !trimmed.is_empty() {
+            just_exited_removed = false;
+        }
+        out_lines.push(line);
+    }
+
+    if !removed {
+        return (original.to_string(), false);
+    }
+    while out_lines.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+        out_lines.pop();
+    }
+    let result = if out_lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", out_lines.join("\n"))
+    };
+    (result, true)
+}
+
+fn agent_display_name(agent: &str) -> &str {
+    KNOWN_AGENTS
+        .iter()
+        .find(|&&(id, _, _)| id == agent)
+        .map(|&(_, display, _)| display)
+        .unwrap_or(agent)
 }
 
 fn patch_mcp_servers_json(original: &str, binary_path: &str, args: &[String]) -> Result<String> {

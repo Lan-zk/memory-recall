@@ -148,6 +148,8 @@ pub struct SearchQuery {
     pub until_epoch: Option<i64>,
     pub include_private: bool,
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub sort_by_time: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,4 +1,4 @@
-use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
 
 /// UTF-8 char-boundary-safe truncation. Never byte-slices CJK or emoji.
 pub fn truncate_chars(input: &str, max_chars: usize) -> String {
@@ -386,4 +386,27 @@ pub fn epoch_to_iso_and_secs(raw: i64) -> (String, i64) {
 pub fn now_iso_and_epoch() -> (String, i64) {
     let now = Utc::now();
     (now.to_rfc3339(), now.timestamp())
+}
+
+/// Parse a `YYYY-MM-DD` date or RFC3339 timestamp into a UTC unix epoch second bound.
+///
+/// For `YYYY-MM-DD`, `end_of_day = false` returns `00:00:00Z` and `end_of_day = true` returns
+/// `23:59:59Z`. RFC3339 timestamps are returned as-is.
+pub fn parse_date_bound(s: &str, end_of_day: bool) -> Option<i64> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.timestamp());
+    }
+    if let Ok(date) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        let ndt = if end_of_day {
+            date.and_hms_opt(23, 59, 59)?
+        } else {
+            date.and_hms_opt(0, 0, 0)?
+        };
+        return Some(Utc.from_utc_datetime(&ndt).timestamp());
+    }
+    None
 }

@@ -50,7 +50,24 @@ pub fn build_cli() -> Command {
                         .help("Debounce interval in milliseconds"),
                 ),
         )
-        .subcommand(Command::new("discover").about("Discover local agent session roots and connect status"))
+        .subcommand(
+            Command::new("discover")
+                .about("Discover local agent session roots, connect status, or unknown logs by phrase")
+                .arg(
+                    Arg::new("needle")
+                        .long("needle")
+                        .value_name("PHRASE")
+                        .help("Search local files modified recently for a unique phrase"),
+                )
+                .arg(
+                    Arg::new("days")
+                        .long("days")
+                        .value_name("N")
+                        .value_parser(clap::value_parser!(u64))
+                        .default_value("7")
+                        .help("Maximum file age in days when using --needle"),
+                ),
+        )
         .subcommand(
             Command::new("register")
                 .about("Register a custom JSON/JSONL session source")
@@ -113,6 +130,26 @@ pub fn build_cli() -> Command {
                 .arg(Arg::new("source").long("source").value_name("SOURCE"))
                 .arg(Arg::new("role").long("role").value_name("ROLE"))
                 .arg(
+                    Arg::new("since")
+                        .long("since")
+                        .value_name("DATE")
+                        .help("Filter events on/after YYYY-MM-DD or RFC3339 timestamp"),
+                )
+                .arg(
+                    Arg::new("until")
+                        .long("until")
+                        .value_name("DATE")
+                        .help("Filter events on/before YYYY-MM-DD or RFC3339 timestamp"),
+                )
+                .arg(
+                    Arg::new("sort")
+                        .long("sort")
+                        .value_name("MODE")
+                        .default_value("relevance")
+                        .value_parser(["relevance", "time"])
+                        .help("Sort by relevance (BM25) or newest timestamp"),
+                )
+                .arg(
                     Arg::new("limit")
                         .long("limit")
                         .short('n')
@@ -126,13 +163,51 @@ pub fn build_cli() -> Command {
                         .action(ArgAction::SetTrue),
                 ),
         )
-        .subcommand(Command::new("overview").about("Show archive stats, sources, projects, and recent sessions"))
+        .subcommand(
+            Command::new("overview")
+                .about("Show archive stats, sources, projects, and recent sessions")
+                .arg(
+                    Arg::new("since")
+                        .long("since")
+                        .value_name("DATE")
+                        .help("Filter recent sessions on/after YYYY-MM-DD or RFC3339 timestamp"),
+                )
+                .arg(
+                    Arg::new("until")
+                        .long("until")
+                        .value_name("DATE")
+                        .help("Filter recent sessions on/before YYYY-MM-DD or RFC3339 timestamp"),
+                )
+                .arg(Arg::new("source").long("source").value_name("SRC"))
+                .arg(
+                    Arg::new("limit")
+                        .long("limit")
+                        .short('n')
+                        .value_name("N")
+                        .value_parser(clap::value_parser!(usize))
+                        .default_value("20"),
+                )
+                .arg(
+                    Arg::new("include-subagents")
+                        .long("include-subagents")
+                        .action(ArgAction::SetTrue)
+                        .help("Include subagent sessions (sess_subagent_* / agent-*)"),
+                ),
+        )
         .subcommand(
             Command::new("session")
                 .about("Inspect a session's turns or list recent sessions")
                 .args_conflicts_with_subcommands(true)
                 .arg(Arg::new("session_id").value_name("SESSION_ID"))
                 .arg(Arg::new("query").long("query").value_name("FILTER"))
+                .arg(
+                    Arg::new("around")
+                        .long("around")
+                        .value_name("N")
+                        .value_parser(clap::value_parser!(usize))
+                        .default_value("0")
+                        .help("Include N neighboring turns before/after each --query match"),
+                )
                 .arg(
                     Arg::new("offset")
                         .long("offset")
@@ -422,6 +497,10 @@ pub fn build_cli() -> Command {
                 .about("Agent lifecycle hook handlers (reads optional JSON payload on stdin)")
                 .subcommand_required(true)
                 .subcommand(Command::new("session-start").about("Load compact project context on session start"))
+                .subcommand(
+                    Command::new("user-prompt-submit")
+                        .about("Extract keywords from user prompt and emit compact project-scoped recall hits"),
+                )
                 .subcommand(Command::new("stop").about("Run quiet incremental sync on session stop"))
                 .subcommand(Command::new("compact").about("Emit compact L0 + active handoff reminder on compaction")),
         )
@@ -435,9 +514,43 @@ pub fn build_cli() -> Command {
                         .help("Agent name (claude, codex, zcode, or all)"),
                 )
                 .arg(
+                    Arg::new("with-prompt-recall")
+                        .long("with-prompt-recall")
+                        .action(ArgAction::SetTrue)
+                        .help("Also install the optional UserPromptSubmit auto-recall hook"),
+                )
+                .arg(
                     Arg::new("disable")
                         .long("disable")
                         .action(ArgAction::SetTrue),
+                ),
+        )
+        .subcommand(
+            Command::new("uninstall")
+                .about("Cleanly remove memory-recall agent integrations, CLI links, and optionally data")
+                .arg(
+                    Arg::new("dry-run")
+                        .long("dry-run")
+                        .action(ArgAction::SetTrue)
+                        .help("Preview what would be removed without mutating anything (default without --yes)"),
+                )
+                .arg(
+                    Arg::new("yes")
+                        .long("yes")
+                        .action(ArgAction::SetTrue)
+                        .help("Execute uninstall actions"),
+                )
+                .arg(
+                    Arg::new("keep-cli")
+                        .long("keep-cli")
+                        .action(ArgAction::SetTrue)
+                        .help("Do not remove CLI symlinks or Windows User PATH entries"),
+                )
+                .arg(
+                    Arg::new("purge-data")
+                        .long("purge-data")
+                        .action(ArgAction::SetTrue)
+                        .help("Also delete the MEMORY_RECALL_HOME archive directory (irreversible)"),
                 ),
         )
         .subcommand(

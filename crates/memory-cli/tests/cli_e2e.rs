@@ -364,3 +364,181 @@ fn cli_end_to_end_isolated_home() {
     let ctx_resp: Value = serde_json::from_str(mcp_lines[1]).unwrap();
     assert_eq!(ctx_resp["result"]["isError"], false);
 }
+
+#[test]
+fn cli_parity_and_uninstall_e2e() {
+    let fake_home = TempDir::new().expect("fake home");
+    let mem_home_root = TempDir::new().expect("mem home");
+    let mem_home_dir = mem_home_root.path().join("memory-recall-data");
+    fs::create_dir_all(&mem_home_dir).unwrap();
+    let repo_dir = fake_home.path().join("parity-app");
+    fs::create_dir_all(&repo_dir).unwrap();
+    fs::create_dir_all(fake_home.path().join(".claude")).unwrap();
+
+    let run = |args: &[&str]| -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_mrecall"))
+            .env("HOME", fake_home.path())
+            .env("USERPROFILE", fake_home.path())
+            .env("MEMORY_RECALL_HOME", &mem_home_dir)
+            .arg("--home")
+            .arg(&mem_home_dir)
+            .args(args)
+            .arg("--json")
+            .output()
+            .expect("run mrecall");
+        assert!(
+            out.status.success(),
+            "mrecall {:?} failed: stdout={} stderr={}",
+            args,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).expect("valid json")
+    };
+
+    // Import dated sessions including subagent sessions and multi-turn session
+    let jsonl = fake_home.path().join("parity.jsonl");
+    fs::write(
+        &jsonl,
+        concat!(
+            r#"{"session_id":"s-oct","project":"parity-app","project_path":"/work/parity-app","title":"alphaword","role":"user","content":"alphaword alphaword alphaword","ts":"2026-10-05T10:00:00Z"}"#, "\n",
+            r#"{"session_id":"s-nov","project":"parity-app","project_path":"/work/parity-app","title":"November Work","role":"user","content":"turn zero setup","ts":"2026-11-10T10:00:00Z"}"#, "\n",
+            r#"{"session_id":"s-nov","project":"parity-app","project_path":"/work/parity-app","title":"November Work","role":"assistant","content":"turn one 分页报错 alphaword","ts":"2026-11-10T10:01:00Z"}"#, "\n",
+            r#"{"session_id":"s-nov","project":"parity-app","project_path":"/work/parity-app","title":"November Work","role":"user","content":"turn two follow up","ts":"2026-11-10T10:02:00Z"}"#, "\n",
+            r#"{"session_id":"s-nov","project":"parity-app","project_path":"/work/parity-app","title":"November Work","role":"assistant","content":"turn three done","ts":"2026-11-10T10:03:00Z"}"#, "\n",
+            r#"{"session_id":"sess_subagent_1","project":"parity-app","project_path":"/work/parity-app","title":"Subagent task","role":"user","content":"subagent one","ts":"2026-11-12T10:00:00Z"}"#, "\n",
+            r#"{"session_id":"agent-worker-2","project":"parity-app","project_path":"/work/parity-app","title":"Agent worker","role":"user","content":"subagent two","ts":"2026-11-13T10:00:00Z"}"#, "\n",
+        ),
+    )
+    .unwrap();
+    let imp = run(&["import", jsonl.to_str().unwrap(), "--source", "claude"]);
+    assert_eq!(imp["events_inserted"], 7);
+
+    // search --since / --until / --sort time
+    let hits_rel = run(&["--project", "parity-app", "search", "alphaword", "--sort", "relevance"]);
+    assert_eq!(hits_rel[0]["session_id"], "s-oct");
+    let hits_time = run(&["--project", "parity-app", "search", "alphaword", "--sort", "time"]);
+    assert_eq!(hits_time[0]["session_id"], "s-nov");
+    let hits_range = run(&[
+        "--project",
+        "parity-app",
+        "search",
+        "alphaword",
+        "--since",
+        "2026-11-01",
+        "--until",
+        "2026-11-30",
+    ]);
+    assert_eq!(hits_range.as_array().unwrap().len(), 1);
+    assert_eq!(hits_range[0]["session_id"], "s-nov");
+
+    // overview date filter + subagent filtering
+    let ov_default = run(&["overview", "--since", "2026-11-01", "--until", "2026-11-30", "--source", "claude", "--limit", "10"]);
+    let default_ids: Vec<&str> = ov_default["recent_sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["session_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(default_ids, vec!["s-nov"]);
+
+    let ov_sub = run(&["overview", "--since", "2026-11-01", "--until", "2026-11-30", "--include-subagents", "--limit", "10"]);
+    assert_eq!(ov_sub["recent_sessions"].as_array().unwrap().len(), 3);
+
+    // session --query --around 1
+    let detail = run(&["session", "s-nov", "--query", "分页报错", "--around", "1"]);
+    let events = detail["detail"]["events"].as_array().unwrap();
+    assert_eq!(events.len(), 3);
+    assert!(events[0]["content"].as_str().unwrap().contains("turn zero"));
+    assert!(events[1]["content"].as_str().unwrap().contains("turn one"));
+    assert!(events[2]["content"].as_str().unwrap().contains("turn two"));
+
+    // discover --needle
+    let unknown_log = fake_home.path().join(".mysteryagent/logs/session.log");
+    fs::create_dir_all(unknown_log.parent().unwrap()).unwrap();
+    fs::write(&unknown_log, "Some debug line with SecretNeedle7890 inside").unwrap();
+    let disc = run(&["discover", "--needle", "SecretNeedle7890", "--days", "7"]);
+    assert_eq!(disc["matches"].as_array().unwrap().len(), 1);
+    assert_eq!(disc["matches"][0]["source_hint"], "mysteryagent");
+
+    // install-hooks --with-prompt-recall (preserving unrelated hook)
+    let claude_settings = fake_home.path().join(".claude/settings.json");
+    fs::write(
+        &claude_settings,
+        r#"{"hooks":{"SessionStart":[{"matcher":"","hooks":[{"type":"command","command":"echo keep-me"}]}]}}"#,
+    )
+    .unwrap();
+    run(&["install-hooks", "--agent", "claude", "--with-prompt-recall"]);
+    let settings_json: Value = serde_json::from_str(&fs::read_to_string(&claude_settings).unwrap()).unwrap();
+    assert_eq!(settings_json["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
+    assert_eq!(settings_json["hooks"]["UserPromptSubmit"].as_array().unwrap().len(), 1);
+
+    // hook user-prompt-submit
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mrecall"))
+        .env("HOME", fake_home.path())
+        .env("USERPROFILE", fake_home.path())
+        .env("MEMORY_RECALL_HOME", &mem_home_dir)
+        .args(["--home", mem_home_dir.to_str().unwrap(), "hook", "user-prompt-submit"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(
+            json!({ "cwd": repo_dir, "prompt": "上次那个分页报错怎么修" })
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let hook_res: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(hook_res["hook"], "user-prompt-submit");
+    assert_eq!(hook_res["project"], "parity-app");
+    assert!(hook_res["hits"].as_array().unwrap().len() >= 1);
+    assert!(hook_res["reminder"].as_str().unwrap().contains("s-nov"));
+    assert!(hook_res["reminder"].as_str().unwrap().contains("overview"));
+
+    // Setup MCP (with unrelated server) + Skill + original session file for uninstall test
+    let claude_cfg = fake_home.path().join(".claude.json");
+    fs::write(
+        &claude_cfg,
+        r#"{"mcpServers":{"other":{"command":"echo","args":["ok"]}}}"#,
+    )
+    .unwrap();
+    run(&["connect", "apply", "--agent", "claude", "--scope", "full"]);
+    let skill_src = fake_home.path().join("SKILL.md");
+    fs::write(&skill_src, "# demo\n").unwrap();
+    run(&["connect", "install-skill", "--agent", "claude", "--skill", skill_src.to_str().unwrap()]);
+    let orig_session = fake_home.path().join(".claude/projects/parity-app/real.jsonl");
+    fs::create_dir_all(orig_session.parent().unwrap()).unwrap();
+    fs::write(&orig_session, "{\"role\":\"user\",\"content\":\"never delete\"}\n").unwrap();
+
+    // uninstall without --yes is strictly dry-run
+    let dry = run(&["uninstall"]);
+    assert_eq!(dry["agents"].as_array().unwrap().len(), 1);
+    assert!(fake_home.path().join(".claude/skills/memory-recall/SKILL.md").exists());
+
+    // uninstall --yes cleans integrations while preserving unrelated MCP/hooks, DB, and original sessions
+    let rep = run(&["uninstall", "--yes"]);
+    assert_eq!(rep["agents_cleaned"], json!(["claude"]));
+    assert_eq!(rep["data_purged"], false);
+    assert!(mem_home_dir.join("memory.db").exists());
+    assert!(orig_session.exists());
+    assert!(!fake_home.path().join(".claude/skills/memory-recall/SKILL.md").exists());
+    let cfg_after: Value = serde_json::from_str(&fs::read_to_string(&claude_cfg).unwrap()).unwrap();
+    assert!(cfg_after["mcpServers"]["other"].is_object());
+    assert!(cfg_after["mcpServers"].get("memory-recall").is_none());
+    let hooks_after: Value = serde_json::from_str(&fs::read_to_string(&claude_settings).unwrap()).unwrap();
+    assert_eq!(hooks_after["hooks"]["SessionStart"].as_array().unwrap().len(), 1);
+    assert!(hooks_after["hooks"].get("UserPromptSubmit").is_none());
+
+    // uninstall --yes --purge-data deletes isolated mem_home_dir only
+    let purge = run(&["uninstall", "--yes", "--purge-data"]);
+    assert_eq!(purge["data_purged"], true);
+    assert!(!mem_home_dir.exists());
+    assert!(orig_session.exists());
+}
