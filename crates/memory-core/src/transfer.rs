@@ -30,7 +30,7 @@ pub struct TargetRoots {
 
 impl TargetRoots {
     pub fn default_local() -> Self {
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let home = crate::config::resolve_user_home_dir().unwrap_or_else(|| PathBuf::from("."));
         Self {
             claude_root: home.join(".claude"),
             codex_root: home.join(".codex"),

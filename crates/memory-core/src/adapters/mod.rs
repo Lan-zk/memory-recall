@@ -88,7 +88,7 @@ pub(crate) fn default_opencode_db_path(home: &Path) -> PathBuf {
 
 impl AdapterRoots {
     pub fn default_local() -> Self {
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let home = crate::config::resolve_user_home_dir().unwrap_or_else(|| PathBuf::from("."));
         Self {
             claude_projects_dir: home.join(".claude/projects"),
             codex_sessions_dir: home.join(".codex/sessions"),

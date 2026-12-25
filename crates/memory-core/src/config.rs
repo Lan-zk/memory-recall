@@ -101,6 +101,31 @@ pub struct MemoryHome {
     root: PathBuf,
 }
 
+/// Resolve the user home directory, honoring `USERPROFILE` on Windows.
+///
+/// `dirs::home_dir()` calls `SHGetKnownFolderPath(FOLDERID_Profile)` on Windows,
+/// which ignores environment overrides used by isolated CLI tests and sandboxed runs.
+pub(crate) fn resolve_user_home_dir() -> Option<PathBuf> {
+    resolve_user_home_dir_from(
+        cfg!(windows),
+        std::env::var_os("USERPROFILE").map(PathBuf::from),
+        dirs::home_dir(),
+    )
+}
+
+fn resolve_user_home_dir_from(
+    is_windows: bool,
+    userprofile: Option<PathBuf>,
+    os_home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if is_windows {
+        if let Some(p) = userprofile.filter(|p| !p.as_os_str().is_empty()) {
+            return Some(p);
+        }
+    }
+    os_home
+}
+
 impl MemoryHome {
     /// Resolve `MEMORY_RECALL_HOME` if set and non-empty, otherwise `~/.memory-recall`.
     pub fn resolve() -> Result<Self> {
@@ -112,7 +137,7 @@ impl MemoryHome {
                 });
             }
         }
-        let home = dirs::home_dir()
+        let home = resolve_user_home_dir()
             .ok_or_else(|| MemoryError::Config("cannot determine user home directory".into()))?;
         Ok(Self {
             root: home.join(".memory-recall"),
@@ -202,4 +227,26 @@ pub fn backup_file(src: &Path, backups_dir: &Path, label: &str) -> Result<Option
     let dst = backups_dir.join(format!("{ts}-{safe_label}-{short_id}-{base}"));
     fs::copy(src, &dst)?;
     Ok(Some(dst))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_user_home_dir_honors_non_empty_userprofile_on_windows() {
+        let os_home = Some(PathBuf::from("/real/home"));
+        assert_eq!(
+            resolve_user_home_dir_from(true, Some(PathBuf::from("/fake/profile")), os_home.clone()),
+            Some(PathBuf::from("/fake/profile"))
+        );
+        assert_eq!(
+            resolve_user_home_dir_from(true, Some(PathBuf::from("")), os_home.clone()),
+            os_home
+        );
+        assert_eq!(
+            resolve_user_home_dir_from(false, Some(PathBuf::from("/fake/profile")), os_home.clone()),
+            os_home
+        );
+    }
 }

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Map, Value};
 use similar::TextDiff;
 
-use crate::config::{atomic_write, backup_file};
+use crate::config::{atomic_write, backup_file, resolve_user_home_dir};
 use crate::error::{MemoryError, Result};
 use crate::models::{
     AgentConnectStatus, ConfigApplyResult, ConfigPatchPreview, ConnectScope, HookStatus,
@@ -25,7 +25,7 @@ pub struct HomePaths {
 impl HomePaths {
     pub fn default_local() -> Self {
         Self {
-            home_dir: dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
+            home_dir: resolve_user_home_dir().unwrap_or_else(|| PathBuf::from(".")),
         }
     }
 

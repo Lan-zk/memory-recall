@@ -8,6 +8,7 @@ use tempfile::TempDir;
 fn mrecall_cmd(home_dir: &TempDir, mem_home: &TempDir) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mrecall"));
     cmd.env("HOME", home_dir.path())
+        .env("USERPROFILE", home_dir.path())
         .env("MEMORY_RECALL_HOME", mem_home.path())
         .arg("--home")
         .arg(mem_home.path());
@@ -309,7 +310,7 @@ fn cli_end_to_end_isolated_home() {
         .stdin
         .as_mut()
         .unwrap()
-        .write_all(format!(r#"{{"cwd":"{}"}}"#, repo_dir.display()).as_bytes())
+        .write_all(json!({ "cwd": repo_dir }).to_string().as_bytes())
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
