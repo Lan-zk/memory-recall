@@ -117,11 +117,15 @@ pub fn render_organize_modal(
         .id("organize-backdrop")
         .absolute()
         .inset_0()
+        .occlude()
         .bg(rgba(pal().bg_backdrop))
         .flex()
         .items_center()
         .justify_center()
         .p(px(18.))
+        .on_scroll(|_, _, cx| {
+            cx.stop_propagation();
+        })
         .on_click(cx.listener(move |this, _, _, cx| {
             if !is_running {
                 this.close_organize_modal(cx);
@@ -130,6 +134,7 @@ pub fn render_organize_modal(
         .child(
             v_flex()
                 .id("organize-panel")
+                .occlude()
                 .w(px(700.))
                 .max_w_full()
                 .max_h(px(max_modal_h))
@@ -139,6 +144,9 @@ pub fn render_organize_modal(
                 .rounded(px(14.))
                 .shadow(modal_shadow())
                 .overflow_hidden()
+                .on_scroll(|_, _, cx| {
+                    cx.stop_propagation();
+                })
                 .on_click(|_, _, cx| {
                     cx.stop_propagation();
                 })

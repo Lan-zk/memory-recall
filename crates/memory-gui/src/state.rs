@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use memory_core::{
     is_noise_project_path, AgentConnectStatus, AppConfig, AutoOrganizeMode, CacheTelemetrySummary,
     CliAgentInfo, ConfigPatchPreview, ConnectScope, DailyOrganizeUsage, EventRecord,
-    McpTraceRecord, MemoryRecord, NativeMemoryRecord, OrganizeRunRecord, OrganizeStage,
+    MemoryRecord, NativeMemoryRecord, OrganizeRunRecord, OrganizeStage,
     OverviewStats, ProjectDeltaCandidate, ProjectSummary, RegisteredSourceRecord, SessionDetail,
-    SessionRecord, SourceStats, SqlQueryResult, TableSchema, UninstallAgentItem, UninstallPlan,
+    SessionRecord, SourceStats, UninstallAgentItem, UninstallPlan,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,11 +60,32 @@ pub enum ReviewScope {
     AllProjects,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DevTab {
-    Tiers,
-    Sql,
-    Mcp,
+/// Drill level inside the 「记忆缓存」 page (方案 D): landing strata overview or one tier.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CacheDrillLevel {
+    #[default]
+    Overview,
+    L0,
+    L1,
+    L2,
+}
+
+/// Scope of the 「记忆缓存」 page: every project at once or the active project only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CacheScope {
+    #[default]
+    AllProjects,
+    SingleProject,
+}
+
+/// Top-level category tabs of the Settings page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    AiAndAuto,
+    Sources,
+    PrivacyAndMaintenance,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,8 +128,6 @@ pub struct Snapshot {
     pub global_prefs: Vec<MemoryRecord>,
     pub connect_agents: Vec<AgentConnectStatus>,
     pub registered_sources: Vec<RegisteredSourceRecord>,
-    pub mcp_traces: Vec<McpTraceRecord>,
-    pub schema_tables: Vec<TableSchema>,
     pub project_events: Vec<(SessionRecord, EventRecord)>,
     pub uninstall_plan: Option<UninstallPlan>,
     pub project_native_memories: Vec<NativeMemoryRecord>,
@@ -157,7 +176,6 @@ pub enum PaletteAction {
     SwitchView(ActiveView),
     OpenTransfer,
     OpenProjectTab(ProjectTab),
-    OpenDevInspector,
     RunSync,
     OpenSession(String),
 }
@@ -168,8 +186,7 @@ pub struct InitialViewConfig {
     pub overview_content_scope: OverviewContentScope,
     pub transfer_mode: Option<TransferMode>,
     pub project_tab: Option<ProjectTab>,
-    pub dev_open: bool,
-    pub dev_tab: Option<DevTab>,
+    pub settings_tab: Option<SettingsTab>,
     pub settings_uninstall_open: bool,
     pub settings_uninstall_agents_open: bool,
     pub settings_auto_organize: bool,
@@ -183,7 +200,6 @@ pub struct InitialViewConfig {
     pub connect_diff_open: bool,
     pub show_tool_calls: bool,
     pub simulate_syncing: bool,
-    pub sql_reject_demo: bool,
 }
 
 impl Default for InitialViewConfig {
@@ -193,8 +209,7 @@ impl Default for InitialViewConfig {
             overview_content_scope: OverviewContentScope::Project,
             transfer_mode: None,
             project_tab: None,
-            dev_open: false,
-            dev_tab: None,
+            settings_tab: None,
             settings_uninstall_open: false,
             settings_uninstall_agents_open: false,
             settings_auto_organize: false,
@@ -208,7 +223,6 @@ impl Default for InitialViewConfig {
             connect_diff_open: false,
             show_tool_calls: false,
             simulate_syncing: false,
-            sql_reject_demo: false,
         }
     }
 }
@@ -301,26 +315,17 @@ pub fn parse_initial_view(s: &str) -> InitialViewConfig {
             cfg.project_tab = Some(ProjectTab::Context);
             cfg.organize_modal_phase = Some(OrganizeModalPhase::Running);
         }
-        "settings-dev" | "dev" => {
+        "settings-ai" | "settings-ai-auto" => {
             cfg.view = ActiveView::Settings;
-            cfg.dev_open = true;
-            cfg.dev_tab = Some(DevTab::Sql);
+            cfg.settings_tab = Some(SettingsTab::AiAndAuto);
         }
-        "settings-tiers" => {
+        "settings-sources" => {
             cfg.view = ActiveView::Settings;
-            cfg.dev_open = true;
-            cfg.dev_tab = Some(DevTab::Tiers);
+            cfg.settings_tab = Some(SettingsTab::Sources);
         }
-        "settings-mcp" => {
+        "settings-privacy" => {
             cfg.view = ActiveView::Settings;
-            cfg.dev_open = true;
-            cfg.dev_tab = Some(DevTab::Mcp);
-        }
-        "settings-sql-reject" => {
-            cfg.view = ActiveView::Settings;
-            cfg.dev_open = true;
-            cfg.dev_tab = Some(DevTab::Sql);
-            cfg.sql_reject_demo = true;
+            cfg.settings_tab = Some(SettingsTab::PrivacyAndMaintenance);
         }
         "syncing" => {
             cfg.view = ActiveView::Conversations;
@@ -512,6 +517,7 @@ pub fn short_hhmm(ts: &str) -> String {
     "刚刚".to_string()
 }
 
+#[allow(dead_code)]
 pub fn short_hhmmss(ts: &str) -> String {
     if let Some(pos) = ts.find('T') {
         let rest = &ts[pos + 1..];
@@ -520,23 +526,6 @@ pub fn short_hhmmss(ts: &str) -> String {
         }
     }
     ts.to_string()
-}
-
-/// Convert raw core SQL rejection errors into calm, human-friendly Chinese guidance.
-pub fn humanize_sql_error(err: &str) -> String {
-    let lower = err.to_ascii_lowercase();
-    if lower.contains("forbidden")
-        || lower.contains("read-only")
-        || lower.contains("only select")
-        || lower.contains("multi-statement")
-        || lower.contains("rejected")
-    {
-        "已拦截写操作：只读控制台仅允许单条 SELECT / WITH / EXPLAIN 查询。".to_string()
-    } else if lower.contains("interrupted") || lower.contains("timeout") {
-        "查询超时（超过 5 秒已自动中止），请添加 LIMIT 或索引条件后重试。".to_string()
-    } else {
-        format!("查询执行失败：{err}")
-    }
 }
 
 /// Live client-side draft builder for View 2 (Selective Handoff Draft).
@@ -712,12 +701,6 @@ pub fn build_palette_items(
             subtitle: "增量扫描各 Agent 本地对话（幂等无重复）".into(),
             group: "快速操作",
             action: PaletteAction::RunSync,
-        },
-        PaletteItem {
-            label: "打开开发者透视（高级）".into(),
-            subtitle: "三层存储指标、只读 SQL 控制台与 MCP 日志".into(),
-            group: "快速操作",
-            action: PaletteAction::OpenDevInspector,
         },
     ];
 
@@ -1094,17 +1077,6 @@ pub fn organize_step_index(stage: OrganizeStage) -> usize {
     }
 }
 
-pub fn format_sql_meta(res: &SqlQueryResult) -> String {
-    if res.truncated {
-        format!(
-            "返回 {} 行（已按上限截断，最多 1000 行）· {}ms",
-            res.row_count, res.elapsed_ms
-        )
-    } else {
-        format!("返回 {} 行 · {}ms", res.row_count, res.elapsed_ms)
-    }
-}
-
 pub fn hit_rate_pct(hits: i64, calls: i64) -> Option<u32> {
     if calls <= 0 {
         return None;
@@ -1189,14 +1161,6 @@ pub fn overall_cache_readiness(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sql_error_is_human_friendly() {
-        let msg = humanize_sql_error("QueryRejected: forbidden SQL keyword: DELETE");
-        assert!(msg.contains("已拦截写操作"));
-        assert!(!msg.contains("SQLRejected"));
-        assert!(!msg.contains("QueryRejected"));
-    }
 
     #[test]
     fn byte_formatting_and_time_slicing() {

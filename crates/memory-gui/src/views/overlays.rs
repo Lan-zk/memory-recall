@@ -37,8 +37,12 @@ pub fn render_command_palette(
 
     let mut list = v_flex()
         .id("palette-list-scroll")
-        .max_h(px(430.))
-        .overflow_y_scrollbar()
+        .w_full()
+        .max_h(px(360.))
+        .overflow_y_scroll()
+        .track_scroll(&app.palette_scroll_handle)
+        .vertical_scrollbar(&app.palette_scroll_handle)
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .p(px(8.))
         .gap(px(2.));
 
@@ -73,7 +77,6 @@ pub fn render_command_palette(
                 PaletteAction::SwitchView(_) => IconName::Plug,
                 PaletteAction::OpenTransfer => IconName::ArrowRightLeft,
                 PaletteAction::OpenProjectTab(_) => IconName::BookOpen,
-                PaletteAction::OpenDevInspector => IconName::Database,
                 PaletteAction::RunSync => IconName::RefreshCw,
                 PaletteAction::OpenSession(_) => IconName::MessageSquare,
             };
@@ -139,6 +142,8 @@ pub fn render_command_palette(
         .id("palette-backdrop")
         .absolute()
         .inset_0()
+        .occlude()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .bg(rgba(pal().bg_backdrop))
         .flex()
         .items_start()
@@ -152,6 +157,8 @@ pub fn render_command_palette(
         .child(
             v_flex()
                 .id("palette-panel")
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .w(px(560.))
                 .max_w_full()
                 .bg(rgb(pal().bg_card))
@@ -246,8 +253,12 @@ pub fn render_project_picker(
 
     let mut list = v_flex()
         .id("project-picker-list-scroll")
+        .w_full()
         .max_h(px(360.))
-        .overflow_y_scrollbar()
+        .overflow_y_scroll()
+        .track_scroll(&app.project_picker_scroll_handle)
+        .vertical_scrollbar(&app.project_picker_scroll_handle)
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .p(px(8.))
         .gap(px(2.));
 
@@ -342,7 +353,7 @@ pub fn render_project_picker(
                 .child(
                     Icon::new(IconName::Star)
                         .xsmall()
-                        .text_color(rgb(if is_pinned { pal().star_gold } else { 0x94a3b8 })),
+                        .text_color(rgb(if is_pinned { pal().star_gold } else { pal().switch_off })),
                 );
 
             let hide_btn = div()
@@ -366,7 +377,7 @@ pub fn render_project_picker(
                         IconName::EyeOff
                     })
                     .xsmall()
-                    .text_color(rgb(if is_hidden { pal().ok_dot } else { 0x94a3b8 })),
+                    .text_color(rgb(if is_hidden { pal().ok_dot } else { pal().switch_off })),
                 );
 
             trailing = trailing.child(pin_btn).child(hide_btn);
@@ -411,7 +422,7 @@ pub fn render_project_picker(
                             this.open_project(pid.clone(), this.project_tab, cx);
                         }
                     }))
-                    .child(status_dot(if is_cur { pal().indigo } else { 0x94a3b8 }))
+                    .child(status_dot(if is_cur { pal().indigo } else { pal().switch_off }))
                     .child(
                         v_flex()
                             .min_w_0()
@@ -435,6 +446,8 @@ pub fn render_project_picker(
         .id("project-picker-backdrop")
         .absolute()
         .inset_0()
+        .occlude()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .bg(rgba(pal().bg_backdrop))
         .flex()
         .items_start()
@@ -448,6 +461,8 @@ pub fn render_project_picker(
         .child(
             v_flex()
                 .id("project-picker-panel")
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .w(px(620.))
                 .max_w_full()
                 .bg(rgb(pal().bg_card))

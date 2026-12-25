@@ -1,200 +1,269 @@
-# memory-recall
+<p align="center"><img src="packaging/assets/icon.png" width="84" alt="Memory Recall" /></p>
 
-Cross-agent local conversation archive, curated project memory, and session handoff workbench built in pure Rust (zero Node runtime).
+<h1 align="center">Memory Recall</h1>
 
-纯 Rust 跨 Agent 本地对话记忆与接力工作台：统一索引 **Claude Code / Codex CLI / DSH / OpenCode / Antigravity / ZCode** 历史会话，支持中文+英文 BM25 全文检索、安全跨 Agent 迁移/精选交接、项目级记忆治理，以及原生 macOS 桌面应用、CLI (`mrecall`) 和 stdio MCP Server。
+<p align="center">
+  <b>Local-first cross-Agent memory &amp; native session handoff — desktop app + CLI + MCP + Skill, built in Rust + GPUI.</b>
+</p>
 
----
+<p align="center">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-1.101-F74C00?logo=rust&logoColor=white" />
+  <img alt="GPUI" src="https://img.shields.io/badge/UI-GPUI%20Desktop-7C5CFC" />
+  <img alt="SQLite FTS5" src="https://img.shields.io/badge/SQLite-WAL%20%2B%20FTS5%20Bigram-003B57?logo=sqlite&logoColor=white" />
+  <img alt="MCP" src="https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0-111827" />
+  <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-4B5563" />
+  <img alt="Local-First" src="https://img.shields.io/badge/privacy-100%25%20Local--First-16A34A" />
+  <img alt="License" src="https://img.shields.io/badge/license-MIT-2563EB" />
+</p>
 
-## Architecture / 架构
-
-Three-tier memory engine under a human-centered cross-agent workflow:
-
-| Layer | Role | Storage |
-| --- | --- | --- |
-| **L0 (Hot Brief)** | Concise auto-loaded project brief & active status | `memories` (`tier = 'l0'`) |
-| **L1 (Curated Cards & Handoffs)** | Confirmed decisions, global preferences, conflict-checked proposals, active handoffs, `.ai-memory/` Markdown export | `memories` (`tier = 'l1'`), `handoffs` |
-| **L2 (Full Archive)** | Incremental watermarked conversation events with CJK+EN FTS5 BM25 index | `events`, `events_fts`, `sessions`, `watermarks` |
-
-Workspace crates:
-- `crates/memory-core`: SQLite/WAL storage, CJK+EN bigram tokenizer, secret redaction, read-only SQL executor, 6 built-in adapters + generic import, native migration, handoff builder, conflict detection, Markdown sync, connect/diff/hooks engine.
-- `crates/memory-mcp`: Stdio JSON-RPC 2.0 MCP server (newline-delimited & `Content-Length` framing, 14 tools, 4 resources, `mcp_traces` audit log).
-- `crates/memory-cli`: `mrecall` CLI wrapping `memory-core` and `memory-mcp`.
-- `crates/memory-gui`: Native desktop app (`memory-recall-app`) built with `gpui-kit = "1.1.0"`.
+<p align="center"><b>English</b> | <a href="README-zh.md">简体中文</a></p>
 
 ---
 
-## Requirements & Build / 构建
+## Why Memory Recall?
 
-Pinned to stable Rust **`1.101.0`** via [`rust-toolchain.toml`](rust-toolchain.toml) (required by `gpui-kit = "1.1.0"`).
+Modern developers bounce between **Claude Code**, **Codex CLI**, **OpenCode**, **Antigravity**, **DeepSeek Harness (DSH)**, and **ZCode** — yet every agent traps your engineering history in an isolated local silo.
 
-```bash
-# Build CLI (includes MCP server)
-cargo build --bin mrecall
+- **Context vanishes when you switch agents.** Two hours of root-cause analysis in Claude Code disappears the moment you open Codex CLI or OpenCode in the same repo.
+- **You repeat the same project rules every week.** Architectural constraints, build quirks, and *"we already tried X and it broke Y"* lessons get re-explained from scratch in session after session.
+- **Token limits & rate caps kill momentum mid-flight.** When a long session hits a context wall or quota limit, hand-writing a summary prompt loses crucial state and breaks flow.
 
-# Build Desktop App
-cargo build --bin memory-recall-app
+**Memory Recall** unifies every local coding agent's history into a single private archive (`~/.memory-recall`), distills an always-ready project brief within a strict token budget, and migrates live sessions directly into another agent's **native session format** so you can `--resume` without missing a beat.
+
+---
+
+## 3-Tier Memory Architecture (`L0` / `L1` / `L2`)
+
+Inspired by *The Bitter Lesson for Agent Memory*: instead of brittle RAG pipelines that stuff noisy chunks into every prompt, give agents a **0-hop hot brief**, a **1-hop distilled index**, and an **immutable searchable log** — and let them pull deeper detail only when needed.
+
+```mermaid
+flowchart LR
+    Agents["Coding Agents<br/>Claude Code · Codex CLI · OpenCode<br/>Antigravity · DSH · ZCode"] -->|"Incremental watermark sync"| L2
+
+    subgraph Store["~/.memory-recall/memory.db (100% Local)"]
+        L2["L2 · Immutable Event Log<br/>SQLite WAL + CJK/EN FTS5 Bigram"]
+        L1["L1 · Distilled Memory Index<br/>Decisions · Handoffs · Native Agent Memories"]
+        L0["L0 · Hot Context<br/>Token-budgeted Project Brief"]
+        L2 -->|"distill / AI organize"| L1
+        L1 -->|"synthesize & promote"| L0
+    end
+
+    L0 -->|"0-hop · Auto-loaded on start"| Target["Active Agent Session"]
+    L1 -->|"1-hop · On-demand recall"| Target
+    L2 -->|"BM25 search / session read"| Target
 ```
 
-Default storage directory: `~/.memory-recall/` (override with `MEMORY_RECALL_HOME` or `--home <path>`).
+| Tier | Role | Access Pattern | Backing Store |
+| --- | --- | --- | --- |
+| **L0 · Hot Context** | Concise per-project brief + global preferences + active handoff, strictly trimmed to a token budget | **0-hop**: injected automatically at session start (Hook, MCP resource, or `mrecall context --budget`) | `memories` (`tier = 'l0'`) |
+| **L1 · Distilled Memory Index** | Confirmed decisions, preferences, conflict-checked proposals, saved handoffs, and read-only native memories ingested across agents | **1-hop**: queried on demand via MCP tools (`memory_l1_read`, `get_project_context`) or `mrecall memory` | `memories` (`tier = 'l1'`), `handoffs`, `native_memories` |
+| **L2 · Immutable Event Log** | Complete turn-by-turn conversation archive synced via incremental watermarks, indexed with CJK + English BM25 full-text search | **Deep lookup**: `mrecall search`, `memory_search`, `memory_session_read`, or guarded read-only SQL | `events`, `events_fts`, `sessions`, `watermarks` |
 
 ---
 
-## CLI (`mrecall`)
+## Supported Coding Agents
 
-Global flags: `--home <path>`, `--project <path-or-name>`, `--json`.
+| Coding Agent | Incremental Sync | Native Session Handoff (`--resume`) | MCP / Hook Wiring | Native Memory Ingestion |
+| --- | :---: | --- | --- | :---: |
+| **Claude Code** | ✅ | ✅ `claude --resume <id>` | ✅ MCP + Hooks + Skill | ✅ |
+| **Codex CLI** | ✅ | ✅ `codex resume <id>` | ✅ MCP + Hooks + Skill | ✅ |
+| **OpenCode** | ✅ | ✅ `opencode --session <id>` (backed-up SQLite write) | ✅ MCP + Skill | ✅ |
+| **Antigravity** | ✅ | 🧪 Portable transcript (`--allow-experimental`) | ✅ MCP + Skill | ✅ |
+| **DeepSeek Harness (DSH)** | ✅ | ✅ `dsh --resume <id>` | ✅ MCP + Skill | ✅ |
+| **ZCode** | ✅ | ✅ `zcode --resume <id>` (when local app detected) | ✅ MCP + Hooks + Skill | ✅ |
+
+> **Using another agent?** Run `mrecall discover --needle "<unique phrase>"` to locate unknown JSON/JSONL logs on disk and attach them via `mrecall register` or `mrecall import`.
+
+---
+
+## Key Features
+
+### Mica Quiet Native Desktop App (Rust + GPUI)
+- **Frosted Light & Dark Glass**: Native *Mica Quiet* aesthetic built on `gpui-kit` with hardware-accelerated vibrancy that adapts seamlessly to macOS and Windows system appearance.
+- **Live Neural Distillation Overview**: Real-time optical relay canvas visualizing active traffic between coding agents and L0/L1/L2 cache tiers, paired with 4 native GPU charts (7-day trend, per-agent hits, tier distribution, L2 → L1 → L0 → Agent Sankey) and a scrubbable **24h cache-hit timeline**.
+- **2.5D 3-Tier Cache Explorer**: Interactive layered cache strata view with per-tier drill-down to inspect, edit, approve, or roll back L0 briefs, L1 cards, and L2 source events.
+- **Menu Bar / System Tray Capsule**: Lightweight frosted micro-capsule for one-glance cache readiness, hit rate, manual sync, and quick handoff without leaving your editor.
+
+### Native Cross-Agent Session Handoff
+- **True Native Format Migration**: Convert a full session (or cherry-picked turns) plus the project's active **L0 brief** directly into the native on-disk session format of **Claude Code**, **Codex CLI**, **OpenCode**, **DSH**, or **ZCode** — and launch the resumed session straight in **Terminal** in one click.
+- **Structured Handoff Prompts**: Prefer a clean slate? Generate or export a selective, secret-redacted Markdown handoff brief (`mrecall handoff` / `.ai-memory/`).
+- **Dry-Run by Default**: CLI and MCP native transfers preview target paths and event counts first; nothing writes until `--execute` (`dry_run: false`) is explicitly passed.
+
+### Built-in Pure-Rust AI Organizer & Zero-Friction Import
+- **In-Process Pure-Rust HTTP Engine**: Built on `reqwest` + `rustls-tls` + `socks` with zero Node or Python dependencies. First-class support for **OpenAI**, **Claude (Anthropic)**, **Gemini**, **DeepSeek**, **Kimi**, **Qwen**, **Zhipu**, **MiniMax**, **Ollama**, and custom OpenAI- or Anthropic-compatible gateways.
+- **One-Click Preview Import**: Instantly discover and preview existing provider profiles in strict read-only mode from **`cc-switch`**, **`Magpie`**, local **DBX** installations, or pasted JSON — select what you want before importing.
+- **Local CLI Fallback & Zero-LLM Distillation**: No API key configured? Fall back to headless local CLI agents (`mrecall organize --agent claude|codex|opencode|dsh`) with 1-click L0 rollback (`--rollback <run_id>`), or run deterministic zero-LLM extraction (`mrecall distill`).
+
+### Zero-Node CLI (`mrecall`), MCP Server (`memory-mcp`), and Agent Skill
+- **`mrecall` CLI**: Single self-contained Rust binary powering incremental sync, file watching, CJK + English BM25 search, memory governance, native migration, and agent wiring.
+- **`memory-mcp` Server**: Fast stdio JSON-RPC 2.0 server supporting both newline-delimited and `Content-Length` framing, exposing **17 tools**, **4 resources**, and full latency/call auditing in `mcp_traces`.
+- **Turnkey Agent Skill ([`skills/memory-recall`](skills/memory-recall/SKILL.md))**: Teaches agents *when* to check history (*"what did we decide last week?"*, *"continue from Codex"*, or repeated bug failures) without brittle JS wrapper scripts.
+
+### Local-First Privacy & Clean Uninstall
+- **100% Local Storage**: All SQLite WAL indexes, backups, and settings live under `~/.memory-recall` (override via `$MEMORY_RECALL_HOME` or `--home`).
+- **Automatic Secret Redaction**: Every memory write, handoff draft, `.ai-memory/` export, native session transfer, and MCP audit log automatically masks `Bearer` tokens, `sk-` keys, `ghp_` / `github_pat_` tokens, `AKIA` keys, `api_key=` / `token=` / `password=`, and PEM private keys.
+- **Pre-Write Backups & Guarded SQL**: Every config patch, hook edit, or native DB migration snapshots the original file into `~/.memory-recall/backups/` before atomic rename; `mrecall sql` enforces `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`.
+- **1-Click Clean Uninstall Wizard**: Preview and cleanly strip MCP entries, hooks, skills, and CLI symlinks from Settings or `mrecall uninstall` — keeping your archive intact unless `--purge-data` is selected, and **never** deleting any agent's original session files.
+
+---
+
+## Quick Start
+
+### 1. Launch the Desktop App
+
+Download the latest release for macOS (`.dmg`) or Windows (`-setup.exe` / `-portable.zip`) from **Releases**, or run from source:
 
 ```bash
-# Discover & sync local agent histories
+# macOS first launch (if ad-hoc signed build is blocked by Gatekeeper):
+xattr -cr "/Applications/Memory Recall.app"
+
+# Optional: link `mrecall` into /usr/local/bin or ~/.local/bin
+bash "/Applications/Memory Recall.app/Contents/Resources/install-cli.sh"
+```
+
+### 2. `mrecall` CLI Cheatsheet
+
+Global options: `--home <PATH>`, `-p, --project <PATH_OR_NAME>`, `--json`, `--caller <AGENT>`.
+
+```bash
+# 1. Discover & sync local agent histories
 mrecall discover
-mrecall sync
-mrecall watch --debounce-ms 800
+mrecall sync                                   # or --source claude|codex|dsh|opencode|antigravity|zcode
+mrecall watch --debounce-ms 800                # live incremental sync watcher
 
-# Progressive retrieval
-mrecall --project . context --budget 4000
-mrecall --project . search "中文检索 bm25" --limit 10
+# 2. Retrieve context & search history (CJK + English BM25)
+mrecall --project . context --budget 4000      # 0-hop hot context within token budget
+mrecall --project . search "auth token refresh" --limit 10
+mrecall overview
+mrecall session list
+mrecall session <session_id> --query " panic " --around 2
 mrecall describe
-mrecall sql "SELECT session_id, source, title FROM sessions LIMIT 10"
-mrecall session list --starred
-mrecall session <session_id> --query "keyword"
+mrecall sql "SELECT source, COUNT(*) AS sessions FROM sessions GROUP BY source"
 
-# Register / import / capture
-mrecall register --name team-logs --path ./logs --format jsonl --sync
-mrecall import ./history.jsonl --source generic
-mrecall --project . save --content "Key finding from debugging"
-
-# Project memory curation & Markdown export
+# 3. Distill, curate & organize L0 / L1 memories
+mrecall --project . distill                    # deterministic zero-LLM L0/L1 extraction
+mrecall --project . native-memories --sync     # index native agent memory files read-only
+mrecall --project . organize --dry-run         # preview scope & token estimate
+mrecall --project . organize --agent claude --days 30
 mrecall --project . memory list
-mrecall --project . memory l0-write --body "Concise project brief"
-mrecall --project . memory propose --title "Tokenizer" --body "Use CJK bigrams" --auto-load
+mrecall --project . memory l0-write --body "Rust workspace; GPUI desktop + stdio MCP"
+mrecall --project . memory propose --title "FTS5 Tokenizer" --body "Use CJK bigrams" --auto-load
 mrecall memory approve <id>
-mrecall memory resolve <id> --action merge --merged-body "..."
-mrecall --project . sync-md --repo .
+mrecall --project . sync-md --repo .           # export redacted cards to .ai-memory/
 
-# Cross-agent handoff & native migration (dry-run by default)
-mrecall --project . handoff --target codex --sessions <id1> --next-steps "Add tests" --save --active --write-repo .
-mrecall transfer <session_id> --to claude            # dry-run preview
-mrecall transfer <session_id> --to claude --execute  # backup + redact + write
+# 4. Cross-agent handoff & native session transfer
+mrecall --project . handoff --target codex --sessions <id> --next-steps "Finish tests" --save --active
+mrecall transfer <session_id> --to claude              # safe dry-run preview
+mrecall transfer <session_id> --to claude --execute    # backup + redact + write native session
+
+# 5. Telemetry & clean uninstall
+mrecall cache-stats
+mrecall uninstall --dry-run
 ```
 
----
+### 3. Wire Up the MCP Server
 
-## MCP Integration / MCP 接入
-
-Run `mrecall mcp` in **full-archive** mode or pin it to one repository in **project-scoped** mode:
-
-```bash
-# Full-archive mode
-mrecall mcp
-
-# Project-scoped mode (recommended per repo)
-mrecall --project /path/to/repo mcp
-```
-
-Preview and apply configs safely with backup + unified diff:
+Patch an agent's MCP config safely with unified diff preview and automatic backup:
 
 ```bash
 mrecall connect detect
-mrecall connect diff --agent claude --scope project --project-dir /path/to/repo
+mrecall connect diff  --agent claude --scope project --project-dir /path/to/repo
 mrecall connect apply --agent claude --scope project --project-dir /path/to/repo
 mrecall connect test-mcp
 ```
 
-**14 Tools:**
-`memory_describe`, `memory_search`, `memory_sql_query`, `memory_overview`, `memory_session_read`, `memory_handoff`, `get_project_context`, `propose_project_memory`, `memory_l0_read`, `memory_l0_write`, `memory_l0_invalidate`, `memory_l1_read`, `memory_l1_write`, `memory_transfer_native` (defaults to `dry_run: true`).
+Or add `memory-recall` directly to your MCP JSON configuration (`--project` pins the server to one repository; omit `--project` for full-archive access):
 
-**4 Resources:**
-`memory://projects`, `memory://project/{name}/context`, `memory://project/{name}/handoff`, `memory://l0/hot`.
+```json
+{
+  "mcpServers": {
+    "memory-recall": {
+      "command": "mrecall",
+      "args": ["--project", "/path/to/repo", "mcp"]
+    }
+  }
+}
+```
 
-Every `tools/call` invocation is audited in `mcp_traces` (tool name, scoped project, redacted args summary, latency ms, ok/error).
+> For Codex CLI (`~/.codex/config.toml`), use `[mcp_servers.memory-recall]` — or run `mrecall connect apply --agent codex`.
 
----
+<details>
+<summary><b>View all 17 MCP Tools &amp; 4 MCP Resources</b></summary>
 
-## Skill & Hooks / Skill 与生命周期 Hooks
+**Tools (17):**
+- **Context & Overview**: `get_project_context`, `memory_overview`, `memory_describe`
+- **L0 / L1 Memory**: `memory_l0_read`, `memory_l0_write`, `memory_l0_invalidate`, `memory_l1_read`, `memory_l1_write`, `propose_project_memory`, `memory_distill_project`
+- **Cross-Agent Native Memories**: `memory_list_native_memories`, `memory_adopt_native_memory`
+- **L2 Search & Inspection**: `memory_search`, `memory_session_read`, `memory_sql_query`
+- **Handoff & Native Migration**: `memory_handoff`, `memory_transfer_native` (defaults to `dry_run: true`)
 
-Install the zero-Node Agent Skill ([`skills/memory-recall/SKILL.md`](skills/memory-recall/SKILL.md)):
+**Resources (4):**
+- `memory://projects`
+- `memory://l0/hot`
+- `memory://project/{name}/context`
+- `memory://project/{name}/handoff`
+
+</details>
+
+### 4. Install the Agent Skill & Lifecycle Hooks
 
 ```bash
+# Install SKILL.md for any supported agent (claude, codex, opencode, antigravity, dsh, zcode)
 mrecall connect install-skill --agent claude
-```
 
-Install lifecycle hooks (`claude`, `codex`, `zcode`, or `all`) **without clobbering existing hooks**:
-
-```bash
+# Non-destructive lifecycle hooks (claude, codex, zcode, or all)
 mrecall install-hooks --agent claude
-mrecall connect hooks list
-mrecall install-hooks --agent claude --disable
+mrecall install-hooks --agent claude --with-prompt-recall   # optional per-prompt keyword recall
 ```
-
-Hook handlers (`mrecall hook session-start`, `stop`, `compact`) gracefully tolerate empty or malformed JSON on stdin.
 
 ---
 
-## Safety & Privacy / 安全与隐私
+## Build from Source
 
-- **Automatic secret redaction** on memory writes, handoffs, Markdown exports, native migrations, and MCP trace logs (PEM keys, Bearer tokens, `sk-`, `ghp_`/`github_pat_`, `AKIA`, `api_key=`, `token=`, `password=`, `密码：`).
-- **Backup before overwrite**: every config patch, hook edit, skill install, `.ai-memory/` export, and native migration backs up the previous file into `<home>/backups/`.
-- **Atomic writes**: sibling temp file + rename.
-- **Read-only SQL guard**: `SQLITE_OPEN_READ_ONLY`, `PRAGMA query_only = ON`, `stmt.readonly()`, comment/literal stripping, multi-statement and write/ATTACH/PRAGMA blocking, 5s timeout, 200 default / 1000 max row cap.
-- **Dry-run by default** for `transfer` / `memory_transfer_native`.
-- **Privacy controls**: per-session `is_private` exclusion (`--private`) and global `privacy_paused` toggle.
-
----
-
-## Packaging & Installation / 打包与安装
-
-Pre-built dual-platform release packages are produced by [`.github/workflows/release.yml`](.github/workflows/release.yml) on every `v*` tag push (or manual `workflow_dispatch`), and icons are generated from [`packaging/scripts/generate-icons.py`](packaging/scripts/generate-icons.py) into `packaging/assets/`.
-
-### macOS (`.app` / `.dmg`)
+The workspace pins stable Rust **`1.101.0`** via [`rust-toolchain.toml`](rust-toolchain.toml) (required by `gpui-kit = "1.1.0"`).
 
 ```bash
-# Build, sign (ad-hoc by default, or $APPLE_SIGNING_IDENTITY), and package DMG
-bash packaging/macos/build-macos.sh --arch arm64
-# Also supports: --arch x86_64 | --arch universal | --version <ver> | --skip-build
-```
+# Build CLI + stdio MCP binary
+cargo build --release --bin mrecall
 
-Output: `dist/macos/Memory Recall.app`, `dist/Memory-Recall-<ver>-macos-<arch>.dmg`, and `dist/SHA256SUMS-macos-<arch>.txt`.
+# Build GPUI native desktop app
+cargo build --release --bin memory-recall-app
 
-Install:
-1. Drag **Memory Recall.app** into **Applications**.
-2. First launch on an ad-hoc signed build (if Gatekeeper blocks it):
-   ```bash
-   xattr -cr "/Applications/Memory Recall.app"
-   ```
-3. Optional — symlink `mrecall` CLI into `/usr/local/bin` (if writable) or `~/.local/bin`:
-   ```bash
-   bash "/Applications/Memory Recall.app/Contents/Resources/install-cli.sh"
-   ```
-
-### Windows (`-setup.exe` + `-portable.zip`)
-
-> **Why Windows builds run on Windows / `windows-latest`:**
-> `gpui_renderer_d3d11-0.3.0` invokes Windows-only **`fxc.exe`** (from the Windows SDK) during release builds to compile 16 HLSL shaders, so `.exe` release binaries are built natively on Windows or via GitHub Actions `windows-latest` rather than cross-compiled from macOS.
-
-```powershell
-# On Windows with Rust 1.101.0, MSVC Build Tools, Windows SDK (fxc.exe), and NSIS:
-pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-windows.ps1
-```
-
-Output: `dist\Memory-Recall-<ver>-windows-x86_64-setup.exe` (per-user MUI2 Unicode NSIS installer under `%LOCALAPPDATA%\Programs\Memory Recall`, bilingual Simplified Chinese + English, safe PowerShell User `PATH` add/remove without truncation), `dist\Memory-Recall-<ver>-windows-x86_64-portable.zip`, and `dist\SHA256SUMS-windows-x86_64.txt`.
-
-> Note: [`packaging/windows/app.rc`](packaging/windows/app.rc) embeds only `AppIcon.ico` and `VERSIONINFO` — it intentionally omits `RT_MANIFEST` because `gpui = "0.3.0"` already embeds `1 RT_MANIFEST` (prevents MSVC `CVT1100`).
-
-### Release Workflow / 发布流程
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-Triggers `build-macos` (`macos-15`, arm64) and `build-windows` (`windows-latest`, native MSVC + `fxc.exe` + NSIS), runs `cargo test --workspace`, verifies SHA-256 checksums, and publishes all assets with a combined `SHA256SUMS.txt` on GitHub Releases.
-
----
-
-## Testing / 测试
-
-All tests run against isolated `TempDir` directories (`MEMORY_RECALL_HOME` / `HOME`) and never touch real user configs or histories.
-
-```bash
+# Run isolated TempDir test suite (never touches your real ~/.memory-recall or $HOME)
 cargo test -p memory-core -p memory-mcp -p memory-cli
 ```
+
+### Package Desktop Releases
+
+- **macOS (`.app` + `.dmg`)**:
+  ```bash
+  bash packaging/macos/build-macos.sh --arch arm64   # also supports x86_64 | universal
+  ```
+- **Windows (`-setup.exe` + `-portable.zip`)** — build natively on Windows with Rust `1.101.0`, MSVC Build Tools, Windows SDK (`fxc.exe` compiles GPUI's D3D11 HLSL shaders), and NSIS:
+  ```powershell
+  pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-windows.ps1
+  ```
+
+---
+
+## Workspace Layout
+
+```text
+memory-recall/
+├── crates/
+│   ├── memory-core/   # SQLite WAL + CJK/EN FTS5 bigram engine, secret redaction, 6 agent adapters,
+│   │                  # native session transfer, AI provider HTTP engine, cc-switch/Magpie/DBX import,
+│   │                  # zero-LLM distill, headless CLI organizer, connect/hooks & clean uninstall
+│   ├── memory-cli/    # `mrecall` CLI binary (25 subcommands, wraps memory-core & memory-mcp)
+│   ├── memory-mcp/    # Stdio JSON-RPC 2.0 MCP server (17 tools, 4 resources, mcp_traces audit log)
+│   └── memory-gui/    # `memory-recall-app` native desktop UI (Rust + GPUI / gpui-kit, system tray)
+├── skills/
+│   └── memory-recall/ # Zero-Node cross-agent SKILL.md
+└── packaging/         # macOS (.app / .dmg) & Windows (NSIS setup.exe / portable.zip) packaging
+```
+
+---
+
+## License
+
+Released under the [MIT License](Cargo.toml).

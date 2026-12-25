@@ -761,6 +761,541 @@ pub fn merge_ai_configs(existing: &mut Vec<AiConfigItem>, incoming: Vec<AiConfig
     added
 }
 
+// ---------------------------------------------------------------------------
+// External read-only importers: Magpie (`providers.json`) and cc-switch (SQLite).
+// ---------------------------------------------------------------------------
+
+/// One external provider entry that could not be imported (never contains secrets).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExternalAiImportSkipped {
+    pub source: String,
+    pub name: String,
+    pub reason: String,
+}
+
+/// Preview of AI profiles discovered in an external tool's local configuration.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExternalAiImportReport {
+    pub source: String,
+    pub configs: Vec<AiConfigItem>,
+    /// Candidate model ids per generated `AiConfigItem.id`.
+    pub available_models: std::collections::BTreeMap<String, Vec<String>>,
+    pub skipped: Vec<ExternalAiImportSkipped>,
+    pub found_path: Option<String>,
+}
+
+fn ext_trim_str(v: Option<&Value>) -> String {
+    v.and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn push_unique_model(out: &mut Vec<String>, model: &str) {
+    let m = model.trim();
+    if !m.is_empty() && !out.iter().any(|x| x == m) {
+        out.push(m.to_string());
+    }
+}
+
+fn skip_entry(report: &mut ExternalAiImportReport, name: &str, reason: &str) {
+    report.skipped.push(ExternalAiImportSkipped {
+        source: report.source.clone(),
+        name: name.to_string(),
+        reason: reason.to_string(),
+    });
+}
+
+fn finalize_external_item(
+    report: &mut ExternalAiImportReport,
+    name: String,
+    mut cfg: AiConfig,
+    candidates: Vec<String>,
+) {
+    if cfg.model.trim().is_empty() {
+        if let Some(first) = candidates.first() {
+            cfg.model = first.clone();
+        } else {
+            cfg.model = cfg.provider.default_model().to_string();
+        }
+    }
+    cfg.models = candidates
+        .iter()
+        .map(|m| AiModelListItem {
+            name: m.clone(),
+            label: None,
+            supported_effort_levels: Vec::new(),
+        })
+        .collect();
+    let item = AiConfigItem {
+        id: AiConfigItem::new_id(),
+        name,
+        is_default: false,
+        config: cfg,
+    };
+    report.available_models.insert(item.id.clone(), candidates);
+    report.configs.push(item);
+}
+
+fn magpie_chat_provider(preset: &str) -> AiProvider {
+    match preset {
+        "openai" => AiProvider::Openai,
+        "deepseek" => AiProvider::Deepseek,
+        "kimi" | "moonshot" => AiProvider::Kimi,
+        "qwen" | "dashscope" | "tongyi" => AiProvider::Qwen,
+        "zhipu" | "glm" | "bigmodel" => AiProvider::Zhipu,
+        "minimax" => AiProvider::MiniMax,
+        "ollama" => AiProvider::Ollama,
+        _ => AiProvider::OpenaiCompatible,
+    }
+}
+
+/// Parse Magpie's on-disk `providers.json` (`{ "providers": [...] }`) into an import preview.
+/// Pure: no filesystem access, and secrets never appear in `skipped` or errors.
+pub fn parse_magpie_providers_json(raw: &str) -> Result<ExternalAiImportReport> {
+    let root: Value = serde_json::from_str(raw)
+        .map_err(|e| MemoryError::InvalidInput(format!("invalid Magpie providers.json: {e}")))?;
+    let entries: &[Value] = match &root {
+        Value::Array(a) => a.as_slice(),
+        Value::Object(o) => o
+            .get("providers")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .ok_or_else(|| {
+                MemoryError::InvalidInput("Magpie providers.json has no `providers` array".into())
+            })?,
+        _ => {
+            return Err(MemoryError::InvalidInput(
+                "Magpie providers.json must be an object or array".into(),
+            ))
+        }
+    };
+
+    let mut report = ExternalAiImportReport {
+        source: "magpie".to_string(),
+        ..Default::default()
+    };
+
+    for entry in entries {
+        let id = ext_trim_str(entry.get("id"));
+        let preset = ext_trim_str(entry.get("preset")).to_ascii_lowercase();
+        let mut name = ext_trim_str(entry.get("name"));
+        if name.is_empty() {
+            name = if !id.is_empty() { id.clone() } else { preset.clone() };
+        }
+        if name.is_empty() {
+            name = "Magpie provider".to_string();
+        }
+
+        let mut api_key = ext_trim_str(entry.get("key"));
+        if api_key.is_empty() {
+            if let Some(keys) = entry.get("keys").and_then(Value::as_array) {
+                for k in keys {
+                    let off = k.get("off").and_then(Value::as_bool).unwrap_or(false);
+                    let key = ext_trim_str(k.get("key"));
+                    if !off && !key.is_empty() {
+                        api_key = key;
+                        break;
+                    }
+                }
+            }
+        }
+
+        let delisted: Vec<String> = entry
+            .get("delisted")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(|v| ext_trim_str(Some(v))).collect())
+            .unwrap_or_default();
+        let mut candidates: Vec<String> = Vec::new();
+        let mut gather = |v: &Value| {
+            if let Some(s) = v.as_str() {
+                if !delisted.iter().any(|d| d == s.trim()) {
+                    push_unique_model(&mut candidates, s);
+                }
+            }
+        };
+        if let Some(models) = entry.get("models").and_then(Value::as_array) {
+            models.iter().for_each(&mut gather);
+        }
+        if let Some(acct) = entry.get("accountModels").and_then(Value::as_object) {
+            for list in acct.values() {
+                if let Some(arr) = list.as_array() {
+                    arr.iter().for_each(&mut gather);
+                }
+            }
+        }
+
+        let anthropic = ext_trim_str(entry.get("anthropic"));
+        let chat = ext_trim_str(entry.get("chat"));
+        let responses = ext_trim_str(entry.get("responses"));
+        let gemini = ext_trim_str(entry.get("gemini"));
+
+        let (provider, endpoint, style) = if !anthropic.is_empty() {
+            let p = if matches!(preset.as_str(), "claude" | "anthropic") {
+                AiProvider::Claude
+            } else {
+                AiProvider::AnthropicCompatible
+            };
+            (p, anthropic, AiApiStyle::AnthropicMessages)
+        } else if !chat.is_empty() {
+            (magpie_chat_provider(&preset), chat, AiApiStyle::Completions)
+        } else if !responses.is_empty() {
+            let p = if preset == "openai" {
+                AiProvider::Openai
+            } else {
+                AiProvider::OpenaiCompatible
+            };
+            (p, responses, AiApiStyle::Responses)
+        } else if !gemini.is_empty() {
+            (AiProvider::Gemini, gemini, AiApiStyle::Completions)
+        } else {
+            skip_entry(&mut report, &name, "no usable endpoint (anthropic/chat/responses/gemini)");
+            continue;
+        };
+
+        if api_key.is_empty() && provider != AiProvider::Ollama && !url_is_loopback(&endpoint) {
+            skip_entry(&mut report, &name, "no active API key");
+            continue;
+        }
+
+        let mut cfg = AiConfig::from_provider(provider);
+        cfg.endpoint = endpoint;
+        cfg.api_style = style;
+        cfg.api_key = api_key;
+        cfg.model = candidates.first().cloned().unwrap_or_default();
+        finalize_external_item(&mut report, name, cfg, candidates);
+    }
+    Ok(report)
+}
+
+fn magpie_candidate_paths(home_override: Option<&Path>) -> Vec<PathBuf> {
+    if let Some(home) = home_override {
+        return vec![home.join(".config").join("magpie").join("providers.json")];
+    }
+    let mut out = Vec::new();
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        out.push(xdg.join("magpie").join("providers.json"));
+    }
+    if let Some(home) = resolve_user_home_dir() {
+        out.push(home.join(".config").join("magpie").join("providers.json"));
+    }
+    if cfg!(windows) {
+        if let Some(appdata) = std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+        {
+            out.push(appdata.join("magpie").join("providers.json"));
+        }
+    }
+    out
+}
+
+/// Locate and parse Magpie's `providers.json` (read-only). A missing file is not an error.
+pub fn discover_magpie_configs(home_override: Option<&Path>) -> Result<ExternalAiImportReport> {
+    for path in magpie_candidate_paths(home_override) {
+        if !path.is_file() {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&path).map_err(|e| {
+            MemoryError::Other(format!("failed reading {}: {e}", path.display()))
+        })?;
+        let mut report = parse_magpie_providers_json(&raw)?;
+        report.found_path = Some(path.to_string_lossy().into_owned());
+        return Ok(report);
+    }
+    Ok(ExternalAiImportReport {
+        source: "magpie".to_string(),
+        ..Default::default()
+    })
+}
+
+struct CcSwitchDraft {
+    provider: AiProvider,
+    api_key: String,
+    auth: AiAuthMethod,
+    endpoint: String,
+    model: String,
+    style: AiApiStyle,
+    models: Vec<String>,
+}
+
+fn toml_scalar(toml: &str, key: &str, top_level_only: bool) -> String {
+    let mut in_section = false;
+    for line in toml.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_section = true;
+            continue;
+        }
+        if top_level_only && in_section {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix(key) {
+            if let Some(val) = rest.trim_start().strip_prefix('=') {
+                return val.trim().trim_matches(|c| c == '"' || c == '\'').trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn cc_switch_draft_from_settings(app: &str, cfg: &Value) -> Option<CcSwitchDraft> {
+    let env = cfg.get("env");
+    match app {
+        "claude" => {
+            let token = ext_trim_str(env.and_then(|e| e.get("ANTHROPIC_AUTH_TOKEN")));
+            let (api_key, auth) = if !token.is_empty() {
+                (token, AiAuthMethod::Bearer)
+            } else {
+                (
+                    ext_trim_str(env.and_then(|e| e.get("ANTHROPIC_API_KEY"))),
+                    AiAuthMethod::ApiKey,
+                )
+            };
+            let base = ext_trim_str(env.and_then(|e| e.get("ANTHROPIC_BASE_URL")));
+            let mut models = Vec::new();
+            for k in [
+                "ANTHROPIC_MODEL",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                "ANTHROPIC_REASONING_MODEL",
+            ] {
+                push_unique_model(&mut models, &ext_trim_str(env.and_then(|e| e.get(k))));
+            }
+            let official = base.is_empty() || base.contains("anthropic.com");
+            Some(CcSwitchDraft {
+                provider: if official {
+                    AiProvider::Claude
+                } else {
+                    AiProvider::AnthropicCompatible
+                },
+                api_key,
+                auth,
+                endpoint: base,
+                model: models.first().cloned().unwrap_or_default(),
+                style: AiApiStyle::AnthropicMessages,
+                models,
+            })
+        }
+        "codex" => {
+            let api_key = ext_trim_str(cfg.get("auth").and_then(|a| a.get("OPENAI_API_KEY")));
+            let toml = cfg.get("config").and_then(Value::as_str).unwrap_or("");
+            let base = toml_scalar(toml, "base_url", false);
+            let model = toml_scalar(toml, "model", true);
+            let wire = toml_scalar(toml, "wire_api", false);
+            let official = base.is_empty() || base.contains("api.openai.com");
+            let mut models = Vec::new();
+            push_unique_model(&mut models, &model);
+            Some(CcSwitchDraft {
+                provider: if official {
+                    AiProvider::Openai
+                } else {
+                    AiProvider::OpenaiCompatible
+                },
+                api_key,
+                auth: AiAuthMethod::Bearer,
+                endpoint: base,
+                model,
+                style: if wire == "responses" {
+                    AiApiStyle::Responses
+                } else {
+                    AiApiStyle::Completions
+                },
+                models,
+            })
+        }
+        "gemini" => {
+            let model = ext_trim_str(env.and_then(|e| e.get("GEMINI_MODEL")));
+            let mut models = Vec::new();
+            push_unique_model(&mut models, &model);
+            Some(CcSwitchDraft {
+                provider: AiProvider::Gemini,
+                api_key: ext_trim_str(env.and_then(|e| e.get("GEMINI_API_KEY"))),
+                auth: AiAuthMethod::ApiKey,
+                endpoint: ext_trim_str(env.and_then(|e| e.get("GOOGLE_GEMINI_BASE_URL"))),
+                model,
+                style: AiApiStyle::Completions,
+                models,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Inspect cc-switch's SQLite store (`~/.cc-switch/cc-switch.db`) in strict read-only mode and
+/// preview its Claude / Codex / Gemini providers. A missing database is not an error.
+pub fn discover_cc_switch_configs(home_override: Option<&Path>) -> Result<ExternalAiImportReport> {
+    let mut report = ExternalAiImportReport {
+        source: "cc-switch".to_string(),
+        ..Default::default()
+    };
+    let Some(home) = home_override
+        .map(Path::to_path_buf)
+        .or_else(resolve_user_home_dir)
+    else {
+        return Ok(report);
+    };
+    let dir = home.join(".cc-switch");
+    let db_path = dir.join("cc-switch.db");
+    if !db_path.is_file() {
+        return Ok(report);
+    }
+    report.found_path = Some(db_path.to_string_lossy().into_owned());
+
+    // Optional settings.json hints which providers are currently active.
+    let mut current_ids: HashSet<String> = HashSet::new();
+    if let Ok(raw) = std::fs::read_to_string(dir.join("settings.json")) {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
+            for (k, v) in &map {
+                if k.starts_with("currentProvider") || k.starts_with("current_provider") {
+                    if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        current_ids.insert(s.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let conn = Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.execute_batch("PRAGMA query_only = ON;")?;
+
+    if !sqlite_table_exists(&conn, "providers") {
+        skip_entry(&mut report, "providers", "providers table not found");
+        return Ok(report);
+    }
+    let cols = sqlite_table_columns(&conn, "providers");
+    let pick = |names: &[&str]| names.iter().find(|n| cols.contains(**n)).map(|s| s.to_string());
+    let col_id = pick(&["id"]);
+    let col_app = pick(&["app_type", "app"]);
+    let col_name = pick(&["name"]);
+    let col_settings = pick(&["settings_config"]);
+    let col_key = pick(&["api_key"]);
+    let col_base = pick(&["base_url", "endpoint"]);
+    let col_model = pick(&["model"]);
+    let col_current = pick(&["is_current"]);
+
+    let select_expr = |c: &Option<String>| match c {
+        Some(c) => format!("CAST(\"{c}\" AS TEXT)"),
+        None => "NULL".to_string(),
+    };
+    let sql = format!(
+        "SELECT {}, {}, {}, {}, {}, {}, {}, {} FROM providers",
+        select_expr(&col_id),
+        select_expr(&col_app),
+        select_expr(&col_name),
+        select_expr(&col_settings),
+        select_expr(&col_key),
+        select_expr(&col_base),
+        select_expr(&col_model),
+        select_expr(&col_current),
+    );
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        bool,
+    );
+    let mut rows: Vec<Row> = Vec::new();
+    {
+        let mut stmt = conn.prepare(&sql)?;
+        let mapped = stmt.query_map([], |r| {
+            let g = |i: usize| -> rusqlite::Result<String> {
+                Ok(r.get::<_, Option<String>>(i)?.unwrap_or_default().trim().to_string())
+            };
+            let current = matches!(g(7)?.as_str(), "1" | "true");
+            Ok((g(0)?, g(1)?, g(2)?, g(3)?, g(4)?, g(5)?, g(6)?, current))
+        })?;
+        for row in mapped {
+            rows.push(row?);
+        }
+    }
+    rows.sort_by_key(|r| !(r.7 || current_ids.contains(&r.0)));
+
+    let mut seen: HashSet<(AiProvider, String, String)> = HashSet::new();
+    for (id, app, name_raw, settings, d_key, d_base, d_model, _) in rows {
+        let app = app.to_ascii_lowercase();
+        let name = if !name_raw.is_empty() {
+            name_raw
+        } else if !id.is_empty() {
+            id.clone()
+        } else {
+            "cc-switch provider".to_string()
+        };
+
+        let mut draft = if settings.is_empty() {
+            None
+        } else {
+            match serde_json::from_str::<Value>(&settings) {
+                Ok(v) => cc_switch_draft_from_settings(&app, &v),
+                Err(_) => {
+                    skip_entry(&mut report, &name, "invalid settings_config JSON");
+                    continue;
+                }
+            }
+        };
+        if draft.is_none() && (!d_key.is_empty() || !d_base.is_empty()) {
+            let provider = match app.as_str() {
+                "claude" => AiProvider::AnthropicCompatible,
+                "gemini" => AiProvider::Gemini,
+                _ => AiProvider::OpenaiCompatible,
+            };
+            draft = Some(CcSwitchDraft {
+                provider,
+                api_key: String::new(),
+                auth: provider.default_auth_method(),
+                endpoint: String::new(),
+                model: String::new(),
+                style: provider.default_api_style(),
+                models: Vec::new(),
+            });
+        }
+        let Some(mut draft) = draft else {
+            skip_entry(&mut report, &name, "unsupported provider type or empty settings_config");
+            continue;
+        };
+        // Fill gaps from direct columns when present.
+        if draft.api_key.is_empty() {
+            draft.api_key = d_key;
+        }
+        if draft.endpoint.is_empty() {
+            draft.endpoint = d_base;
+        }
+        if draft.model.is_empty() {
+            draft.model = d_model;
+        }
+        push_unique_model(&mut draft.models, &draft.model.clone());
+
+        if draft.api_key.is_empty() {
+            skip_entry(&mut report, &name, "no API key (official login or empty credentials)");
+            continue;
+        }
+        let mut cfg = AiConfig::from_provider(draft.provider);
+        cfg.api_key = draft.api_key;
+        cfg.auth_method = draft.auth;
+        cfg.api_style = draft.style;
+        if !draft.endpoint.is_empty() {
+            cfg.endpoint = draft.endpoint;
+        }
+        cfg.model = draft.model;
+        if !seen.insert((cfg.provider, cfg.effective_endpoint(), cfg.api_key.clone())) {
+            skip_entry(&mut report, &name, "duplicate of an earlier provider");
+            continue;
+        }
+        finalize_external_item(&mut report, name, cfg, draft.models);
+    }
+    Ok(report)
+}
+
 /// Build the list of default local DBX storage directories to inspect on the current OS.
 fn default_dbx_candidate_dirs() -> Vec<PathBuf> {
     dbx_candidate_dirs_from(

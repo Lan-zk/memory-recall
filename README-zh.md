@@ -1,0 +1,269 @@
+<p align="center"><img src="packaging/assets/icon.png" width="84" alt="Memory Recall" /></p>
+
+<h1 align="center">Memory Recall</h1>
+
+<p align="center">
+  <b>本地优先的跨 Agent 记忆中枢与原生会话接力工作台 —— 桌面端 + CLI + MCP + Skill，基于 Rust + GPUI 构建。</b>
+</p>
+
+<p align="center">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-1.101-F74C00?logo=rust&logoColor=white" />
+  <img alt="GPUI" src="https://img.shields.io/badge/UI-GPUI%20Desktop-7C5CFC" />
+  <img alt="SQLite FTS5" src="https://img.shields.io/badge/SQLite-WAL%20%2B%20FTS5%20Bigram-003B57?logo=sqlite&logoColor=white" />
+  <img alt="MCP" src="https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0-111827" />
+  <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-4B5563" />
+  <img alt="Local-First" src="https://img.shields.io/badge/privacy-100%25%20Local--First-16A34A" />
+  <img alt="License" src="https://img.shields.io/badge/license-MIT-2563EB" />
+</p>
+
+<p align="center"><a href="README.md">English</a> | <b>简体中文</b></p>
+
+---
+
+## 为什么需要 Memory Recall？
+
+日常写代码时，我们往往会在 **Claude Code**、**Codex CLI**、**OpenCode**、**Antigravity**、**DeepSeek Harness (DSH)** 和 **ZCode** 之间来回切换——但每家工具都把对话历史锁在各自私有的本地格式里，彼此完全割裂。
+
+- **一切换 Agent，上下文瞬间归零。** 在 Claude Code 里花两小时排查出的根因与架构取舍，切到 Codex CLI 或 OpenCode 打开同一个仓库，一切又得重头讲起。
+- **项目规矩和踩坑结论反复口述。** 目录约定、构建禁忌、“这个方案试过走不通”，每隔几天就要在不同会话里重新敲一遍。
+- **Token 见底或额度受限时被迫断档。** 长会话一旦撞上上下文上限或配额耗尽，手写交接摘要既费神又容易漏掉关键细节。
+
+**Memory Recall** 将本机所有编程 Agent 的历史会话增量汇聚到同一个本地私有库（`~/.memory-recall`），在严格受控的 Token 预算内提炼出随取随用的项目热简报，并支持把当前会话直接转换成目标 Agent 的**原生会话格式**，一键 `--resume` 无缝接力。
+
+---
+
+## 三层记忆架构（`L0` / `L1` / `L2`）
+
+设计理念源自 *The Bitter Lesson for Agent Memory*：与其依赖脆弱的切片检索往每次提问里硬塞噪音，不如为 Agent 提供**零跳直达的热简报（L0）**、**一跳按需召回的精选索引（L1）**与**不可变的全量事件日志（L2）**，让模型按需逐层下钻。
+
+```mermaid
+flowchart LR
+    Agents["编程 Agents<br/>Claude Code · Codex CLI · OpenCode<br/>Antigravity · DSH · ZCode"] -->|"增量水位线同步"| L2
+
+    subgraph Store["~/.memory-recall/memory.db（100% 本地存储）"]
+        L2["L2 · 不可变事件日志<br/>SQLite WAL + 中英 FTS5 Bigram"]
+        L1["L1 · 提炼记忆索引<br/>架构决策 · 交接单 · 跨 Agent 原生记忆"]
+        L0["L0 · 热上下文缓存<br/>受 Token 预算约束的项目简报"]
+        L2 -->|"distill / AI 整理"| L1
+        L1 -->|"归纳晋升"| L0
+    end
+
+    L0 -->|"0 跳 · 会话启动即加载"| Target["当前活跃 Agent 会话"]
+    L1 -->|"1 跳 · 按需精准召回"| Target
+    L2 -->|"BM25 检索 / 原文回溯"| Target
+```
+
+| 层级 | 核心职责 | 读取路径 | 底层表结构 |
+| --- | --- | --- | --- |
+| **L0 · 热上下文（Hot Context）** | 高度凝练的项目简报 + 全局偏好 + 当前活跃交接单，严格控制在 Token 预算内 | **0 跳（0-hop）**：会话启动即自动注入（Hook、MCP Resource 或 `mrecall context --budget`） | `memories` (`tier = 'l0'`) |
+| **L1 · 提炼记忆索引（Distilled Index）** | 已确认决策、编码偏好、带冲突检测的记忆提案、历史交接单，以及只读纳管的各 Agent 原生记忆文件 | **1 跳（1-hop）**：通过 MCP 工具（`memory_l1_read`、`get_project_context`）或 `mrecall memory` 按需调取 | `memories` (`tier = 'l1'`), `handoffs`, `native_memories` |
+| **L2 · 不可变事件日志（Event Log）** | 按来源水位线增量同步的完整对话流水，内置中英文二元分词（CJK Bigram）+ BM25 全文索引 | **深度回溯**：`mrecall search`、`memory_search`、`memory_session_read` 或只读安全 SQL | `events`, `events_fts`, `sessions`, `watermarks` |
+
+---
+
+## 支持的编程 Agent 矩阵
+
+| 编程 Agent | 增量同步 | 原生会话接力（`--resume`） | MCP / Hook 接入 | 原生记忆纳管 |
+| --- | :---: | --- | --- | :---: |
+| **Claude Code** | ✅ | ✅ `claude --resume <id>` | ✅ MCP + Hooks + Skill | ✅ |
+| **Codex CLI** | ✅ | ✅ `codex resume <id>` | ✅ MCP + Hooks + Skill | ✅ |
+| **OpenCode** | ✅ | ✅ `opencode --session <id>`（自动备份本地库后写入） | ✅ MCP + Skill | ✅ |
+| **Antigravity** | ✅ | 🧪 便携转写实验导入（`--allow-experimental`） | ✅ MCP + Skill | ✅ |
+| **DeepSeek Harness (DSH)** | ✅ | ✅ `dsh --resume <id>` | ✅ MCP + Skill | ✅ |
+| **ZCode** | ✅ | ✅ `zcode --resume <id>`（检测到本地客户端时启用） | ✅ MCP + Hooks + Skill | ✅ |
+
+> **在用其他小众或自研 Agent？** 运行 `mrecall discover --needle "<对话里的唯一短语>"` 即可自动扫描近期日志路径，并通过 `mrecall register` 或 `mrecall import` 接入归档。
+
+---
+
+## 核心特性
+
+### Mica Quiet 原生桌面工作台（Rust + GPUI）
+- **真实毛玻璃浅色 / 深色主题**：基于 `gpui-kit` 打造的 *Mica Quiet* 视觉语言，硬件加速毛玻璃通透质感，自动跟随 macOS 与 Windows 系统外观切换。
+- **实时神经蒸馏总览（Live Neural Distillation）**：动态光纤脉冲路由画布实时呈现各 Agent 与 L0 / L1 / L2 缓存层之间的读写流量，搭配 4 张原生 GPU 图表（7 日命中趋势、各 Agent 命中分布、缓存层占比、L2 → L1 → L0 → Agent 桑基流向图）以及可拖拽回溯的 **24 小时缓存命中时间轴**。
+- **2.5D 三层缓存探索器**：立体分层展示 L0 / L1 / L2 记忆地层，支持逐层下钻审阅、编辑、批准提案、一键回滚 L0 简报或直接跳回 L2 原始对话。
+- **菜单栏 / 系统托盘快捷胶囊**：常驻系统托盘的毛玻璃微胶囊，无需切出编辑器即可一眼查看缓存就绪度、命中率、手动触发同步或生成交接。
+
+### 跨 Agent 原生会话接力
+- **直写原生会话格式 + 终端一键续跑**：将完整历史（或勾选的关键轮次）连同项目当前 **L0 热简报**直接写入 **Claude Code**、**Codex CLI**、**OpenCode**、**DSH** 或 **ZCode** 的原生会话存储，并在桌面端一键拉起 **Terminal** 直接续跑。
+- **结构化脱敏交接单**：想开一个干净的新会话？也可一键生成或导出精选且自动脱敏的交接提示词（`mrecall handoff` 或同步至仓库 `.ai-memory/`）。
+- **默认 Dry-Run 安全预演**：CLI 与 MCP 的原生迁移默认仅预览目标路径与写入条数，只有显式传入 `--execute`（`dry_run: false`）才会落盘。
+
+### 内置纯 Rust AI 整理引擎与零门槛导入
+- **纯 Rust 进程内 HTTP 引擎**：基于 `reqwest` + `rustls-tls` + `socks`，零 Node / Python 依赖；原生内置 **OpenAI**、**Claude (Anthropic)**、**Gemini**、**DeepSeek**、**Kimi**、**Qwen（通义千问）**、**智谱 GLM**、**MiniMax**、**Ollama** 以及任意 OpenAI / Anthropic 兼容网关支持。
+- **一键只读识别与预览导入**：支持从本机 **`cc-switch`**、**`Magpie`**、**DBX** 配置或粘贴的 JSON 中只读扫描已有模型与密钥，先预览勾选再导入，无需重复填表。
+- **本地 CLI 兜底与零 LLM 蒸馏**：不配 API Key 也能用——既可调用本机已装好的无头 CLI（`mrecall organize --agent claude|codex|opencode|dsh`，支持 `--rollback <run_id>` 一键回滚 L0），也可运行完全确定性的零 LLM 提取（`mrecall distill`）。
+
+### 零 Node 依赖的 CLI（`mrecall`）、MCP Server 与 Agent Skill
+- **`mrecall` 命令行**：单文件纯 Rust 二进制，包揽增量同步、文件监听、中英文 BM25 检索、记忆治理、原生迁移与接入自检。
+- **`memory-mcp` 服务**：高性能 stdio JSON-RPC 2.0 服务（兼容换行分隔与 `Content-Length` 帧协议），提供 **17 个 MCP 工具**与 **4 个 MCP 资源**，所有调用耗时与脱敏参数均记录在 `mcp_traces` 审计表中。
+- **开箱即用的 Agent Skill（[`skills/memory-recall`](skills/memory-recall/SKILL.md)）**：让 Agent 在听到“上次怎么修的”“接着刚才 Codex 的进度做”或同一报错连续失败两次时主动检索记忆，彻底告别脆弱的 Node 包装脚本。
+
+### 本地优先的隐私安全与干净卸载
+- **100% 本地可控**：所有 SQLite WAL 数据库、备份与配置默认仅存于 `~/.memory-recall`（可通过 `$MEMORY_RECALL_HOME` 或 `--home` 覆盖），绝不偷偷上传。
+- **全链路自动密钥脱敏**：记忆写入、交接草稿、`.ai-memory/` 导出、原生会话迁移与 MCP 审计日志均自动识别并掩码 `Bearer`、`sk-`、`ghp_` / `github_pat_`、`AKIA`、`api_key=` / `token=` / `password=` / `密码：` 及 PEM 私钥块。
+- **写前备份与只读 SQL 护栏**：每次修改 Agent 配置、Hooks 或原生会话库前都会先备份到 `~/.memory-recall/backups/` 并采用临时文件原子替换；`mrecall sql` 强制启用 `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`。
+- **一键干净卸载向导**：桌面设置页与 `mrecall uninstall` 均支持先只读预览将移除的 MCP 配置、Hooks、Skill 与 CLI 软链；默认保留你的记忆库（仅显式勾选 / 传入 `--purge-data` 才彻底清除），且**永远不会触碰或删除任何 Agent 的原始会话文件**。
+
+---
+
+## 快速上手
+
+### 1. 启动桌面应用
+
+从 GitHub **Releases** 下载 macOS（`.dmg`）或 Windows（`-setup.exe` 安装包 / `-portable.zip` 便携版），或直接从源码构建运行。
+
+```bash
+# macOS 首次打开 ad-hoc 签名包若遇到 Gatekeeper 提示：
+xattr -cr "/Applications/Memory Recall.app"
+
+# 可选：将内置的 mrecall 软链到 /usr/local/bin 或 ~/.local/bin
+bash "/Applications/Memory Recall.app/Contents/Resources/install-cli.sh"
+```
+
+### 2. `mrecall` 命令行速查
+
+全局参数：`--home <PATH>`、`-p, --project <路径或项目名>`、`--json`、`--caller <AGENT>`。
+
+```bash
+# 1. 发现并增量同步本机各 Agent 历史会话
+mrecall discover
+mrecall sync                                   # 可指定单一来源：--source claude|codex|dsh|opencode|antigravity|zcode
+mrecall watch --debounce-ms 800                # 常驻监听会话文件变更并自动增量入库
+
+# 2. 获取项目热上下文 & 中英文 BM25 全文检索
+mrecall --project . context --budget 4000      # 按 Token 预算输出 0 跳热上下文
+mrecall --project . search "中文分词 缓存命中" --limit 10
+mrecall overview
+mrecall session list
+mrecall session <session_id> --query "报错关键字" --around 2
+mrecall describe
+mrecall sql "SELECT source, COUNT(*) AS sessions FROM sessions GROUP BY source"
+
+# 3. 蒸馏、治理与 AI 整理 L0 / L1 记忆
+mrecall --project . distill                    # 零 LLM 确定性提取 L0 简报与 L1 候选
+mrecall --project . native-memories --sync     # 只读索引各 Agent 原生记忆文件
+mrecall --project . organize --dry-run         # 预览整理范围与 Token 估算
+mrecall --project . organize --agent claude --days 30
+mrecall --project . memory list
+mrecall --project . memory l0-write --body "纯 Rust 工作区：GPUI 桌面端 + stdio MCP"
+mrecall --project . memory propose --title "FTS5 分词" --body "采用 CJK 二元分词保障中文召回" --auto-load
+mrecall memory approve <id>
+mrecall --project . sync-md --repo .           # 导出脱敏 Markdown 到仓库 .ai-memory/
+
+# 4. 跨 Agent 交接单与原生会话迁移
+mrecall --project . handoff --target codex --sessions <id> --next-steps "补齐集成测试" --save --active
+mrecall transfer <session_id> --to claude              # 默认 dry-run 安全预览
+mrecall transfer <session_id> --to claude --execute    # 自动备份 + 脱敏 + 写入原生会话
+
+# 5. 缓存命中遥测与干净卸载预览
+mrecall cache-stats
+mrecall uninstall --dry-run
+```
+
+### 3. 接入 MCP Server
+
+推荐使用内置的 `connect` 子命令先预览 Unified Diff，自动备份后再原子写入：
+
+```bash
+mrecall connect detect
+mrecall connect diff  --agent claude --scope project --project-dir /path/to/repo
+mrecall connect apply --agent claude --scope project --project-dir /path/to/repo
+mrecall connect test-mcp
+```
+
+也可以手动写入客户端的 MCP JSON 配置（加 `--project` 可将服务锁定在单个仓库作用域；省略则为全库模式）：
+
+```json
+{
+  "mcpServers": {
+    "memory-recall": {
+      "command": "mrecall",
+      "args": ["--project", "/path/to/repo", "mcp"]
+    }
+  }
+}
+```
+
+> Codex CLI（`~/.codex/config.toml`）使用 `[mcp_servers.memory-recall]` 段，可直接用 `mrecall connect apply --agent codex` 自动写入。
+
+<details>
+<summary><b>查看全部 17 个 MCP 工具与 4 个 MCP 资源</b></summary>
+
+**MCP 工具（17 个）：**
+- **项目上下文与总览**：`get_project_context`、`memory_overview`、`memory_describe`
+- **L0 / L1 记忆读写与蒸馏**：`memory_l0_read`、`memory_l0_write`、`memory_l0_invalidate`、`memory_l1_read`、`memory_l1_write`、`propose_project_memory`、`memory_distill_project`
+- **跨 Agent 原生记忆**：`memory_list_native_memories`、`memory_adopt_native_memory`
+- **L2 检索与会话精读**：`memory_search`、`memory_session_read`、`memory_sql_query`
+- **跨 Agent 交接与原生迁移**：`memory_handoff`、`memory_transfer_native`（默认 `dry_run: true`）
+
+**MCP 资源（4 个）：**
+- `memory://projects`
+- `memory://l0/hot`
+- `memory://project/{name}/context`
+- `memory://project/{name}/handoff`
+
+</details>
+
+### 4. 安装 Agent Skill 与生命周期 Hooks
+
+```bash
+# 为指定 Agent 安装 SKILL.md（支持 claude | codex | opencode | antigravity | dsh | zcode）
+mrecall connect install-skill --agent claude
+
+# 无损合并安装生命周期 Hooks（支持 claude | codex | zcode | all，绝不覆盖你原有的 hooks）
+mrecall install-hooks --agent claude
+mrecall install-hooks --agent claude --with-prompt-recall   # 可选：每次提问时自动做项目级关键词召回
+```
+
+---
+
+## 从源码构建
+
+仓库通过 [`rust-toolchain.toml`](rust-toolchain.toml) 锁定稳定版 Rust **`1.101.0`**（`gpui-kit = "1.1.0"` 依赖要求）。
+
+```bash
+# 编译 CLI 与内置 MCP Server
+cargo build --release --bin mrecall
+
+# 编译 GPUI 原生桌面应用
+cargo build --release --bin memory-recall-app
+
+# 运行隔离的集成测试（全部在 TempDir 中执行，绝不触碰你真实的 ~/.memory-recall）
+cargo test -p memory-core -p memory-mcp -p memory-cli
+```
+
+### 打包双平台发行版
+
+- **macOS（`.app` + `.dmg`）**：
+  ```bash
+  bash packaging/macos/build-macos.sh --arch arm64   # 同时支持 x86_64 | universal
+  ```
+- **Windows（`-setup.exe` 安装包 + `-portable.zip` 便携包）** —— 需在 Windows 本机环境编译（依赖 Rust `1.101.0`、MSVC Build Tools、提供 `fxc.exe` 以编译 GPUI D3D11 HLSL 着色器的 Windows SDK，以及 NSIS）：
+  ```powershell
+  pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-windows.ps1
+  ```
+
+---
+
+## 工作区结构
+
+```text
+memory-recall/
+├── crates/
+│   ├── memory-core/   # SQLite WAL + 中英 FTS5 Bigram 检索引擎、密钥脱敏、6 大 Agent 适配器、
+│   │                  # 原生会话迁移与终端续跑、纯 Rust AI HTTP 引擎、cc-switch/Magpie/DBX 导入、
+│   │                  # 零 LLM 蒸馏、无头 CLI 整理器、MCP/Hooks 接入与干净卸载
+│   ├── memory-cli/    # `mrecall` 命令行二进制（25 个子命令，封装 memory-core 与 memory-mcp）
+│   ├── memory-mcp/    # Stdio JSON-RPC 2.0 MCP Server（17 个工具、4 个资源、mcp_traces 审计日志）
+│   └── memory-gui/    # `memory-recall-app` 原生桌面端（Rust + GPUI / gpui-kit，含系统托盘微胶囊）
+├── skills/
+│   └── memory-recall/ # 零 Node 跨 Agent 记忆与接力 SKILL.md
+└── packaging/         # macOS (.app / .dmg) 与 Windows (NSIS setup.exe / portable.zip) 打包脚本
+```
+
+---
+
+## 开源许可
+
+基于 [MIT License](Cargo.toml) 许可发布。

@@ -1,13 +1,13 @@
-//! View 5: Data, Sync, Privacy Settings & Collapsed-by-Default Developer Inspector.
-//!
-//! Product language rule: NO L0/L1/L2, FTS5, WAL, SQL, or MCP trace jargon appears
-//! anywhere outside the collapsed `开发者透视（高级 · 底层引擎）` panel.
+//! View 5: Settings organized into 4 focused tabs:
+//! 1. 通用与外观 (Appearance & Tray)
+//! 2. AI 与自动整理 (Built-in AI Models & Linked Auto-Organize)
+//! 3. 来源与同步 (6 Local Sources, Watcher & Custom Import)
+//! 4. 隐私、备份与卸载 (Privacy/Redaction, Backup & Clean Uninstall)
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable};
@@ -15,20 +15,37 @@ use gpui_kit::*;
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    auto_mode_from_index, auto_mode_index, format_bytes, format_run_time, format_sql_meta,
-    format_tokens_k, format_usage_label, humanize_sql_error, organize_run_can_rollback,
-    organize_run_status, organize_run_summary, short_hhmmss, step_value,
-    uninstall_agent_artifact_tags, uninstall_has_removable, uninstall_summary_subtitle,
-    usage_ratio, ActiveView, DevTab, ProjectTab,
+    auto_mode_from_index, auto_mode_index, format_bytes, format_run_time, format_tokens_k,
+    format_usage_label, organize_run_can_rollback, organize_run_status, organize_run_summary,
+    step_value, uninstall_agent_artifact_tags, uninstall_has_removable, uninstall_summary_subtitle,
+    usage_ratio, ActiveView, SettingsTab,
 };
 use crate::theme::{
     action_btn, agent_chip, agent_short_name, card_surface, notice_banner, pal,
     parse_theme_preference, pill, spinner_action_btn, status_dot, tonal_well, BtnKind, PillTone,
-    ThemePreference, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_BODY, FONT_MONO_META,
-    FONT_PAGE_TITLE, FONT_UI_SM, MONO_FONT,
+    ThemePreference, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM,
+    MONO_FONT,
 };
 use crate::views::ai_settings::render_ai_models_card;
-use memory_core::{AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeScope};
+use memory_core::{AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeScope, OrganizeEngine};
+
+fn settings_tab_index(tab: SettingsTab) -> usize {
+    match tab {
+        SettingsTab::General => 0,
+        SettingsTab::AiAndAuto => 1,
+        SettingsTab::Sources => 2,
+        SettingsTab::PrivacyAndMaintenance => 3,
+    }
+}
+
+fn settings_tab_from_index(idx: usize) -> SettingsTab {
+    match idx {
+        1 => SettingsTab::AiAndAuto,
+        2 => SettingsTab::Sources,
+        3 => SettingsTab::PrivacyAndMaintenance,
+        _ => SettingsTab::General,
+    }
+}
 
 pub fn render_settings_view(
     app: &MemoryRecallApp,
@@ -70,25 +87,81 @@ pub fn render_settings_view(
             }),
         ));
 
-    let appearance_card = render_appearance_card(app, cx);
-    let ai_models_card = render_ai_models_card(app, compact, cx);
-    let adapters_card = render_adapters_card(app, compact, cx);
-    let custom_import_card = render_custom_source_card(app, cx);
-    let privacy_card = render_privacy_card(app, cx);
-    let backup_card = render_backup_card(app, cx);
-    let split_row = if compact {
-        v_flex().w_full().gap(px(10.)).child(privacy_card).child(backup_card)
-    } else {
-        h_flex()
-            .w_full()
-            .items_stretch()
-            .gap(px(10.))
-            .child(privacy_card)
-            .child(backup_card)
-    };
-    let auto_card = render_auto_organize_card(app, compact, cx);
-    let uninstall_section = render_uninstall_section(app, cx);
-    let dev_card = render_dev_inspector_card(app, compact, cx);
+    let category_bar = h_flex()
+        .w_full()
+        .flex_shrink_0()
+        .px(px(18.))
+        .py(px(10.))
+        .bg(rgb(pal().bg_soft))
+        .border_b_1()
+        .border_color(rgb(pal().border_soft))
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .flex_wrap()
+        .child(
+            TabBar::new("st-category-tabs")
+                .segmented()
+                .selected_index(settings_tab_index(app.settings_tab))
+                .child(Tab::new().label("通用与外观"))
+                .child(Tab::new().label("AI 与自动整理"))
+                .child(Tab::new().label("来源与同步"))
+                .child(Tab::new().label("隐私、备份与卸载"))
+                .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                    this.settings_tab = settings_tab_from_index(*idx);
+                    this.settings_scroll_handle.scroll_to_top_of_item(0);
+                    cx.notify();
+                })),
+        );
+
+    let mut scroll_col = v_flex()
+        .id("settings-scroll")
+        .flex_1()
+        .min_h_0()
+        .px(px(18.))
+        .py(px(14.))
+        .pb(px(32.))
+        .gap(px(14.))
+        .overflow_y_scroll()
+        .track_scroll(&app.settings_scroll_handle);
+
+    match app.settings_tab {
+        SettingsTab::General => {
+            scroll_col = scroll_col.child(render_appearance_card(app, cx));
+        }
+        SettingsTab::AiAndAuto => {
+            // NOTE: child order matches `AI_CARD_SCROLL_IX` (= 0) and `AUTO_CARD_SCROLL_IX` (= 1).
+            scroll_col = scroll_col
+                .child(render_ai_models_card(app, compact, cx))
+                .child(render_auto_organize_card(app, compact, cx));
+        }
+        SettingsTab::Sources => {
+            scroll_col = scroll_col
+                .child(render_adapters_card(app, compact, cx))
+                .child(render_custom_source_card(app, cx));
+        }
+        SettingsTab::PrivacyAndMaintenance => {
+            let privacy_card = render_privacy_card(app, cx);
+            let backup_card = render_backup_card(app, cx);
+            let split_row = if compact {
+                v_flex()
+                    .w_full()
+                    .gap(px(10.))
+                    .child(privacy_card)
+                    .child(backup_card)
+            } else {
+                h_flex()
+                    .w_full()
+                    .items_stretch()
+                    .gap(px(10.))
+                    .child(privacy_card)
+                    .child(backup_card)
+            };
+            scroll_col = scroll_col
+                .child(split_row)
+                .child(render_uninstall_section(app, cx));
+        }
+    }
 
     v_flex()
         .size_full()
@@ -96,28 +169,8 @@ pub fn render_settings_view(
         .min_w_0()
         .overflow_hidden()
         .child(header)
-        .child(
-            v_flex()
-                .id("settings-scroll")
-                .flex_1()
-                .min_h_0()
-                .px(px(18.))
-                .py(px(14.))
-                .pb(px(32.))
-                .gap(px(14.))
-                .overflow_y_scroll()
-                .track_scroll(&app.settings_scroll_handle)
-                // NOTE: child order matters — `AI_CARD_SCROLL_IX` (= 1) targets `ai_models_card`,
-                // `AUTO_CARD_SCROLL_IX` (= 5) targets `auto_card`.
-                .child(appearance_card)
-                .child(ai_models_card)
-                .child(adapters_card)
-                .child(custom_import_card)
-                .child(split_row)
-                .child(auto_card)
-                .child(uninstall_section)
-                .child(dev_card),
-        )
+        .child(category_bar)
+        .child(scroll_col)
 }
 
 fn render_appearance_card(
@@ -363,13 +416,60 @@ fn render_auto_organize_card(
     compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    let cfg = &app.snapshot.config.auto_organize;
+    let app_cfg = &app.snapshot.config;
+    let cfg = &app_cfg.auto_organize;
+    let engine = app_cfg.organize_engine;
     let mode = cfg.mode;
     let off = mode == AutoOrganizeMode::Off;
     let running = app.auto_cancel.is_some();
     let usage = &app.snapshot.daily_organize_usage;
 
-    // ---- Header: title + 3-way mode segmented control --------------------------------
+    let ready_default = app_cfg.ready_default_ai_config();
+    let resolved_builtin = cfg
+        .ai_config_id
+        .as_deref()
+        .and_then(|id| app_cfg.resolve_ai_config(Some(id)))
+        .filter(|c| c.config.is_ready())
+        .or(ready_default);
+
+    let use_builtin_ui = match engine {
+        OrganizeEngine::BuiltinApi => true,
+        OrganizeEngine::LocalCli => false,
+        OrganizeEngine::Auto => resolved_builtin.is_some(),
+    };
+
+    let cur_agent = cfg
+        .agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let preset_agent = app
+        .snapshot
+        .cli_agents
+        .iter()
+        .find(|a| Some(a.id.to_ascii_lowercase()) == cur_agent && a.available)
+        .or_else(|| app.snapshot.cli_agents.iter().find(|a| a.available));
+
+    let (routing_label, routing_tone) = if use_builtin_ui {
+        if let Some(item) = resolved_builtin {
+            (format!("当前生效：内置 API · {}", item.name), PillTone::Ok)
+        } else {
+            (
+                "当前生效：内置 API（尚未就绪，请先配置模型）".to_string(),
+                PillTone::Ochre,
+            )
+        }
+    } else if let Some(ag) = preset_agent {
+        (
+            format!("当前生效：本机 CLI · {}", agent_short_name(&ag.id)),
+            PillTone::Accent,
+        )
+    } else {
+        ("当前生效：本机 CLI（未检测到可用 Agent）".to_string(), PillTone::Ochre)
+    };
+
+    // ---- Header: title + live routing pill + 3-way mode segmented control -------------
     let header = h_flex()
         .w_full()
         .items_center()
@@ -379,13 +479,20 @@ fn render_auto_organize_card(
         .child(
             v_flex()
                 .min_w_0()
-                .gap(px(2.))
+                .gap(px(3.))
                 .child(
-                    div()
-                        .text_size(px(FONT_CARD_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(pal().ink_focal))
-                        .child("自动整理记忆"),
+                    h_flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_size(px(FONT_CARD_TITLE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(pal().ink_focal))
+                                .child("自动整理记忆"),
+                        )
+                        .child(pill(routing_label, routing_tone)),
                 )
                 .child(
                     div()
@@ -447,157 +554,285 @@ fn render_auto_organize_card(
         );
     }
 
-    // ---- Compact controls (auto-saved) ------------------------------------------------
-    let cur_agent = cfg
-        .agent_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_ascii_lowercase);
-    let mut agent_row = h_flex().flex_1().min_w_0().items_center().gap(px(6.)).flex_wrap();
-    agent_row = agent_row.child(auto_chip(
-        "st-auto-agent-auto",
-        "自动选可用",
-        cur_agent.is_none(),
-        false,
-        cx.listener(|this, _, _, cx| {
-            this.save_auto_organize_config(|c| c.agent_id = None, cx);
-        }),
-    ));
-    for id in ["claude", "codex", "opencode", "dsh"] {
-        let available = app
-            .snapshot
-            .cli_agents
-            .iter()
-            .any(|a| a.id.eq_ignore_ascii_case(id) && a.available);
+    // ---- Engine-linked controls (auto-saved) -----------------------------------------
+    let scope_idx = if cfg.scope == AutoOrganizeScope::PinnedOnly { 1 } else { 0 };
+    let scope_control = h_flex()
+        .items_center()
+        .gap(px(8.))
+        .child(auto_row_label("范围"))
+        .child(
+            TabBar::new("st-auto-scope-tabs")
+                .segmented()
+                .selected_index(scope_idx)
+                .child(Tab::new().label("常用项目"))
+                .child(Tab::new().label("仅置顶项目"))
+                .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                    let scope = if *idx == 1 {
+                        AutoOrganizeScope::PinnedOnly
+                    } else {
+                        AutoOrganizeScope::Curated
+                    };
+                    this.save_auto_organize_config(|c| c.scope = scope, cx);
+                })),
+        );
+
+    let mut controls = tonal_well().bg(rgb(pal().bg_soft)).p(px(11.)).gap(px(9.));
+
+    if use_builtin_ui {
+        if resolved_builtin.is_none() {
+            controls = controls.child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .flex_wrap()
+                    .child(
+                        notice_banner(
+                            IconName::Info,
+                            PillTone::Ochre,
+                            "当前处于「内置 API」模式，但尚未配置就绪的 AI 模型。请先在上方添加或导入配置。",
+                        )
+                        .flex_1()
+                        .min_w(px(220.)),
+                    )
+                    .child(action_btn(
+                        "st-auto-goto-ai",
+                        "前往上方配置模型",
+                        BtnKind::Primary,
+                        Some(IconName::Plus),
+                        true,
+                        false,
+                        cx.listener(|this, _, window, cx| {
+                            this.jump_to_ai_models_card(window, cx);
+                        }),
+                    )),
+            );
+        } else {
+            let selected_ai_id = cfg
+                .ai_config_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let default_label = match ready_default {
+                Some(def) => format!("默认模型（{}）", def.name),
+                None => "默认模型".to_string(),
+            };
+            let mut profile_row = h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(6.))
+                .flex_wrap()
+                .child(auto_chip(
+                    "st-auto-ai-default",
+                    default_label,
+                    selected_ai_id.is_none(),
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.save_auto_organize_config(|c| c.ai_config_id = None, cx);
+                    }),
+                ));
+
+            for item in &app_cfg.ai_configs {
+                let is_ready = item.config.is_ready();
+                let is_active = selected_ai_id == Some(item.id.as_str());
+                let item_id = item.id.clone();
+                let model_tag = if item.config.model.trim().is_empty() {
+                    item.config.provider.label().to_string()
+                } else {
+                    item.config.model.trim().to_string()
+                };
+                let chip = div()
+                    .id(SharedString::from(format!("st-auto-ai-{}", item.id)))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(if is_active {
+                        pal().indigo_border
+                    } else {
+                        pal().border
+                    }))
+                    .bg(rgb(if is_active {
+                        pal().indigo_wash
+                    } else if !is_ready {
+                        pal().bg_well
+                    } else {
+                        pal().bg_card
+                    }))
+                    .text_color(rgb(if !is_ready {
+                        pal().ink_disabled
+                    } else if is_active {
+                        pal().indigo_active
+                    } else {
+                        pal().ink_2
+                    }))
+                    .text_size(px(FONT_CAPTION))
+                    .font_weight(if is_active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .whitespace_nowrap()
+                    .flex_shrink_0()
+                    .child(status_dot(if is_ready {
+                        pal().ok_dot
+                    } else {
+                        pal().ochre
+                    }))
+                    .child(format!("{} · {model_tag}", item.name));
+
+                let chip = if !is_ready {
+                    chip.cursor_default()
+                } else {
+                    chip.cursor_pointer()
+                        .hover(move |s| {
+                            if is_active {
+                                s
+                            } else {
+                                s.bg(rgb(pal().bg_hover))
+                                    .border_color(rgb(pal().border_strong))
+                            }
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let id = item_id.clone();
+                            this.save_auto_organize_config(|c| c.ai_config_id = Some(id), cx);
+                        }))
+                };
+                profile_row = profile_row.child(chip);
+            }
+
+            controls = controls.child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(auto_row_label("内置模型").mt(px(5.)))
+                    .child(profile_row),
+            );
+        }
+        controls = controls.child(scope_control);
+    } else {
+        let mut agent_row = h_flex().flex_1().min_w_0().items_center().gap(px(6.)).flex_wrap();
         agent_row = agent_row.child(auto_chip(
-            SharedString::from(format!("st-auto-agent-{id}")),
-            agent_short_name(id),
-            cur_agent.as_deref() == Some(id),
-            !available,
-            cx.listener(move |this, _, _, cx| {
-                this.save_auto_organize_config(|c| c.agent_id = Some(id.to_string()), cx);
+            "st-auto-agent-auto",
+            "自动选可用",
+            cur_agent.is_none(),
+            false,
+            cx.listener(|this, _, _, cx| {
+                this.save_auto_organize_config(|c| c.agent_id = None, cx);
             }),
         ));
-    }
-
-    let preset_agent = app
-        .snapshot
-        .cli_agents
-        .iter()
-        .find(|a| Some(a.id.to_ascii_lowercase()) == cur_agent && a.available)
-        .or_else(|| app.snapshot.cli_agents.iter().find(|a| a.available));
-    let cur_model = cfg.model.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let mut model_row = h_flex().flex_1().min_w_0().items_center().gap(px(6.)).flex_wrap();
-    model_row = model_row.child(auto_chip(
-        "st-auto-model-default",
-        "默认高质量",
-        cur_model.is_none(),
-        false,
-        cx.listener(|this, _, window, cx| {
-            this.set_auto_model(None, window, cx);
-        }),
-    ));
-    if let Some(ag) = preset_agent {
-        for m in ag.models.iter().filter(|m| m.as_str() != "default").take(3) {
-            let m_set = m.clone();
-            model_row = model_row.child(auto_chip(
-                SharedString::from(format!("st-auto-model-{m}")),
-                m.clone(),
-                cur_model == Some(m.as_str()),
-                false,
-                cx.listener(move |this, _, window, cx| {
-                    this.set_auto_model(Some(m_set.clone()), window, cx);
+        for id in ["claude", "codex", "opencode", "dsh"] {
+            let available = app
+                .snapshot
+                .cli_agents
+                .iter()
+                .any(|a| a.id.eq_ignore_ascii_case(id) && a.available);
+            agent_row = agent_row.child(auto_chip(
+                SharedString::from(format!("st-auto-agent-{id}")),
+                agent_short_name(id),
+                cur_agent.as_deref() == Some(id),
+                !available,
+                cx.listener(move |this, _, _, cx| {
+                    this.save_auto_organize_config(|c| c.agent_id = Some(id.to_string()), cx);
                 }),
             ));
         }
-    }
-    model_row = model_row.child(
-        div().w(px(150.)).flex_shrink_0().child(
-            Input::new(&app.auto_model_input)
-                .h(px(26.))
-                .cleanable(true)
-                .aria_label("自定义模型名称"),
-        ),
-    );
 
-    let effort_idx = match cfg.effort.as_deref().map(str::to_ascii_lowercase).as_deref() {
-        Some("low") | Some("minimal") => 0,
-        Some("high") | Some("xhigh") | Some("max") => 2,
-        _ => 1,
-    };
-    let scope_idx = if cfg.scope == AutoOrganizeScope::PinnedOnly { 1 } else { 0 };
-
-    let effort_scope_row = h_flex()
-        .w_full()
-        .items_center()
-        .gap(px(22.))
-        .flex_wrap()
-        .child(
-            h_flex()
-                .items_center()
-                .gap(px(8.))
-                .child(auto_row_label("思考强度"))
-                .child(
-                    TabBar::new("st-auto-effort-tabs")
-                        .segmented()
-                        .selected_index(effort_idx)
-                        .child(Tab::new().label("低"))
-                        .child(Tab::new().label("中"))
-                        .child(Tab::new().label("高"))
-                        .on_click(cx.listener(|this, idx: &usize, _, cx| {
-                            let e = match *idx {
-                                0 => "low",
-                                2 => "high",
-                                _ => "medium",
-                            };
-                            this.save_auto_organize_config(|c| c.effort = Some(e.to_string()), cx);
-                        })),
-                ),
-        )
-        .child(
-            h_flex()
-                .items_center()
-                .gap(px(8.))
-                .child(auto_row_label("范围"))
-                .child(
-                    TabBar::new("st-auto-scope-tabs")
-                        .segmented()
-                        .selected_index(scope_idx)
-                        .child(Tab::new().label("常用项目"))
-                        .child(Tab::new().label("仅置顶项目"))
-                        .on_click(cx.listener(|this, idx: &usize, _, cx| {
-                            let scope = if *idx == 1 {
-                                AutoOrganizeScope::PinnedOnly
-                            } else {
-                                AutoOrganizeScope::Curated
-                            };
-                            this.save_auto_organize_config(|c| c.scope = scope, cx);
-                        })),
-                ),
+        let cur_model = cfg.model.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let mut model_row = h_flex().flex_1().min_w_0().items_center().gap(px(6.)).flex_wrap();
+        model_row = model_row.child(auto_chip(
+            "st-auto-model-default",
+            "默认高质量",
+            cur_model.is_none(),
+            false,
+            cx.listener(|this, _, window, cx| {
+                this.set_auto_model(None, window, cx);
+            }),
+        ));
+        if let Some(ag) = preset_agent {
+            for m in ag.models.iter().filter(|m| m.as_str() != "default").take(3) {
+                let m_set = m.clone();
+                model_row = model_row.child(auto_chip(
+                    SharedString::from(format!("st-auto-model-{m}")),
+                    m.clone(),
+                    cur_model == Some(m.as_str()),
+                    false,
+                    cx.listener(move |this, _, window, cx| {
+                        this.set_auto_model(Some(m_set.clone()), window, cx);
+                    }),
+                ));
+            }
+        }
+        model_row = model_row.child(
+            div().w(px(150.)).flex_shrink_0().child(
+                Input::new(&app.auto_model_input)
+                    .h(px(26.))
+                    .cleanable(true)
+                    .aria_label("自定义模型名称"),
+            ),
         );
 
-    let mut controls = tonal_well()
-        .bg(rgb(pal().bg_soft))
-        .p(px(11.))
-        .gap(px(9.))
-        .child(
-            h_flex()
-                .w_full()
-                .items_start()
-                .gap(px(8.))
-                .child(auto_row_label("后台 Agent").mt(px(5.)))
-                .child(agent_row),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .items_start()
-                .gap(px(8.))
-                .child(auto_row_label("模型").mt(px(5.)))
-                .child(model_row),
-        )
-        .child(effort_scope_row);
+        let effort_idx = match cfg.effort.as_deref().map(str::to_ascii_lowercase).as_deref() {
+            Some("low") | Some("minimal") => 0,
+            Some("high") | Some("xhigh") | Some("max") => 2,
+            _ => 1,
+        };
+
+        let effort_scope_row = h_flex()
+            .w_full()
+            .items_center()
+            .gap(px(22.))
+            .flex_wrap()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(auto_row_label("思考强度"))
+                    .child(
+                        TabBar::new("st-auto-effort-tabs")
+                            .segmented()
+                            .selected_index(effort_idx)
+                            .child(Tab::new().label("低"))
+                            .child(Tab::new().label("中"))
+                            .child(Tab::new().label("高"))
+                            .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                                let e = match *idx {
+                                    0 => "low",
+                                    2 => "high",
+                                    _ => "medium",
+                                };
+                                this.save_auto_organize_config(|c| c.effort = Some(e.to_string()), cx);
+                            })),
+                    ),
+            )
+            .child(scope_control);
+
+        controls = controls
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(auto_row_label("后台 Agent").mt(px(5.)))
+                    .child(agent_row),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(auto_row_label("模型").mt(px(5.)))
+                    .child(model_row),
+            )
+            .child(effort_scope_row);
+    }
+
     if off {
         controls = controls.opacity(0.55);
     }
@@ -1754,521 +1989,3 @@ fn render_uninstall_section(
         )
 }
 
-fn render_dev_inspector_card(
-    app: &MemoryRecallApp,
-    compact: bool,
-    cx: &mut Context<MemoryRecallApp>,
-) -> impl IntoElement {
-    let open = app.dev_inspector_open;
-    let tab_idx = match app.dev_tab {
-        DevTab::Tiers => 0,
-        DevTab::Sql => 1,
-        DevTab::Mcp => 2,
-    };
-
-    let trigger = div()
-        .id("st-dev-toggle")
-        .w_full()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(12.))
-        .cursor_pointer()
-        .rounded(px(8.))
-        .p(px(4.))
-        .hover(|s| s.bg(rgb(pal().bg_hover)))
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.dev_inspector_open = !this.dev_inspector_open;
-            if this.dev_inspector_open {
-                if this.sql_result.is_none() && this.sql_error.is_none() {
-                    this.run_readonly_sql(cx);
-                }
-                this.request_settings_scroll_bottom();
-            }
-            cx.notify();
-        }))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_size(px(FONT_CARD_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(pal().ink))
-                        .child("开发者透视（高级 · 底层引擎）"),
-                )
-                .child(
-                    div()
-                        .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(pal().ink_muted))
-                        .child("L0/L1/L2 指标 · 只读 SQL · MCP 日志"),
-                ),
-        )
-        .child(
-            h_flex()
-                .items_center()
-                .gap(px(6.))
-                .flex_shrink_0()
-                .child(pill(if open { "收起" } else { "展开" }, PillTone::Neutral))
-                .child(
-                    Icon::new(if open {
-                        IconName::ChevronUp
-                    } else {
-                        IconName::ChevronDown
-                    })
-                    .small()
-                    .text_color(rgb(pal().ink_muted)),
-                ),
-        );
-
-    let panel_body = match app.dev_tab {
-        DevTab::Tiers => render_dev_tiers(app, compact, cx).into_any_element(),
-        DevTab::Sql => render_dev_sql(app, cx).into_any_element(),
-        DevTab::Mcp => render_dev_mcp(app, cx).into_any_element(),
-    };
-
-    let content = v_flex()
-        .w_full()
-        .min_w_0()
-        .pt(px(9.))
-        .mt(px(6.))
-        .border_t_1()
-        .border_color(rgb(pal().border_soft))
-        .gap(px(9.))
-        .child(
-            h_flex().w_full().child(
-                TabBar::new("dev-inspector-tabs")
-                    .segmented()
-                    .selected_index(tab_idx)
-                    .child(Tab::new().label("三层引擎（L0 / L1 / L2）"))
-                    .child(Tab::new().label("只读 SQL 控制台"))
-                    .child(Tab::new().label("MCP 实时调用"))
-                    .on_click(cx.listener(|this, idx: &usize, _, cx| {
-                        this.dev_tab = match *idx {
-                            0 => DevTab::Tiers,
-                            1 => {
-                                if this.sql_result.is_none() && this.sql_error.is_none() {
-                                    this.run_readonly_sql(cx);
-                                }
-                                DevTab::Sql
-                            }
-                            _ => {
-                                this.reload_snapshot(cx);
-                                DevTab::Mcp
-                            }
-                        };
-                        cx.notify();
-                    })),
-            ),
-        )
-        .child(div().w_full().min_w_0().child(panel_body));
-
-    card_surface().p(px(11.)).w_full().child(
-        Collapsible::new()
-            .w_full()
-            .open(open)
-            .motion_id("dev-inspector-collapse")
-            .child(trigger)
-            .content(content),
-    )
-}
-
-fn render_dev_tiers(
-    app: &MemoryRecallApp,
-    compact: bool,
-    cx: &mut Context<MemoryRecallApp>,
-) -> impl IntoElement {
-    let l0_cnt = app
-        .snapshot
-        .all_memories
-        .iter()
-        .filter(|m| m.status == "active" && m.tier == "l0")
-        .count();
-    let l1_cnt = app
-        .snapshot
-        .all_memories
-        .iter()
-        .filter(|m| m.status == "active" && m.tier == "l1")
-        .count();
-    let ov = &app.snapshot.overview;
-
-    let tier_well = |icon: IconName,
-                     title: &'static str,
-                     metric: String,
-                     sub: String,
-                     footer: Option<AnyElement>| {
-        let mut w = tonal_well()
-            .flex_1()
-            .min_w(px(180.))
-            .bg(rgb(pal().bg_well))
-            .gap(px(6.))
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(Icon::new(icon).xsmall().text_color(rgb(pal().ink_2)))
-                    .child(
-                        div()
-                            .text_size(px(FONT_UI_SM))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(pal().ink))
-                            .child(title),
-                    ),
-            )
-            .child(
-                div()
-                    .font_family(MONO_FONT)
-                    .text_size(px(FONT_CARD_TITLE))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(pal().ink))
-                    .child(metric),
-            )
-            .child(
-                div()
-                    .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(pal().ink_muted))
-                    .child(sub),
-            );
-        if let Some(f) = footer {
-            w = w.child(div().mt(px(4.)).child(f));
-        }
-        w
-    };
-
-    let c1 = tier_well(
-        IconName::Layers,
-        "L0 热缓存（0-Hop）",
-        format!("{l0_cnt} 份项目简报"),
-        "开场直接装载，低 Token 占用".to_string(),
-        Some(
-            h_flex()
-                .child(action_btn(
-                    "dv-l0-go",
-                    "前往项目记忆",
-                    BtnKind::Ghost,
-                    Some(IconName::ArrowUpRight),
-                    true,
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.open_project(this.active_project.clone(), ProjectTab::Context, cx);
-                    }),
-                ))
-                .into_any_element(),
-        ),
-    );
-    let c2 = tier_well(
-        IconName::BookOpen,
-        "L1 高气味索引（1-Hop）",
-        format!("{l1_cnt} 条卡片 / {} 主会话", ov.total_sessions),
-        format!(
-            "待审 {} · 冲突 {} · 交接 {}",
-            ov.pending_memories, ov.conflict_memories, ov.total_handoffs
-        ),
-        Some(
-            h_flex()
-                .child(spinner_action_btn(
-                    "dv-l1-distill",
-                    if app.is_distilling {
-                        "提炼中…"
-                    } else {
-                        "从当前项目提炼"
-                    },
-                    BtnKind::Secondary,
-                    Some(IconName::Sparkles),
-                    true,
-                    app.is_distilling,
-                    app.active_project.is_empty(),
-                    cx.listener(|this, _, _, cx| {
-                        this.distill_active_project(cx);
-                    }),
-                ))
-                .into_any_element(),
-        ),
-    );
-    let c3 = tier_well(
-        IconName::Database,
-        "L2 不可变事件日志",
-        format!("{} 条事件", ov.total_events),
-        format!(
-            "SQLite WAL + FTS5 Bigram · {} 表 · {}",
-            app.snapshot.schema_tables.len(),
-            format_bytes(ov.db_size_bytes)
-        ),
-        None,
-    );
-
-    let grid = if compact {
-        v_flex().w_full().gap(px(8.)).child(c1).child(c2).child(c3)
-    } else {
-        h_flex().w_full().items_stretch().gap(px(10.)).child(c1).child(c2).child(c3)
-    };
-
-    v_flex().w_full().pb(px(12.)).gap(px(8.)).child(grid).child(
-        div()
-            .text_size(px(FONT_CAPTION))
-            .text_color(rgb(pal().ink_muted))
-            .child("来源：自动提炼 · 对话「记住」· MCP 沉淀"),
-    )
-}
-
-fn render_dev_sql(
-    app: &MemoryRecallApp,
-    cx: &mut Context<MemoryRecallApp>,
-) -> impl IntoElement {
-    let mut wrap = v_flex().w_full().min_w_0().gap(px(8.)).child(
-        h_flex()
-            .w_full()
-            .items_center()
-            .gap(px(8.))
-            .flex_wrap()
-            .child(
-                div().flex_1().min_w(px(260.)).child(
-                    Input::new(&app.sql_query_input)
-                        .h(px(30.))
-                        .aria_label("只读 SQL 查询"),
-                ),
-            )
-            .child(action_btn(
-                "dv-sql-run",
-                "运行",
-                BtnKind::Primary,
-                Some(IconName::Database),
-                true,
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.run_readonly_sql(cx);
-                }),
-            ))
-            .child(action_btn(
-                "dv-sql-test-del",
-                "测试 DELETE 拦截",
-                BtnKind::Secondary,
-                Some(IconName::ShieldCheck),
-                true,
-                false,
-                cx.listener(|this, _, window, cx| {
-                    this.test_sql_write_rejection(window, cx);
-                }),
-            )),
-    );
-
-    if let Some(ref err) = app.sql_error {
-        wrap = wrap
-            .child(notice_banner(
-                IconName::CircleX,
-                PillTone::Rose,
-                humanize_sql_error(err),
-            ))
-            .child(
-                h_flex().child(action_btn(
-                    "dv-sql-restore",
-                    "恢复安全示例查询",
-                    BtnKind::Secondary,
-                    None,
-                    true,
-                    false,
-                    cx.listener(|this, _, window, cx| {
-                        this.restore_sample_sql(window, cx);
-                    }),
-                )),
-            );
-    }
-
-    if let Some(ref res) = app.sql_result {
-        let mut table = v_flex()
-            .id("sql-result-scroll")
-            .w_full()
-            .rounded(px(8.))
-            .bg(rgb(pal().bg_card))
-            .border_1()
-            .border_color(rgb(pal().border))
-            .overflow_x_scrollbar();
-
-        // Header row
-        let mut head = h_flex()
-            .w_full()
-            .bg(rgb(pal().bg_well))
-            .border_b_1()
-            .border_color(rgb(pal().border))
-            .px(px(10.))
-            .py(px(6.))
-            .gap(px(12.));
-        for col in &res.columns {
-            head = head.child(
-                div()
-                    .flex_1()
-                    .min_w(px(96.))
-                    .font_family(MONO_FONT)
-                    .text_size(px(FONT_MONO_META))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(pal().ink_2))
-                    .child(col.clone()),
-            );
-        }
-        table = table.child(head);
-
-        for (r_idx, r) in res.rows.iter().enumerate() {
-            let mut tr = h_flex()
-                .w_full()
-                .bg(rgb(if r_idx % 2 == 1 { pal().bg_soft } else { pal().bg_card }))
-                .border_b_1()
-                .border_color(rgb(pal().border_soft))
-                .px(px(10.))
-                .py(px(5.))
-                .gap(px(12.));
-            for val in r {
-                tr = tr.child(
-                    div()
-                        .flex_1()
-                        .min_w(px(96.))
-                        .truncate()
-                        .font_family(MONO_FONT)
-                        .text_size(px(FONT_MONO_BODY))
-                        .text_color(rgb(pal().ink))
-                        .child(val.clone()),
-                );
-            }
-            table = table.child(tr);
-        }
-
-        wrap = wrap
-            .child(
-                div()
-                    .font_family(MONO_FONT)
-                    .text_size(px(FONT_MONO_META))
-                    .text_color(rgb(pal().ink_muted))
-                    .child(format_sql_meta(res)),
-            )
-            .child(table);
-    }
-
-    wrap
-}
-
-fn render_dev_mcp(
-    app: &MemoryRecallApp,
-    cx: &mut Context<MemoryRecallApp>,
-) -> impl IntoElement {
-    let mut wrap = v_flex().gap(px(8.)).child(
-        h_flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .child(
-                div()
-                    .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(pal().ink_muted))
-                    .child("最近 MCP 工具调用记录（来自本地 SQLite）"),
-            )
-            .child(action_btn(
-                "dv-mcp-refresh",
-                "刷新",
-                BtnKind::Secondary,
-                Some(IconName::RefreshCw),
-                true,
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.reload_snapshot(cx);
-                }),
-            )),
-    );
-
-    if app.snapshot.mcp_traces.is_empty() {
-        wrap = wrap.child(
-            tonal_well()
-                .bg(rgb(pal().bg_soft))
-                .child(
-                    div()
-                        .text_size(px(FONT_UI_SM))
-                        .text_color(rgb(pal().ink_muted))
-                        .child("暂无 MCP 调用记录。接入 Agent 并在会话中调用 memory_* 工具后将在此实时显示。"),
-                ),
-        );
-        return wrap;
-    }
-
-    let mut table = v_flex()
-        .id("mcp-traces-scroll")
-        .w_full()
-        .rounded(px(8.))
-        .bg(rgb(pal().bg_card))
-        .border_1()
-        .border_color(rgb(pal().border))
-        .overflow_x_scrollbar()
-        .child(
-            h_flex()
-                .w_full()
-                .bg(rgb(pal().bg_well))
-                .border_b_1()
-                .border_color(rgb(pal().border))
-                .px(px(10.))
-                .py(px(6.))
-                .gap(px(10.))
-                .text_size(px(FONT_CAPTION))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(pal().ink_2))
-                .child(div().w(px(68.)).flex_shrink_0().child("时间"))
-                .child(div().w(px(110.)).flex_shrink_0().child("项目"))
-                .child(div().w(px(148.)).flex_shrink_0().child("Tool"))
-                .child(div().flex_1().min_w(px(160.)).child("参数 / 结果摘要"))
-                .child(div().w(px(58.)).flex_shrink_0().child("耗时")),
-        );
-
-    for (idx, tr) in app.snapshot.mcp_traces.iter().take(20).enumerate() {
-        table = table.child(
-            h_flex()
-                .w_full()
-                .bg(rgb(if idx % 2 == 1 { pal().bg_soft } else { pal().bg_card }))
-                .border_b_1()
-                .border_color(rgb(pal().border_soft))
-                .px(px(10.))
-                .py(px(5.))
-                .gap(px(10.))
-                .font_family(MONO_FONT)
-                .text_size(px(FONT_MONO_META))
-                .text_color(rgb(if tr.is_error { pal().rose } else { pal().ink }))
-                .child(
-                    div()
-                        .w(px(68.))
-                        .flex_shrink_0()
-                        .text_color(rgb(pal().ink_muted))
-                        .child(short_hhmmss(&tr.created_at)),
-                )
-                .child(
-                    div()
-                        .w(px(110.))
-                        .flex_shrink_0()
-                        .truncate()
-                        .child(tr.project.clone().unwrap_or_else(|| "—".into())),
-                )
-                .child(
-                    div()
-                        .w(px(148.))
-                        .flex_shrink_0()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(tr.tool_name.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(160.))
-                        .truncate()
-                        .text_color(rgb(if tr.is_error { pal().rose } else { pal().ink_2 }))
-                        .child(format!("{} → {}", tr.args_json, tr.result_summary)),
-                )
-                .child(
-                    div()
-                        .w(px(58.))
-                        .flex_shrink_0()
-                        .text_color(rgb(pal().ink_muted))
-                        .child(format!("{}ms", tr.duration_ms)),
-                ),
-        );
-    }
-
-    wrap.child(table)
-}

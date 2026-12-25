@@ -1,4 +1,5 @@
-//! View 3: Project Context, Dual-Pane Relay Workbench, and Review/Conflict Queue.
+//! View 3: 「记忆缓存」 (方案 D — 2.5D Isometric Strata Landing + L0 / L1 / L2 Drill-Down)
+//! and Dual-Pane Relay Workbench (`交接记录`).
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
@@ -7,16 +8,17 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use memory_core::ConflictResolution;
+use memory_core::{truncate_chars, ConflictResolution, MemoryRecord};
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
     auto_run_strip_text, compose_relay_draft, format_native_agent_breakdown,
     merge_projects_with_custom, native_kind_label, native_kind_tone, next_relay_kind,
     organize_run_can_rollback, pick_ambient_auto_run, relay_kind_label, remind_pending_for,
-    short_origin_path, ProjectTab, ReviewScope,
+    short_origin_path, CacheDrillLevel, CacheScope, ProjectTab, ReviewScope,
 };
 use crate::theme::{
     action_btn, agent_chip, agent_short_name, card_surface, code_well, empty_state_card,
@@ -24,6 +26,7 @@ use crate::theme::{
     spinner_action_btn, status_dot, tonal_well, BtnKind, PillTone, FONT_BODY, FONT_CAPTION,
     FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
 };
+use crate::views::cache_strata_canvas::{render_cache_strata_canvas, StrataCanvasData};
 
 pub fn render_project_view(
     app: &MemoryRecallApp,
@@ -31,43 +34,89 @@ pub fn render_project_view(
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let all_merged = merge_projects_with_custom(&app.snapshot.projects, &app.snapshot.config);
+    let total_projects = all_merged.len();
     let active_proj = all_merged.iter().find(|p| p.project == app.active_project);
     let proj_path = active_proj
         .map(|p| p.project_path.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("");
-    let agents_line = if let Some(p) = active_proj {
-        let mut names: Vec<&'static str> = p.sources.iter().map(|s| agent_short_name(s)).collect();
-        names.sort_unstable();
-        names.dedup();
-        if names.is_empty() {
-            format!("{} 会话", p.session_count)
+    let is_all_scope = app.cache_scope == CacheScope::AllProjects;
+    let is_handoff = app.project_tab == ProjectTab::Handoff;
+
+    // Scope switcher: `全部项目 (N)` pill toggle <-> Single-project picker trigger
+    let all_scope_btn = div()
+        .id("cache-scope-all")
+        .h(px(32.))
+        .px(px(10.))
+        .rounded(px(8.))
+        .bg(rgb(if is_all_scope && !is_handoff {
+            pal().indigo_soft
         } else {
-            format!("{} · {} 会话", names.join(" · "), p.session_count)
-        }
-    } else {
-        String::new()
-    };
+            pal().bg_card
+        }))
+        .border_1()
+        .border_color(rgb(if is_all_scope && !is_handoff {
+            pal().indigo_border
+        } else {
+            pal().border
+        }))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .cursor_pointer()
+        .flex_shrink_0()
+        .hover(|s| s.bg(rgb(pal().bg_hover)))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.project_tab = ProjectTab::Context;
+            this.cache_scope = CacheScope::AllProjects;
+            cx.notify();
+        }))
+        .child(
+            Icon::new(IconName::Layers)
+                .xsmall()
+                .text_color(rgb(if is_all_scope && !is_handoff {
+                    pal().indigo_active
+                } else {
+                    pal().ink_muted
+                })),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_UI_SM))
+                .font_weight(if is_all_scope && !is_handoff {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(rgb(if is_all_scope && !is_handoff {
+                    pal().indigo_active
+                } else {
+                    pal().ink
+                }))
+                .child(format!("全部项目 ({total_projects})")),
+        );
 
-    let review_all_cnt = app.snapshot.review_memories.len();
-    let total_projects = all_merged.len();
-    let tab_idx = match app.project_tab {
-        ProjectTab::Context | ProjectTab::Review => 0,
-        ProjectTab::Handoff => 1,
-    };
-
-    let trigger = div()
+    let single_proj_btn = div()
         .id("btn-project-picker")
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(7.))
+        .gap(px(6.))
         .h(px(32.))
         .px(px(10.))
         .rounded(px(8.))
-        .bg(rgb(pal().bg_card))
+        .bg(rgb(if !is_all_scope && !is_handoff {
+            pal().indigo_wash
+        } else {
+            pal().bg_card
+        }))
         .border_1()
-        .border_color(rgb(pal().border))
+        .border_color(rgb(if !is_all_scope && !is_handoff {
+            pal().border_selected
+        } else {
+            pal().border
+        }))
         .cursor_pointer()
         .flex_shrink_0()
         .hover(|s| s.bg(rgb(pal().bg_hover)).border_color(rgb(pal().border_strong)))
@@ -82,25 +131,17 @@ pub fn render_project_view(
         )
         .child(
             div()
-                .max_w(px(if compact { 150. } else { 220. }))
+                .max_w(px(if compact { 120. } else { 180. }))
                 .truncate()
                 .font_family(MONO_FONT)
                 .text_size(px(FONT_UI_SM))
-                .font_weight(FontWeight::BOLD)
+                .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(pal().ink_focal))
                 .child(if app.active_project.is_empty() {
-                    "选择项目".to_string()
+                    "选择单项目".to_string()
                 } else {
                     app.active_project.clone()
                 }),
-        )
-        .child(
-            div()
-                .font_family(MONO_FONT)
-                .text_size(px(FONT_CAPTION))
-                .text_color(rgb(pal().ink_muted))
-                .flex_shrink_0()
-                .child(format!("{total_projects}")),
         )
         .child(
             Icon::new(IconName::ChevronDown)
@@ -113,10 +154,11 @@ pub fn render_project_view(
         .flex_1()
         .min_w_0()
         .items_center()
-        .gap(px(10.))
-        .child(trigger);
+        .gap(px(8.))
+        .child(all_scope_btn)
+        .child(single_proj_btn);
 
-    if !proj_path.is_empty() && !compact {
+    if !is_all_scope && !proj_path.is_empty() && !compact {
         left_group = left_group.child(
             div()
                 .min_w_0()
@@ -129,7 +171,62 @@ pub fn render_project_view(
         );
     }
 
-    let _ = review_all_cnt;
+    let right_actions = h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(6.))
+        .child(action_btn(
+            "cache-hdr-handoff",
+            "交接记录",
+            if is_handoff {
+                BtnKind::Secondary
+            } else {
+                BtnKind::Ghost
+            },
+            Some(IconName::ArrowRightLeft),
+            true,
+            false,
+            cx.listener(|this, _, _, cx| {
+                this.project_tab = if this.project_tab == ProjectTab::Handoff {
+                    ProjectTab::Context
+                } else {
+                    ProjectTab::Handoff
+                };
+                cx.notify();
+            }),
+        ))
+        .child(action_btn(
+            "cache-hdr-remember",
+            "记一条",
+            BtnKind::Secondary,
+            Some(IconName::Plus),
+            true,
+            false,
+            cx.listener(|this, _, window, cx| {
+                let proj = this.active_project.clone();
+                this.open_remember_dialog(
+                    String::new(),
+                    0,
+                    "manual".to_string(),
+                    proj,
+                    String::new(),
+                    window,
+                    cx,
+                );
+            }),
+        ))
+        .child(action_btn(
+            "cache-hdr-organize",
+            "AI 整理",
+            BtnKind::Primary,
+            Some(IconName::Sparkles),
+            true,
+            app.active_project.is_empty(),
+            cx.listener(|this, _, window, cx| {
+                this.open_organize_modal(false, window, cx);
+            }),
+        ));
+
     let header = h_flex()
         .w_full()
         .h(px(56.))
@@ -140,31 +237,20 @@ pub fn render_project_view(
         .border_color(rgb(pal().border))
         .items_center()
         .justify_between()
-        .gap(px(12.))
+        .gap(px(10.))
         .child(left_group)
-        .child(
-            TabBar::new("project-sub-tabs")
-                .segmented()
-                .selected_index(tab_idx)
-                .flex_shrink_0()
-                .child(Tab::new().label("热缓存与记忆"))
-                .child(Tab::new().label("交接记录"))
-                .on_click(cx.listener(|this, idx: &usize, _, cx| {
-                    this.project_tab = if *idx == 1 {
-                        ProjectTab::Handoff
-                    } else {
-                        ProjectTab::Context
-                    };
-                    cx.notify();
-                })),
-        );
+        .child(right_actions);
 
-    let _ = &agents_line;
     let body = match app.project_tab {
-        ProjectTab::Context | ProjectTab::Review => {
-            render_context_tab(app, compact, &agents_line, cx).into_any_element()
-        }
         ProjectTab::Handoff => render_handoff_tab(app, compact, cx).into_any_element(),
+        ProjectTab::Context | ProjectTab::Review => match app.cache_drill {
+            CacheDrillLevel::Overview => {
+                render_strata_landing(app, compact, cx).into_any_element()
+            }
+            CacheDrillLevel::L0 => render_l0_drill_view(app, compact, cx).into_any_element(),
+            CacheDrillLevel::L1 => render_l1_drill_view(app, compact, cx).into_any_element(),
+            CacheDrillLevel::L2 => render_l2_drill_view(app, compact, cx).into_any_element(),
+        },
     };
 
     v_flex()
@@ -180,17 +266,544 @@ pub fn render_project_view(
                 .min_h_0()
                 .px(px(18.))
                 .py(px(14.))
-                .pb(px(24.))
+                .pb(px(28.))
                 .gap(px(12.))
                 .overflow_y_scrollbar()
                 .child(body),
         )
 }
 
-fn render_context_tab(
+// ---------------------------------------------------------------------------
+// Scoped helpers
+// ---------------------------------------------------------------------------
+
+fn scoped_memories<'a>(app: &'a MemoryRecallApp, tier: &str) -> Vec<&'a MemoryRecord> {
+    match app.cache_scope {
+        CacheScope::AllProjects => app
+            .snapshot
+            .all_memories
+            .iter()
+            .filter(|m| m.status == "active" && m.tier == tier)
+            .collect(),
+        CacheScope::SingleProject => app
+            .snapshot
+            .active_memories
+            .iter()
+            .filter(|m| m.status == "active" && m.tier == tier)
+            .collect(),
+    }
+}
+
+fn tier_hits_7d(app: &MemoryRecallApp, tier: &str) -> i64 {
+    app.snapshot
+        .cache_telemetry
+        .tiers
+        .iter()
+        .find(|t| t.tier == tier)
+        .map(|t| t.hits_7d)
+        .unwrap_or(0)
+}
+
+fn render_ambient_auto_banner(
+    app: &MemoryRecallApp,
+    cx: &mut Context<MemoryRecallApp>,
+) -> Option<AnyElement> {
+    let now_epoch = memory_core::now_iso_and_epoch().1;
+    let run = pick_ambient_auto_run(
+        &app.snapshot.recent_organize_runs,
+        &app.active_project,
+        &app.dismissed_auto_runs,
+        now_epoch,
+    )
+    .filter(|r| !app.rolled_back_runs.contains(&r.id))
+    .cloned()?;
+
+    let text = auto_run_strip_text(&run);
+    let can_rollback = organize_run_can_rollback(&run);
+    let rid_rb = run.id.clone();
+    let proj_rb = run.project.clone();
+    let rid_dismiss = run.id.clone();
+
+    let mut actions = h_flex().items_center().gap(px(4.)).flex_shrink_0();
+    if can_rollback {
+        actions = actions.child(action_btn(
+            "pj-auto-rollback",
+            "撤回简报",
+            BtnKind::Secondary,
+            None,
+            true,
+            false,
+            cx.listener(move |this, _, _, cx| {
+                this.rollback_auto_run_brief(rid_rb.clone(), proj_rb.clone(), cx);
+            }),
+        ));
+    }
+    actions = actions.child(action_btn(
+        "pj-auto-dismiss",
+        "知道了",
+        BtnKind::Ghost,
+        None,
+        true,
+        false,
+        cx.listener(move |this, _, _, cx| {
+            this.dismiss_auto_run_strip(rid_dismiss.clone(), cx);
+        }),
+    ));
+
+    Some(
+        h_flex()
+            .w_full()
+            .px(px(12.))
+            .py(px(7.))
+            .rounded(px(9.))
+            .bg(rgb(pal().indigo_wash))
+            .border_1()
+            .border_color(rgb(pal().indigo_border))
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(status_dot(pal().indigo))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(FONT_CAPTION))
+                            .text_color(rgb(pal().indigo_active))
+                            .child(text),
+                    ),
+            )
+            .child(actions)
+            .into_any_element(),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 方案 D Landing State: 2.5D Isometric Strata + 3 Interactive Tier Metric Cards
+// ---------------------------------------------------------------------------
+
+fn render_strata_landing(
     app: &MemoryRecallApp,
     compact: bool,
-    agents_line: &str,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let budget = app.snapshot.config.ui.context_token_budget.max(400);
+    let l0_recs = scoped_memories(app, "l0");
+    let l1_recs = scoped_memories(app, "l1");
+    let l0_tokens: usize = l0_recs
+        .iter()
+        .map(|m| m.token_estimate.max(0) as usize)
+        .sum();
+    let l0_pct = ((l0_tokens as f32 / budget as f32) * 100.0).round() as u32;
+    let l0_budget_ratio = (l0_tokens as f32 / budget as f32).clamp(0.0, 1.0);
+
+    let max_l0_tok = l0_recs
+        .iter()
+        .map(|m| m.token_estimate.max(20) as f32)
+        .fold(1.0_f32, f32::max);
+    let l0_blocks: Vec<f32> = l0_recs
+        .iter()
+        .take(6)
+        .map(|m| (m.token_estimate.max(20) as f32 / max_l0_tok).clamp(0.18, 1.0))
+        .collect();
+
+    let mut dec_cnt = 0usize;
+    let mut pit_cnt = 0usize;
+    let mut rule_cnt = 0usize;
+    for m in &l1_recs {
+        match m.kind.as_str() {
+            "decision" => dec_cnt += 1,
+            "pitfall" => pit_cnt += 1,
+            _ => rule_cnt += 1,
+        }
+    }
+    let native_cnt = match app.cache_scope {
+        CacheScope::AllProjects => app.snapshot.all_native_total,
+        CacheScope::SingleProject => app.snapshot.project_native_memories.len(),
+    };
+    let l1_total = l1_recs.len() + native_cnt;
+
+    let scoped_sessions: Vec<_> = match app.cache_scope {
+        CacheScope::AllProjects => app
+            .snapshot
+            .sessions
+            .iter()
+            .filter(|s| !s.is_private)
+            .collect(),
+        CacheScope::SingleProject => app
+            .snapshot
+            .sessions
+            .iter()
+            .filter(|s| !s.is_private && s.project == app.active_project)
+            .collect(),
+    };
+    let l2_sessions = match app.cache_scope {
+        CacheScope::AllProjects => app.snapshot.overview.total_sessions.max(0) as usize,
+        CacheScope::SingleProject => scoped_sessions.len(),
+    };
+    let l2_events: i64 = match app.cache_scope {
+        CacheScope::AllProjects => app.snapshot.overview.total_events.max(0),
+        CacheScope::SingleProject => scoped_sessions.iter().map(|s| s.event_count.max(0)).sum(),
+    };
+
+    // Per-Agent proportional columns for L2 plane
+    let mut l2_columns: Vec<(f32, usize)> = Vec::new();
+    if app.cache_scope == CacheScope::AllProjects && !app.snapshot.overview.sources.is_empty() {
+        let max_v = app
+            .snapshot
+            .overview
+            .sources
+            .iter()
+            .map(|s| s.event_count.max(s.session_count))
+            .max()
+            .unwrap_or(1)
+            .max(1) as f32;
+        for (i, src) in app.snapshot.overview.sources.iter().take(6).enumerate() {
+            let v = src.event_count.max(src.session_count).max(0) as f32;
+            l2_columns.push(((v / max_v).clamp(0.12, 1.0), i));
+        }
+    } else {
+        let mut by_ag: std::collections::BTreeMap<&str, i64> = std::collections::BTreeMap::new();
+        for s in &scoped_sessions {
+            *by_ag.entry(s.source.as_str()).or_insert(0) += s.event_count.max(1);
+        }
+        let max_v = by_ag.values().copied().max().unwrap_or(1).max(1) as f32;
+        for (i, (_, cnt)) in by_ag.into_iter().take(6).enumerate() {
+            l2_columns.push(((cnt as f32 / max_v).clamp(0.12, 1.0), i));
+        }
+    }
+
+    let canvas_data = StrataCanvasData {
+        l0_blocks,
+        l0_budget_ratio,
+        l0_count: l0_recs.len(),
+        l0_tokens,
+        l1_buckets: [dec_cnt, pit_cnt, rule_cnt, native_cnt],
+        l1_total,
+        l2_columns,
+        l2_sessions,
+        l2_events,
+        hovered: app.cache_hover_tier,
+    };
+
+    let left_canvas = render_cache_strata_canvas(app, canvas_data, compact, cx);
+
+    let l0_hits = tier_hits_7d(app, "l0");
+    let l1_hits = tier_hits_7d(app, "l1");
+    let l2_hits = tier_hits_7d(app, "l2");
+
+    let card_l0 = render_tier_metric_card(
+        "strata-card-l0",
+        CacheDrillLevel::L0,
+        "L0 热缓存 · 开场直载",
+        format!("{} 份简报", l0_recs.len()),
+        format!("~{l0_tokens} / {budget} tok ({l0_pct}%)"),
+        format!("7d {l0_hits} 命中"),
+        "每次对话开场 0-hop 自动注入的高频硬事实与构建红线。",
+        pal().indigo,
+        pal().indigo_wash,
+        pal().indigo_border,
+        app.cache_hover_tier == Some(CacheDrillLevel::L0),
+        cx,
+    );
+    let card_l1 = render_tier_metric_card(
+        "strata-card-l1",
+        CacheDrillLevel::L1,
+        "L1 记忆索引 · 按需召回",
+        format!("{l1_total} 条记忆"),
+        format!("决策 {dec_cnt} · 避坑 {pit_cnt} · 规则 {rule_cnt} · 原生 {native_cnt}"),
+        format!("7d {l1_hits} 命中"),
+        "结构化蒸馏卡片与 Agent 原生记忆，支持关键词与语义按需检索。",
+        pal().teal,
+        pal().teal_soft,
+        pal().teal_border,
+        app.cache_hover_tier == Some(CacheDrillLevel::L1),
+        cx,
+    );
+    let card_l2 = render_tier_metric_card(
+        "strata-card-l2",
+        CacheDrillLevel::L2,
+        "L2 原始归档 · 不可变事件",
+        format!("{l2_sessions} 段会话"),
+        format!("{l2_events} 条全量事件 · SQLite FTS5"),
+        format!("7d {l2_hits} 命中"),
+        "跨 Claude / Codex / OpenCode / Antigravity / DSH 原始对话证据链。",
+        pal().ochre,
+        pal().ochre_soft,
+        pal().ochre_border,
+        app.cache_hover_tier == Some(CacheDrillLevel::L2),
+        cx,
+    );
+
+    let right_cards = v_flex()
+        .w_full()
+        .gap(px(10.))
+        .child(card_l0)
+        .child(card_l1)
+        .child(card_l2);
+
+    let stage_row = if compact {
+        v_flex()
+            .w_full()
+            .gap(px(12.))
+            .child(left_canvas)
+            .child(right_cards)
+            .into_any_element()
+    } else {
+        h_flex()
+            .w_full()
+            .items_stretch()
+            .gap(px(14.))
+            .child(div().flex_basis(relative(0.58)).min_w_0().child(left_canvas))
+            .child(div().flex_basis(relative(0.42)).min_w_0().child(right_cards))
+            .into_any_element()
+    };
+
+    let remind_pill = remind_pending_for(
+        &app.snapshot.auto_organize_candidates,
+        &app.snapshot.config,
+        &app.active_project,
+    )
+    .map(|c| pill(format!("有 {} 条新对话待整理", c.new_events), PillTone::Accent));
+
+    let scope_note = match app.cache_scope {
+        CacheScope::AllProjects => format!(
+            "全景视图 · 覆盖全部 {} 个本地项目 · 悬停或点击任意层级下钻管理",
+            app.snapshot.projects.len()
+        ),
+        CacheScope::SingleProject => format!(
+            "单项目视图 · {} · 悬停或点击任意层级下钻管理",
+            app.active_project
+        ),
+    };
+
+    let mut root = v_flex().w_full().max_w(px(1180.)).mx_auto().gap(px(12.));
+    if let Some(strip) = render_ambient_auto_banner(app, cx) {
+        root = root.child(strip);
+    }
+    root = root
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(pal().ink_muted))
+                        .child(scope_note),
+                )
+                .when_some(remind_pill, |el, p_el| el.child(p_el)),
+        )
+        .child(stage_row);
+    root
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_tier_metric_card(
+    id: &'static str,
+    tier: CacheDrillLevel,
+    title: &'static str,
+    primary_metric: String,
+    secondary_metric: String,
+    hits_badge: String,
+    summary: &'static str,
+    accent: u32,
+    tint_bg: u32,
+    tint_border: u32,
+    is_hovered: bool,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .w_full()
+        .p(px(14.))
+        .rounded(px(11.))
+        .bg(rgb(if is_hovered { tint_bg } else { pal().bg_card }))
+        .border_1()
+        .border_color(rgb(if is_hovered {
+            tint_border
+        } else {
+            pal().border_soft
+        }))
+        .cursor_pointer()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
+            if *is_over {
+                if this.cache_hover_tier != Some(tier) {
+                    this.cache_hover_tier = Some(tier);
+                    cx.notify();
+                }
+            } else if this.cache_hover_tier == Some(tier) {
+                this.cache_hover_tier = None;
+                cx.notify();
+            }
+        }))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.set_cache_drill(tier, cx);
+        }))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(status_dot(accent))
+                        .child(
+                            div()
+                                .text_size(px(FONT_CARD_TITLE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(if is_hovered {
+                                    accent
+                                } else {
+                                    pal().ink_focal
+                                }))
+                                .child(title),
+                        ),
+                )
+                .child(
+                    div()
+                        .px(px(7.))
+                        .py(px(1.5))
+                        .rounded_full()
+                        .bg(rgb(pal().bg_well))
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .text_color(rgb(pal().ink_2))
+                        .child(hits_badge),
+                ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_baseline()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .font_family(MONO_FONT)
+                        .text_size(px(17.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(pal().ink_focal))
+                        .child(primary_metric),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .text_color(rgb(pal().ink_muted))
+                        .child(secondary_metric),
+                ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(pal().ink_muted))
+                        .child(summary),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(accent))
+                        .child("下钻查看 →"),
+                ),
+        )
+}
+
+// ---------------------------------------------------------------------------
+// Shared Drill-Down Breadcrumb Strip
+// ---------------------------------------------------------------------------
+
+fn render_drill_breadcrumb(
+    app: &MemoryRecallApp,
+    summary: String,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let seg_idx = match app.cache_drill {
+        CacheDrillLevel::L0 => 0,
+        CacheDrillLevel::L1 => 1,
+        CacheDrillLevel::L2 => 2,
+        CacheDrillLevel::Overview => 0,
+    };
+    h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .flex_wrap()
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(8.))
+                .child(action_btn(
+                    "cache-back-overview",
+                    "← 返回三层全景",
+                    BtnKind::Secondary,
+                    None,
+                    true,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_cache_drill(CacheDrillLevel::Overview, cx);
+                    }),
+                ))
+                .child(
+                    TabBar::new("cache-tier-switcher")
+                        .segmented()
+                        .selected_index(seg_idx)
+                        .child(Tab::new().label("L0 热缓存"))
+                        .child(Tab::new().label("L1 记忆索引"))
+                        .child(Tab::new().label("L2 原始归档"))
+                        .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                            let next = match *idx {
+                                0 => CacheDrillLevel::L0,
+                                1 => CacheDrillLevel::L1,
+                                _ => CacheDrillLevel::L2,
+                            };
+                            this.set_cache_drill(next, cx);
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .font_family(MONO_FONT)
+                .text_size(px(FONT_MONO_META))
+                .text_color(rgb(pal().ink_muted))
+                .child(summary),
+        )
+}
+
+// ---------------------------------------------------------------------------
+// L0 Drill-Down View: Budget Meter + Project Selector Chips + Full Brief + Globals
+// ---------------------------------------------------------------------------
+
+fn render_l0_drill_view(
+    app: &MemoryRecallApp,
+    _compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let budget = app.snapshot.config.ui.context_token_budget.max(400);
@@ -222,16 +835,6 @@ fn render_context_tab(
         .iter()
         .map(|m| m.token_estimate.max(0) as usize)
         .sum();
-    let loaded_cnt = loaded_cards.len()
-        + if app.receive_shared_prefs {
-            app.snapshot
-                .global_prefs
-                .iter()
-                .filter(|m| m.auto_load)
-                .count()
-        } else {
-            0
-        };
     let total_tok = brief_tok + card_tok + global_tok;
     let usage_pct = ((total_tok as f32 / budget as f32) * 100.0).round() as u32;
     let meter_fill_ratio = if total_tok == 0 {
@@ -244,7 +847,7 @@ fn render_context_tab(
     } else if usage_pct >= 65 {
         (pal().ochre, pal().ochre)
     } else {
-        (pal().ok_dot, pal().ink_2)
+        (pal().indigo, pal().ink_2)
     };
     let (meter_track_rgba, meter_border_rgba) = if is_dark_mode() {
         (0xffffff1a, 0xffffff24)
@@ -252,256 +855,160 @@ fn render_context_tab(
         (0x0f172a14, 0x0f172a1f)
     };
 
-    // Compact 1-line auto-load status strip (ONE primary CTA: `+ 记一条` when cards exist,
-    // or `自动提炼记忆` inside the empty state when none exist).
-    let has_cards = !own_cards.is_empty();
+    let all_l0_projects: Vec<String> = app
+        .snapshot
+        .all_memories
+        .iter()
+        .filter(|m| m.status == "active" && m.tier == "l0" && !m.project.is_empty())
+        .map(|m| m.project.clone())
+        .collect();
 
-    // Calm ambient indicators for the embedded background organizer.
-    let remind_pill: Option<AnyElement> = remind_pending_for(
-        &app.snapshot.auto_organize_candidates,
-        &app.snapshot.config,
-        &app.active_project,
-    )
-    .map(|c| {
-        pill(format!("有 {} 条新对话待整理", c.new_events), PillTone::Accent).into_any_element()
-    });
+    let breadcrumb = render_drill_breadcrumb(
+        app,
+        format!(
+            "当前项目：{} · 开场预算 {total_tok} / {budget} tok ({usage_pct}%)",
+            if app.active_project.is_empty() {
+                "未选择"
+            } else {
+                app.active_project.as_str()
+            }
+        ),
+        cx,
+    );
 
-    let now_epoch = memory_core::now_iso_and_epoch().1;
-    let ambient_run = pick_ambient_auto_run(
-        &app.snapshot.recent_organize_runs,
-        &app.active_project,
-        &app.dismissed_auto_runs,
-        now_epoch,
-    )
-    .filter(|r| !app.rolled_back_runs.contains(&r.id))
-    .cloned();
-    let ambient_strip: Option<AnyElement> = ambient_run.map(|run| {
-        let text = auto_run_strip_text(&run);
-        let can_rollback = organize_run_can_rollback(&run);
-        let rid_rb = run.id.clone();
-        let proj_rb = run.project.clone();
-        let rid_dismiss = run.id.clone();
-        let mut actions = h_flex().items_center().gap(px(4.)).flex_shrink_0();
-        if can_rollback {
-            actions = actions.child(action_btn(
-                "pj-auto-rollback",
-                "撤回简报",
-                BtnKind::Secondary,
-                None,
-                true,
-                false,
-                cx.listener(move |this, _, _, cx| {
-                    this.rollback_auto_run_brief(rid_rb.clone(), proj_rb.clone(), cx);
-                }),
-            ));
-        }
-        actions = actions.child(action_btn(
-            "pj-auto-dismiss",
-            "知道了",
-            BtnKind::Ghost,
-            None,
-            true,
-            false,
-            cx.listener(move |this, _, _, cx| {
-                this.dismiss_auto_run_strip(rid_dismiss.clone(), cx);
-            }),
-        ));
-        h_flex()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap(px(10.))
-            .px(px(12.))
-            .py(px(5.))
-            .rounded(px(10.))
-            .bg(rgb(pal().bg_soft))
-            .border_1()
-            .border_color(rgb(pal().border_soft))
-            .child(
-                h_flex()
-                    .min_w_0()
-                    .flex_1()
-                    .items_center()
-                    .gap(px(7.))
-                    .child(
-                        Icon::new(IconName::Sparkles)
-                            .xsmall()
-                            .text_color(rgb(pal().indigo_active))
-                            .flex_shrink_0(),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(FONT_UI_SM))
-                            .text_color(rgb(pal().ink_2))
-                            .child(text),
-                    ),
-            )
-            .child(actions)
-            .into_any_element()
-    });
-    let mut summary_left = h_flex()
-        .items_center()
-        .gap(px(8.))
-        .child(
-            Icon::new(IconName::BookOpen)
-                .small()
-                .text_color(rgb(pal().indigo_active)),
-        )
-        .child(
-            div()
-                .text_size(px(FONT_UI_SM))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(pal().indigo_active))
-                .child(format!("自动装载 {loaded_cnt} 条记忆")),
-        );
-    if !agents_line.is_empty() {
-        summary_left = summary_left
-            .child(
-                div()
-                    .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(pal().indigo_meta))
-                    .child("·"),
-            )
-            .child(
-                div()
-                    .font_family(MONO_FONT)
-                    .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(pal().indigo_meta))
-                    .child(agents_line.to_string()),
-            );
-    }
-
-    let quota_row = h_flex()
-        .w_full()
-        .pt(px(7.))
-        .border_t_1()
-        .border_color(rgb(pal().indigo_border))
-        .items_center()
-        .justify_between()
-        .gap(px(10.))
-        .flex_wrap()
-        .child(
-            div()
-                .text_size(px(FONT_CAPTION))
-                .text_color(rgb(pal().indigo_meta))
-                .child("新会话开场自动注入的上下文配额"),
-        )
-        .child(
-            h_flex()
-                .items_center()
-                .gap(px(8.))
-                .flex_shrink_0()
-                .child(status_dot(quota_bar_color))
-                .child(
-                    div()
-                        .font_family(MONO_FONT)
-                        .text_size(px(FONT_CAPTION))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(quota_text_color))
-                        .whitespace_nowrap()
-                        .child(format!("开场注入预算 {total_tok} / {budget} tok ({usage_pct}%)")),
-                )
-                .child(
-                    div()
-                        .w(px(110.))
-                        .h(px(6.))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(rgba(meter_track_rgba))
-                        .border_1()
-                        .border_color(rgba(meter_border_rgba))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(meter_fill_ratio))
-                                .rounded_full()
-                                .bg(rgb(quota_bar_color)),
-                        ),
-                ),
-        );
-
-    let summary_bar = v_flex()
-        .px(px(14.))
-        .py(px(10.))
-        .rounded(px(10.))
-        .bg(rgb(pal().indigo_wash))
-        .border_1()
-        .border_color(rgb(pal().indigo_border))
+    // Budget Meter Card
+    let meter_card = card_surface()
+        .p(px(14.))
         .gap(px(8.))
         .child(
             h_flex()
+                .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
+                .gap(px(8.))
                 .flex_wrap()
-                .child(summary_left)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(FONT_CARD_TITLE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(pal().ink_focal))
+                                .child("开场热缓存预算"),
+                        )
+                        .child(mono_pill(format!("{total_tok} / {budget} tok · {usage_pct}%"))),
+                )
                 .child(
                     h_flex()
                         .items_center()
                         .gap(px(6.))
-                        .flex_wrap()
                         .child(action_btn(
-                            "pj-preview-open",
-                            "预览",
+                            "l0-preview-ctx",
+                            "预览注入上下文",
                             BtnKind::Ghost,
-                            Some(IconName::FileText),
+                            Some(IconName::Eye),
                             true,
-                            false,
+                            app.active_project.is_empty(),
                             cx.listener(|this, _, window, cx| {
                                 this.open_context_preview_dialog(window, cx);
                             }),
                         ))
                         .child(action_btn(
-                            "pj-sync-md",
-                            "导出",
-                            BtnKind::Ghost,
-                            Some(IconName::Download),
-                            true,
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                this.sync_project_markdown_action(cx);
-                            }),
-                        ))
-                        .child(action_btn(
-                            "pj-add-mem",
-                            "记一条",
+                            "l0-sync-md",
+                            "同步 .ai-memory/",
                             BtnKind::Secondary,
-                            Some(IconName::Plus),
-                            true,
-                            false,
-                            cx.listener(|this, _, window, cx| {
-                                let proj = this.active_project.clone();
-                                this.open_remember_dialog(
-                                    String::new(),
-                                    0,
-                                    "manual".to_string(),
-                                    proj,
-                                    String::new(),
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        ))
-                        .children(remind_pill)
-                        .child(action_btn(
-                            "pj-ai-organize",
-                            "AI 整理记忆",
-                            BtnKind::Primary,
-                            Some(IconName::Sparkles),
+                            Some(IconName::FolderOpen),
                             true,
                             app.active_project.is_empty(),
-                            cx.listener(|this, _, window, cx| {
-                                this.open_organize_modal(false, window, cx);
+                            cx.listener(|this, _, _, cx| {
+                                this.sync_project_markdown_action(cx);
                             }),
                         )),
                 ),
         )
-        .child(quota_row);
+        .child(
+            div()
+                .w_full()
+                .h(px(7.))
+                .rounded_full()
+                .bg(rgba(meter_track_rgba))
+                .border_1()
+                .border_color(rgba(meter_border_rgba))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(meter_fill_ratio))
+                        .rounded_full()
+                        .bg(rgb(quota_bar_color)),
+                ),
+        )
+        .child(
+            div()
+                .font_family(MONO_FONT)
+                .text_size(px(FONT_MONO_META))
+                .text_color(rgb(quota_text_color))
+                .child(format!(
+                    "项目简报 ~{brief_tok} tok · 自载卡片 {} 条 (~{card_tok} tok) · 全局偏好 ~{global_tok} tok",
+                    loaded_cards.len()
+                )),
+        );
 
-    // Project Brief: Read mode by default (zero clipping!), generous 180px edit mode on demand.
+    // Quick project L0 selector chips when viewing AllProjects
+    let project_chips: Option<AnyElement> =
+        if app.cache_scope == CacheScope::AllProjects && !all_l0_projects.is_empty() {
+            let mut row = h_flex().w_full().items_center().gap(px(6.)).flex_wrap();
+            row = row.child(
+                div()
+                    .text_size(px(FONT_CAPTION))
+                    .text_color(rgb(pal().ink_muted))
+                    .child("快速切换已建 L0 简报项目："),
+            );
+            for (idx, pname) in all_l0_projects.iter().take(12).enumerate() {
+                let is_cur = pname == &app.active_project;
+                let pid = pname.clone();
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("l0-proj-chip-{idx}")))
+                        .px(px(9.))
+                        .py(px(3.))
+                        .rounded_full()
+                        .bg(rgb(if is_cur {
+                            pal().indigo_soft
+                        } else {
+                            pal().bg_card
+                        }))
+                        .border_1()
+                        .border_color(rgb(if is_cur {
+                            pal().indigo_border
+                        } else {
+                            pal().border_soft
+                        }))
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .text_color(rgb(if is_cur {
+                            pal().indigo_active
+                        } else {
+                            pal().ink_2
+                        }))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(pal().bg_hover)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_project(pid.clone(), ProjectTab::Context, cx);
+                            this.cache_drill = CacheDrillLevel::L0;
+                            cx.notify();
+                        }))
+                        .child(pname.clone()),
+                );
+            }
+            Some(row.into_any_element())
+        } else {
+            None
+        };
+
+    // Full Project Brief Card (Read / Edit / Empty)
     let brief_card = if app.brief_editing {
         card_surface()
             .p(px(14.))
@@ -574,7 +1081,6 @@ fn render_context_tab(
         } else {
             format!("~{} tok", brief_tok.max(1))
         };
-
         card_surface()
             .p(px(14.))
             .gap(px(10.))
@@ -593,19 +1099,7 @@ fn render_context_tab(
                                     .text_size(px(FONT_CARD_TITLE))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(pal().ink_focal))
-                                    .child("项目简报"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(FONT_CAPTION))
-                                    .text_color(rgb(pal().ink_muted))
-                                    .child("高频硬事实 · 开场直载"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(FONT_CAPTION))
-                                    .text_color(rgb(pal().ink_muted))
-                                    .child("·"),
+                                    .child("项目简报 (L0)"),
                             )
                             .child(
                                 div()
@@ -660,7 +1154,7 @@ fn render_context_tab(
                             ))
                             .child(action_btn(
                                 "pj-brief-ai-update",
-                                "AI 更新",
+                                "AI 刷新",
                                 BtnKind::Secondary,
                                 Some(IconName::Sparkles),
                                 true,
@@ -676,7 +1170,7 @@ fn render_context_tab(
                     .id("pj-brief-read")
                     .w_full()
                     .min_h(px(88.))
-                    .max_h(px(280.))
+                    .max_h(px(300.))
                     .px(px(12.))
                     .py(px(10.))
                     .rounded(px(8.))
@@ -704,7 +1198,7 @@ fn render_context_tab(
                                     .text_size(px(FONT_CARD_TITLE))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(pal().ink_focal))
-                                    .child("项目简报"),
+                                    .child("项目简报 (L0)"),
                             )
                             .child(
                                 div()
@@ -748,7 +1242,7 @@ fn render_context_tab(
                             .child(action_btn(
                                 "pj-brief-gen",
                                 "AI 生成简报",
-                                BtnKind::Secondary,
+                                BtnKind::Primary,
                                 Some(IconName::Sparkles),
                                 true,
                                 app.active_project.is_empty(),
@@ -760,293 +1254,588 @@ fn render_context_tab(
             )
     };
 
-    // Zero-approval scannable memory list: single-line summary rows, expand full text on click.
-    let legacy_pending_cnt = app
-        .snapshot
-        .review_memories
+    let mut col = v_flex()
+        .w_full()
+        .max_w(px(1180.))
+        .mx_auto()
+        .gap(px(12.))
+        .child(breadcrumb)
+        .child(meter_card);
+    if let Some(chips) = project_chips {
+        col = col.child(chips);
+    }
+    col.child(brief_card).child(render_globals_card(app, cx))
+}
+
+// ---------------------------------------------------------------------------
+// L1 Drill-Down View: Category Filter Pills + Live Search + Memory Cards + Native Memories
+// ---------------------------------------------------------------------------
+
+fn render_l1_drill_view(
+    app: &MemoryRecallApp,
+    compact: bool,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let all_l1 = scoped_memories(app, "l1");
+    let q = app.cache_search_query.trim().to_ascii_lowercase();
+    let cat = app.cache_l1_cat.as_str();
+
+    let filtered: Vec<&MemoryRecord> = all_l1
         .iter()
+        .copied()
         .filter(|m| {
-            (app.active_project.is_empty() || m.project == app.active_project)
-                && matches!(m.status.as_str(), "pending" | "conflict")
+            let cat_ok = match cat {
+                "all" => true,
+                "decision" => m.kind == "decision",
+                "pitfall" => m.kind == "pitfall",
+                "rule" => m.kind == "rule" || m.kind == "verify" || m.kind == "preference",
+                "handoff" => m.kind == "handoff",
+                "native" => false,
+                _ => true,
+            };
+            if !cat_ok {
+                return false;
+            }
+            if q.is_empty() {
+                true
+            } else {
+                m.title.to_ascii_lowercase().contains(&q)
+                    || m.summary.to_ascii_lowercase().contains(&q)
+                    || m.body.to_ascii_lowercase().contains(&q)
+                    || m.project.to_ascii_lowercase().contains(&q)
+            }
         })
-        .count();
-    let legacy_strip: Option<AnyElement> = (legacy_pending_cnt > 0).then(|| {
-        h_flex()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap(px(10.))
-            .px(px(12.))
-            .py(px(6.))
-            .rounded(px(10.))
-            .bg(rgb(pal().bg_soft))
-            .border_1()
-            .border_color(rgb(pal().border_soft))
-            .child(
-                div()
-                    .text_size(px(FONT_UI_SM))
-                    .text_color(rgb(pal().ink_2))
-                    .child(format!("发现 {legacy_pending_cnt} 条旧版待确认记忆（新版已默认全自动生效）")),
-            )
-            .child(
-                h_flex()
+        .collect();
+
+    let breadcrumb = render_drill_breadcrumb(
+        app,
+        format!(
+            "L1 索引 {} 条（显示 {}）· 原生记忆 {} 条",
+            all_l1.len(),
+            filtered.len(),
+            app.snapshot.project_native_memories.len()
+        ),
+        cx,
+    );
+
+    let cats: [(&str, &str); 6] = [
+        ("all", "全部"),
+        ("decision", "已决定"),
+        ("pitfall", "避坑"),
+        ("rule", "经验规则"),
+        ("native", "原生记忆"),
+        ("handoff", "交接记录"),
+    ];
+    let mut cat_row = h_flex().items_center().gap(px(5.)).flex_wrap();
+    for (key, label) in cats {
+        let active = cat == key;
+        let k_owned = key.to_string();
+        cat_row = cat_row.child(
+            div()
+                .id(SharedString::from(format!("l1-cat-{key}")))
+                .px(px(9.))
+                .py(px(3.5))
+                .rounded_full()
+                .bg(rgb(if active {
+                    pal().teal_soft
+                } else {
+                    pal().bg_card
+                }))
+                .border_1()
+                .border_color(rgb(if active {
+                    pal().teal_border
+                } else {
+                    pal().border_soft
+                }))
+                .text_size(px(FONT_CAPTION))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(rgb(if active { pal().teal } else { pal().ink_2 }))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(pal().bg_hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.cache_l1_cat = k_owned.clone();
+                    cx.notify();
+                }))
+                .child(label),
+        );
+    }
+
+    let filter_bar = h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .flex_wrap()
+        .child(cat_row)
+        .child(
+            div().w(px(if compact { 200. } else { 260. })).child(
+                Input::new(&app.cache_search_input)
+                    .h(px(30.))
+                    .cleanable(true)
+                    .aria_label("搜索 L1 记忆标题或内容")
+                    .prefix(
+                        Icon::new(IconName::Search)
+                            .xsmall()
+                            .text_color(rgb(pal().ink_muted)),
+                    ),
+            ),
+        );
+
+    let mut cards_list = v_flex().w_full().gap(px(8.));
+    if cat != "native" {
+        if filtered.is_empty() {
+            cards_list = cards_list.child(empty_state_card(
+                IconName::Sparkles,
+                "当前筛选下暂无 L1 记忆卡片",
+                "点右上角「+ 记一条」手动沉淀，或点「AI 整理」从最近会话自动提炼决策与避坑。",
+                None,
+            ));
+        } else {
+            for rec in filtered.iter().take(80) {
+                let mid = rec.id.clone();
+                let rec_for_toggle = (*rec).clone();
+                let mid_arch = rec.id.clone();
+                let status_arch = rec.status.clone();
+                let mid_exp = rec.id.clone();
+                let is_exp = app.expanded_memory_ids.contains(&rec.id);
+                let src_ev_id = rec.source_event_id;
+                let src_agent = rec.source_agent.clone();
+                let preview = if !rec.summary.trim().is_empty() {
+                    rec.summary.trim().to_string()
+                } else {
+                    truncate_chars(rec.body.trim(), 160)
+                };
+
+                let mut meta_row = h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .flex_wrap()
+                    .child(pill(memory_kind_label(&rec.kind), memory_kind_tone(&rec.kind)));
+                if app.cache_scope == CacheScope::AllProjects && !rec.project.is_empty() {
+                    meta_row = meta_row.child(mono_pill(rec.project.clone()));
+                }
+                if let Some(ref ag) = rec.source_agent {
+                    if !ag.is_empty() {
+                        meta_row = meta_row.child(agent_chip(ag));
+                    }
+                }
+                meta_row = meta_row.child(
+                    div()
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .text_color(rgb(pal().ink_muted))
+                        .child(format!("~{} tok", rec.token_estimate.max(1))),
+                );
+
+                let actions = h_flex()
                     .items_center()
                     .gap(px(6.))
                     .flex_shrink_0()
+                    .child(
+                        Switch::new(SharedString::from(format!("l1-auto-{mid}")))
+                            .checked(rec.auto_load)
+                            .label("开场自载")
+                            .on_click(cx.listener(move |this, val: &bool, _, cx| {
+                                this.toggle_memory_autoload(rec_for_toggle.clone(), *val, cx);
+                            })),
+                    )
                     .child(action_btn(
-                        "pj-legacy-dismiss",
-                        "全部忽略",
+                        SharedString::from(format!("l1-trace-{mid}")),
+                        "溯源 L2 原文 ↗",
                         BtnKind::Ghost,
                         None,
                         true,
                         false,
-                        cx.listener(|this, _, _, cx| {
-                            this.bulk_resolve_legacy_pending_action(false, cx);
+                        cx.listener(move |this, _, _, cx| {
+                            this.trace_memory_to_l2(src_ev_id, src_agent.clone(), cx);
                         }),
                     ))
                     .child(action_btn(
-                        "pj-legacy-apply",
-                        "一键全部生效",
-                        BtnKind::Secondary,
-                        Some(IconName::Check),
+                        SharedString::from(format!("l1-arch-{mid}")),
+                        "归档",
+                        BtnKind::Ghost,
+                        Some(IconName::Trash),
                         true,
                         false,
-                        cx.listener(|this, _, _, cx| {
-                            this.bulk_resolve_legacy_pending_action(true, cx);
+                        cx.listener(move |this, _, _, cx| {
+                            this.archive_memory_with_undo(mid_arch.clone(), status_arch.clone(), cx);
                         }),
-                    )),
-            )
-            .into_any_element()
-    });
+                    ));
 
-    let mut mem_section = v_flex().gap(px(8.)).child(
+                let mut card = card_surface()
+                    .p(px(12.))
+                    .gap(px(6.))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .flex_wrap()
+                            .child(meta_row)
+                            .child(actions),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("l1-title-{mid}")))
+                            .text_size(px(FONT_UI_SM))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(pal().ink_focal))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_memory_expanded(mid_exp.clone(), cx);
+                            }))
+                            .child(rec.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_BODY))
+                            .line_height(px(19.))
+                            .text_color(rgb(pal().ink_2))
+                            .child(if is_exp {
+                                rec.body.clone()
+                            } else {
+                                preview
+                            }),
+                    );
+
+                if !is_exp && rec.body.len() > 160 {
+                    let mid_more = rec.id.clone();
+                    card = card.child(
+                        div()
+                            .id(SharedString::from(format!("l1-more-{mid}")))
+                            .text_size(px(FONT_CAPTION))
+                            .text_color(rgb(pal().indigo_active))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_memory_expanded(mid_more.clone(), cx);
+                            }))
+                            .child("展开全文"),
+                    );
+                }
+
+                cards_list = cards_list.child(card);
+            }
+        }
+    }
+
+    let mut root = v_flex()
+        .w_full()
+        .max_w(px(1180.))
+        .mx_auto()
+        .gap(px(12.))
+        .child(breadcrumb)
+        .child(filter_bar);
+
+    if cat != "native" {
+        root = root.child(cards_list);
+    }
+    root.child(render_native_memories_section(app, compact, cx))
+}
+
+// ---------------------------------------------------------------------------
+// L2 Drill-Down View: FTS5 Search + Agent Filter Chips + Archived Sessions / Events
+// ---------------------------------------------------------------------------
+
+fn render_l2_drill_view(
+    app: &MemoryRecallApp,
+    compact: bool,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let q = app.cache_search_query.trim().to_ascii_lowercase();
+    let ag_filter = app.cache_l2_agent.as_str();
+
+    let sessions: Vec<_> = app
+        .snapshot
+        .sessions
+        .iter()
+        .filter(|s| {
+            if s.is_private {
+                return false;
+            }
+            if app.cache_scope == CacheScope::SingleProject
+                && !app.active_project.is_empty()
+                && s.project != app.active_project
+            {
+                return false;
+            }
+            if ag_filter != "all" && s.source != ag_filter {
+                return false;
+            }
+            if q.is_empty() {
+                true
+            } else {
+                s.title.to_ascii_lowercase().contains(&q)
+                    || s.summary.to_ascii_lowercase().contains(&q)
+                    || s.project.to_ascii_lowercase().contains(&q)
+                    || s.source.to_ascii_lowercase().contains(&q)
+            }
+        })
+        .collect();
+
+    let breadcrumb = render_drill_breadcrumb(
+        app,
+        format!("L2 原始归档 · 匹配 {} 段会话", sessions.len()),
+        cx,
+    );
+
+    let agents: [(&str, &str); 7] = [
+        ("all", "全部"),
+        ("claude", "Claude"),
+        ("codex", "Codex"),
+        ("dsh", "DSH"),
+        ("antigravity", "Antigravity"),
+        ("opencode", "OpenCode"),
+        ("zcode", "ZCode"),
+    ];
+    let mut ag_row = h_flex().items_center().gap(px(5.)).flex_wrap();
+    for (key, label) in agents {
+        let active = ag_filter == key;
+        let k_owned = key.to_string();
+        ag_row = ag_row.child(
+            div()
+                .id(SharedString::from(format!("l2-ag-{key}")))
+                .px(px(9.))
+                .py(px(3.5))
+                .rounded_full()
+                .bg(rgb(if active {
+                    pal().ochre_soft
+                } else {
+                    pal().bg_card
+                }))
+                .border_1()
+                .border_color(rgb(if active {
+                    pal().ochre_border
+                } else {
+                    pal().border_soft
+                }))
+                .text_size(px(FONT_CAPTION))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(rgb(if active { pal().ochre } else { pal().ink_2 }))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(pal().bg_hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.cache_l2_agent = k_owned.clone();
+                    cx.notify();
+                }))
+                .child(label),
+        );
+    }
+
+    let filter_bar = h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .flex_wrap()
+        .child(ag_row)
+        .child(
+            div().w(px(if compact { 200. } else { 280. })).child(
+                Input::new(&app.cache_search_input)
+                    .h(px(30.))
+                    .cleanable(true)
+                    .aria_label("FTS5 搜索会话标题、摘要或项目")
+                    .prefix(
+                        Icon::new(IconName::Search)
+                            .xsmall()
+                            .text_color(rgb(pal().ink_muted)),
+                    ),
+            ),
+        );
+
+    // Optional traced L2 event banner when user clicked `溯源 L2 原文 ↗` from L1
+    let trace_banner: Option<AnyElement> = app.cache_trace_event_id.map(|ev_id| {
+        let matched = app
+            .snapshot
+            .project_events
+            .iter()
+            .find(|(_, ev)| ev.id == ev_id);
+        let desc = if let Some((sess, ev)) = matched {
+            format!(
+                "溯源命中事件 #{ev_id} · {} · {}",
+                sess.title,
+                truncate_chars(&ev.content, 110)
+            )
+        } else {
+            format!("正在溯源原始事件 #{ev_id}（可按 Agent 或关键词进一步定位）")
+        };
         h_flex()
-            .mt(px(2.))
+            .w_full()
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(9.))
+            .bg(rgb(pal().ochre_soft))
+            .border_1()
+            .border_color(rgb(pal().ochre_border))
             .items_center()
             .justify_between()
             .gap(px(8.))
             .child(
-                h_flex()
-                    .items_baseline()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(pal().ink_focal))
-                            .child("已生效记忆"),
-                    )
-                    .child(
-                        div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(FONT_CAPTION))
-                            .text_color(rgb(pal().ink_muted))
-                            .child(format!("{} 条 · 点击展开详情", own_cards.len())),
-                    ),
-            ),
-    );
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .text_size(px(FONT_CAPTION))
+                    .text_color(rgb(pal().ochre_meta))
+                    .child(desc),
+            )
+            .child(action_btn(
+                "l2-clear-trace",
+                "清除溯源",
+                BtnKind::Ghost,
+                None,
+                true,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.cache_trace_event_id = None;
+                    cx.notify();
+                }),
+            ))
+            .into_any_element()
+    });
 
-    if own_cards.is_empty() {
-        mem_section = mem_section.child(empty_state_card(
-            IconName::BookmarkCheck,
-            "暂无已生效记忆",
-            "后台会自动从新对话提炼硬事实；也可点击上方「AI 整理记忆」立即跑一次。",
-            Some(
-                action_btn(
-                    "pj-empty-ai-org",
-                    "AI 整理记忆",
-                    BtnKind::Primary,
-                    Some(IconName::Sparkles),
-                    false,
-                    app.active_project.is_empty(),
-                    cx.listener(|this, _, window, cx| {
-                        this.open_organize_modal(false, window, cx);
-                    }),
-                )
-                .into_any_element(),
-            ),
+    let mut list = v_flex().w_full().gap(px(7.));
+    if sessions.is_empty() {
+        list = list.child(empty_state_card(
+            IconName::Database,
+            "暂无匹配的 L2 原始归档会话",
+            "调整 Agent 筛选或搜索关键词，或回「实时总览」执行一次立即同步。",
+            None,
         ));
     } else {
-        let mut rows_col = v_flex().w_full();
-        for (idx, mem) in own_cards.iter().enumerate() {
-            let mid = mem.id.clone();
-            let mid_toggle = mid.clone();
-            let mid_remove = mid.clone();
-            let auto_load = mem.auto_load;
-            let mem_clone = (*mem).clone();
-            let src_agent = mem.source_agent.as_deref().unwrap_or("manual");
-            let jump_sid = mem.source_session_id.clone();
-            let jump_eid = mem.source_event_id;
-            let expanded = app.expanded_memory_ids.contains(&mem.id);
-            let snippet = memory_core::truncate_chars(&mem.summary, if compact { 32 } else { 58 });
+        for (idx, s) in sessions.iter().take(60).enumerate() {
+            let sid_open = s.session_id.clone();
+            let sid_rem = s.session_id.clone();
+            let sid_xfer = s.session_id.clone();
+            let src_rem = s.source.clone();
+            let proj_rem = s.project.clone();
+            let quote_rem = if !s.summary.trim().is_empty() {
+                s.summary.clone()
+            } else {
+                s.title.clone()
+            };
 
-            let mut item = v_flex().w_full();
-            if idx > 0 {
-                item = item.border_t_1().border_color(rgb(pal().border_soft));
-            }
-            let summary_row = div()
-                .id(SharedString::from(format!("pj-row-{mid}")))
-                .w_full()
-                .px(px(12.))
-                .py(px(9.))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(10.))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(pal().bg_soft)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_memory_expanded(mid_toggle.clone(), cx);
-                }))
-                .child(
-                    h_flex()
-                        .min_w_0()
-                        .flex_1()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            Icon::new(if expanded {
-                                IconName::ChevronDown
+            list = list.child(
+                card_surface()
+                    .p(px(12.))
+                    .gap(px(6.))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .flex_wrap()
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .items_center()
+                                    .gap(px(7.))
+                                    .child(agent_chip(&s.source))
+                                    .when(!s.project.is_empty(), |el| {
+                                        el.child(mono_pill(s.project.clone()))
+                                    })
+                                    .child(
+                                        div()
+                                            .font_family(MONO_FONT)
+                                            .text_size(px(FONT_MONO_META))
+                                            .text_color(rgb(pal().ink_muted))
+                                            .child(format!(
+                                                "{} 轮 · {} 事件",
+                                                s.turn_count, s.event_count
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .flex_shrink_0()
+                                    .child(action_btn(
+                                        SharedString::from(format!("l2-open-{idx}")),
+                                        "查看原文",
+                                        BtnKind::Ghost,
+                                        Some(IconName::ArrowUpRight),
+                                        true,
+                                        false,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.jump_to_session_event(sid_open.clone(), None, cx);
+                                        }),
+                                    ))
+                                    .child(action_btn(
+                                        SharedString::from(format!("l2-promote-{idx}")),
+                                        "升格到 L1",
+                                        BtnKind::Secondary,
+                                        Some(IconName::Sparkles),
+                                        true,
+                                        false,
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.open_remember_dialog(
+                                                sid_rem.clone(),
+                                                0,
+                                                src_rem.clone(),
+                                                proj_rem.clone(),
+                                                quote_rem.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                    ))
+                                    .child(action_btn(
+                                        SharedString::from(format!("l2-handoff-{idx}")),
+                                        "交接续聊",
+                                        BtnKind::Primary,
+                                        Some(IconName::ArrowRightLeft),
+                                        true,
+                                        false,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.open_transfer_for_session(sid_xfer.clone(), cx);
+                                        }),
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SM))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(pal().ink_focal))
+                            .child(if s.title.trim().is_empty() {
+                                "（无标题会话）".to_string()
                             } else {
-                                IconName::ChevronRight
-                            })
-                            .xsmall()
-                            .text_color(rgb(pal().ink_muted))
-                            .flex_shrink_0(),
-                        )
-                        .child(pill(memory_kind_label(&mem.kind), memory_kind_tone(&mem.kind)))
-                        .child(
+                                s.title.clone()
+                            }),
+                    )
+                    .when(!s.summary.trim().is_empty(), |el| {
+                        el.child(
                             div()
-                                .text_size(px(FONT_UI_SM))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(pal().ink_focal))
-                                .flex_shrink_0()
-                                .max_w(px(if compact { 180. } else { 260. }))
-                                .truncate()
-                                .child(mem.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
                                 .text_size(px(FONT_CAPTION))
                                 .text_color(rgb(pal().ink_muted))
-                                .child(snippet),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .font_family(MONO_FONT)
-                                .text_size(px(FONT_MONO_META))
-                                .text_color(rgb(pal().ink_muted))
-                                .child(format!(
-                                    "{} · ~{}",
-                                    agent_short_name(src_agent),
-                                    mem.token_estimate.max(1)
-                                )),
+                                .child(truncate_chars(s.summary.trim(), 160)),
                         )
-                        .child(
-                            Switch::new(SharedString::from(format!("pj-sw-{mid}")))
-                                .checked(auto_load)
-                                .color(Hsla::from(rgb(pal().ok_switch)))
-                                .accessibility_label("自动装载")
-                                .on_change(cx.listener(move |this, val: &bool, _, cx| {
-                                    this.toggle_memory_autoload(mem_clone.clone(), *val, cx);
-                                })),
-                        ),
-                );
-
-            item = item.child(summary_row);
-            if expanded {
-                let jump_btn: AnyElement = if let Some(sid) = jump_sid {
-                    let lbl = if let Some(eid) = jump_eid {
-                        format!("出处 第 {eid} 条")
-                    } else {
-                        "查看原话".to_string()
-                    };
-                    action_btn(
-                        SharedString::from(format!("pj-jump-{mid}")),
-                        lbl,
-                        BtnKind::Ghost,
-                        Some(IconName::ArrowUpRight),
-                        true,
-                        false,
-                        cx.listener(move |this, _, _, cx| {
-                            this.jump_to_session_event(sid.clone(), jump_eid, cx);
-                        }),
-                    )
-                    .into_any_element()
-                } else {
-                    div()
-                        .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(pal().ink_muted))
-                        .child("手动添加")
-                        .into_any_element()
-                };
-                item = item.child(
-                    v_flex()
-                        .w_full()
-                        .bg(rgb(pal().bg_soft))
-                        .px(px(34.))
-                        .py(px(10.))
-                        .gap(px(8.))
-                        .border_t_1()
-                        .border_color(rgb(pal().border_soft))
-                        .child(
-                            div()
-                                .text_size(px(FONT_UI_SM))
-                                .line_height(px(19.))
-                                .text_color(rgb(pal().ink_2))
-                                .child(mem.body.clone()),
-                        )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .justify_between()
-                                .child(jump_btn)
-                                .child(action_btn(
-                                    SharedString::from(format!("pj-remove-{mid_remove}")),
-                                    "移出",
-                                    BtnKind::Ghost,
-                                    Some(IconName::Trash),
-                                    true,
-                                    false,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.archive_memory_with_undo(
-                                            mid_remove.clone(),
-                                            "active".to_string(),
-                                            cx,
-                                        );
-                                    }),
-                                )),
-                        ),
-                );
-            }
-            rows_col = rows_col.child(item);
+                    }),
+            );
         }
-        mem_section = mem_section.child(card_surface().p(px(0.)).overflow_hidden().child(rows_col));
     }
 
-    let native_section = render_native_memories_section(app, compact, cx);
-    let globals_card = render_globals_card(app, cx);
-
-    let _ = has_cards;
-    v_flex()
+    let mut root = v_flex()
+        .w_full()
+        .max_w(px(1180.))
+        .mx_auto()
         .gap(px(12.))
-        .children(ambient_strip)
-        .children(legacy_strip)
-        .child(summary_bar)
-        .child(brief_card)
-        .child(mem_section)
-        .child(native_section)
-        .child(globals_card)
+        .child(breadcrumb)
+        .child(filter_bar);
+    if let Some(tb) = trace_banner {
+        root = root.child(tb);
+    }
+    root.child(list)
 }
 
 fn render_native_memories_section(

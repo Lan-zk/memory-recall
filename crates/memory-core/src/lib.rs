@@ -26,8 +26,10 @@ pub mod watcher;
 pub use adapters::generic::{discover_by_needle, NeedleMatch};
 pub use adapters::{AdapterRoots, NativeMemoryRoots};
 pub use ai_provider::{
-    default_endpoint_for_provider, discover_and_import_dbx_configs, fetch_ai_models,
-    invoke_builtin_llm, mask_api_key, merge_ai_configs, parse_dbx_ai_configs_json,
+    default_endpoint_for_provider, discover_and_import_dbx_configs, discover_cc_switch_configs,
+    discover_magpie_configs, fetch_ai_models, invoke_builtin_llm, mask_api_key, merge_ai_configs,
+    parse_dbx_ai_configs_json, parse_magpie_providers_json, ExternalAiImportReport,
+    ExternalAiImportSkipped,
     redact_ai_error, resolve_completion_endpoint, resolve_model_list_endpoint, test_ai_connection,
     uses_anthropic_messages_api, AiApiStyle, AiAuthMethod, AiConfig, AiConfigItem,
     AiConnectionTestResult, AiModelListItem, AiProvider, AiReasoningLevel, BuiltinLlmResponse,
@@ -35,11 +37,11 @@ pub use ai_provider::{
 };
 pub use auto_organize::{
     evaluate_auto_organize_candidates, get_daily_organize_usage, get_organize_watermark,
-    is_quota_or_auth_error, list_organize_runs, rollback_organize_run_brief,
-    run_auto_organize_tick, run_auto_organize_tick_with_builtin_invoker,
-    run_auto_organize_tick_with_runner, try_acquire_organize_lock, AutoOrganizeTickReport,
-    DailyOrganizeUsage, OrganizeLockGuard, OrganizeRunRecord, OrganizeWatermarkRecord,
-    ProjectDeltaCandidate,
+    is_quota_or_auth_error, list_organize_runs, resolve_auto_organize_ai_config,
+    rollback_organize_run_brief, run_auto_organize_tick,
+    run_auto_organize_tick_with_builtin_invoker, run_auto_organize_tick_with_runner,
+    try_acquire_organize_lock, AutoOrganizeTickReport, DailyOrganizeUsage, OrganizeLockGuard,
+    OrganizeRunRecord, OrganizeWatermarkRecord, ProjectDeltaCandidate,
 };
 pub use config::{
     atomic_write, backup_file, configure_background_command, AppConfig, AutoOrganizeConfig,
@@ -85,7 +87,8 @@ pub use text::{
 };
 pub use tokenizer::{build_fts_query, build_fts_query_any, tokenize_for_fts};
 pub use transfer::{
-    build_handoff_draft, list_handoffs, migrate_session_native, save_handoff, TargetRoots,
+    build_handoff_draft, format_terminal_launch_command, launch_resume_in_terminal, list_handoffs,
+    migrate_session_native, migrate_session_native_with_options, save_handoff, TargetRoots,
 };
 pub use uninstall::{
     execute_uninstall, inspect_uninstall_plan, UninstallAgentItem, UninstallOptions, UninstallPlan,

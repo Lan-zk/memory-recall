@@ -913,11 +913,26 @@ fn finalize_auto_organize_outcome(
     }
 }
 
+/// Resolve the ready built-in AI profile for autonomous organize: checks
+/// `auto_organize.ai_config_id` first via `resolve_ai_config` (verifying readiness)
+/// before falling back to `ready_default_ai_config()`.
+pub fn resolve_auto_organize_ai_config(
+    config: &AppConfig,
+) -> Option<&crate::ai_provider::AiConfigItem> {
+    if let Some(item) = config
+        .resolve_ai_config(config.auto_organize.ai_config_id.as_deref())
+        .filter(|c| c.config.is_ready())
+    {
+        return Some(item);
+    }
+    config.ready_default_ai_config()
+}
+
 /// Honor `AppConfig.organize_engine` (`Auto` / `BuiltinApi` / `LocalCli`) and execute one
 /// autonomous incremental organize tick.
 ///
-/// In `Auto` mode, uses the ready default built-in API profile when configured and falls back
-/// seamlessly to the local coding-agent CLI runner otherwise.
+/// In `Auto` mode, uses the ready built-in API profile (honoring `auto_organize.ai_config_id`)
+/// when configured and falls back seamlessly to the local coding-agent CLI runner otherwise.
 pub fn run_auto_organize_tick<F>(
     db: &MemoryDb,
     home: &MemoryHome,
@@ -944,7 +959,23 @@ where
 
     match config.organize_engine {
         OrganizeEngine::BuiltinApi => {
-            let Some(item) = config.default_ai_config() else {
+            let item = if let Some(ready) = resolve_auto_organize_ai_config(config) {
+                ready
+            } else if let Some(incomplete) =
+                config.resolve_ai_config(config.auto_organize.ai_config_id.as_deref())
+            {
+                return Ok(AutoOrganizeTickReport {
+                    mode: config.auto_organize.mode,
+                    skipped_reason: Some(format!(
+                        "built-in AI profile `{}` is incomplete (missing endpoint, model, or API key)",
+                        incomplete.name
+                    )),
+                    usage,
+                    candidates,
+                    executed_run: None,
+                    quota_paused: None,
+                });
+            } else {
                 return Ok(AutoOrganizeTickReport {
                     mode: config.auto_organize.mode,
                     skipped_reason: Some("no built-in AI model profile configured".to_string()),
@@ -954,19 +985,6 @@ where
                     quota_paused: None,
                 });
             };
-            if !item.config.is_ready() {
-                return Ok(AutoOrganizeTickReport {
-                    mode: config.auto_organize.mode,
-                    skipped_reason: Some(format!(
-                        "built-in AI profile `{}` is incomplete (missing endpoint, model, or API key)",
-                        item.name
-                    )),
-                    usage,
-                    candidates,
-                    executed_run: None,
-                    quota_paused: None,
-                });
-            }
             return run_auto_organize_tick_with_builtin_invoker(
                 db,
                 home,
@@ -979,7 +997,7 @@ where
             );
         }
         OrganizeEngine::Auto => {
-            if let Some(item) = config.ready_default_ai_config() {
+            if let Some(item) = resolve_auto_organize_ai_config(config) {
                 return run_auto_organize_tick_with_builtin_invoker(
                     db,
                     home,

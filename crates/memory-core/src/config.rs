@@ -197,6 +197,10 @@ pub struct AutoOrganizeConfig {
     pub per_run_token_cap: usize,
     #[serde(default)]
     pub paused_reason: Option<String>,
+    /// Optional built-in AI profile id (`AppConfig.ai_configs[].id`) used for autonomous
+    /// organize runs. `None` falls back to the app default profile.
+    #[serde(default)]
+    pub ai_config_id: Option<String>,
 }
 
 impl Default for AutoOrganizeConfig {
@@ -217,6 +221,7 @@ impl Default for AutoOrganizeConfig {
             max_daily_input_tokens: default_max_daily_input_tokens(),
             per_run_token_cap: default_per_run_token_cap(),
             paused_reason: None,
+            ai_config_id: None,
         }
     }
 }

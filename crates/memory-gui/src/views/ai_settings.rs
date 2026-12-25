@@ -240,6 +240,28 @@ fn render_ai_list_view(
     }
     right_actions = right_actions
         .child(action_btn(
+            "ai-import-cc-switch",
+            "从 cc-switch 导入",
+            BtnKind::Secondary,
+            Some(IconName::Download),
+            true,
+            false,
+            cx.listener(|this, _, _, cx| {
+                this.import_from_cc_switch(cx);
+            }),
+        ))
+        .child(action_btn(
+            "ai-import-magpie",
+            "从 Magpie 导入",
+            BtnKind::Secondary,
+            Some(IconName::Download),
+            true,
+            false,
+            cx.listener(|this, _, _, cx| {
+                this.import_from_magpie(cx);
+            }),
+        ))
+        .child(action_btn(
             "ai-open-json-import",
             "导入 JSON",
             BtnKind::Secondary,
@@ -1055,6 +1077,42 @@ fn render_json_import_view(
     let parsed_count = app.ai_json_preview.len();
     let selected_count = app.ai_json_selected.len();
     let all_selected = parsed_count > 0 && selected_count == parsed_count;
+    let is_json_mode = app.ai_import_source_label == "JSON";
+    let source_label = app.ai_import_source_label.clone();
+
+    let mut header_right = h_flex()
+        .items_center()
+        .gap(px(6.))
+        .child(pill(source_label.clone(), PillTone::Accent))
+        .child(
+            div()
+                .text_size(px(FONT_UI_SM))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(pal().ink_focal))
+                .child(if is_json_mode {
+                    "导入 AI 模型配置（JSON）".to_string()
+                } else {
+                    format!("从 {source_label} 导入 AI 模型配置")
+                }),
+        );
+    if !is_json_mode {
+        let is_cc = source_label == "cc-switch";
+        header_right = header_right.child(action_btn(
+            "ai-import-rescan",
+            "重新扫描",
+            BtnKind::Ghost,
+            Some(IconName::RefreshCw),
+            true,
+            app.ai_import_scanning,
+            cx.listener(move |this, _, _, cx| {
+                if is_cc {
+                    this.import_from_cc_switch(cx);
+                } else {
+                    this.import_from_magpie(cx);
+                }
+            }),
+        ));
+    }
 
     let mut panel = tonal_well()
         .bg(rgb(pal().bg_soft))
@@ -1070,6 +1128,8 @@ fn render_json_import_view(
                 .border_color(rgb(pal().border_soft))
                 .items_center()
                 .justify_between()
+                .gap(px(8.))
+                .flex_wrap()
                 .child(action_btn(
                     "ai-import-back",
                     "返回列表",
@@ -1081,15 +1141,11 @@ fn render_json_import_view(
                         this.close_ai_json_import(cx);
                     }),
                 ))
-                .child(
-                    div()
-                        .text_size(px(FONT_UI_SM))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(pal().ink_focal))
-                        .child("导入 AI 模型配置（JSON）"),
-                ),
-        )
-        .child(
+                .child(header_right),
+        );
+
+    if is_json_mode {
+        panel = panel.child(
             v_flex()
                 .w_full()
                 .gap(px(5.))
@@ -1118,9 +1174,67 @@ fn render_json_import_view(
                         )),
                 ),
         );
+    } else if app.ai_import_scanning {
+        panel = panel.child(notice_banner(
+            IconName::RefreshCw,
+            PillTone::Accent,
+            format!("正在以只读模式扫描本机 {source_label} 配置…"),
+        ));
+    } else if let Some(ref found_path) = app.ai_import_found_path {
+        panel = panel.child(
+            h_flex()
+                .w_full()
+                .px(px(9.))
+                .py(px(6.))
+                .rounded(px(7.))
+                .bg(rgb(pal().bg_card))
+                .border_1()
+                .border_color(rgb(pal().border_soft))
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(pal().ink_2))
+                        .flex_shrink_0()
+                        .child("来源文件（只读）"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .text_color(rgb(pal().ink_muted))
+                        .child(found_path.clone()),
+                ),
+        );
+    }
 
     if let Some(ref err) = app.ai_json_import_error {
         panel = panel.child(notice_banner(IconName::CircleX, PillTone::Rose, err.clone()));
+    }
+
+    if !app.ai_import_skipped.is_empty() {
+        let skipped_summary = app
+            .ai_import_skipped
+            .iter()
+            .take(3)
+            .map(|s| format!("{}（{}）", s.name, s.reason))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let extra = if app.ai_import_skipped.len() > 3 {
+            format!(" 等共 {} 项", app.ai_import_skipped.len())
+        } else {
+            String::new()
+        };
+        panel = panel.child(notice_banner(
+            IconName::Info,
+            PillTone::Neutral,
+            format!("已跳过不可用项：{skipped_summary}{extra}"),
+        ));
     }
 
     if !app.ai_json_preview.is_empty() {
@@ -1135,7 +1249,7 @@ fn render_json_import_view(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink_2))
                         .child(format!(
-                            "已解析 {parsed_count} 项 · 已选 {selected_count} 项"
+                            "已发现 {parsed_count} 项 · 已选 {selected_count} 项"
                         )),
                 )
                 .child(action_btn(
@@ -1156,6 +1270,12 @@ fn render_json_import_view(
             let exists = config_matches_existing(&app.snapshot.config.ai_configs, &item.config);
             let needs_key =
                 item.config.provider.requires_api_key() && item.config.api_key.trim().is_empty();
+            let masked_key = mask_api_key(&item.config.api_key);
+            let candidates = app
+                .ai_import_available_models
+                .get(&item.id)
+                .cloned()
+                .unwrap_or_default();
 
             let mut badges = h_flex()
                 .items_center()
@@ -1175,69 +1295,110 @@ fn render_json_import_view(
             } else {
                 item.config.model.trim()
             };
+            let meta_line = if masked_key.is_empty() {
+                format!(
+                    "{model_str} · {}",
+                    truncate_chars(&item.config.effective_endpoint(), 44)
+                )
+            } else {
+                format!(
+                    "{model_str} · {masked_key} · {}",
+                    truncate_chars(&item.config.effective_endpoint(), 36)
+                )
+            };
 
-            checklist = checklist.child(
-                h_flex()
+            let mut row_card = v_flex()
+                .w_full()
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(8.))
+                .bg(rgb(pal().bg_card))
+                .border_1()
+                .border_color(rgb(if checked {
+                    pal().indigo_border
+                } else {
+                    pal().border_soft
+                }))
+                .gap(px(6.))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .flex_wrap()
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w(px(200.))
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    Checkbox::new(SharedString::from(format!("ai-imp-chk-{idx}")))
+                                        .checked(checked)
+                                        .on_change(cx.listener(move |this, val: &bool, _, cx| {
+                                            if *val {
+                                                this.ai_json_selected.insert(idx);
+                                            } else {
+                                                this.ai_json_selected.remove(&idx);
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    v_flex()
+                                        .min_w_0()
+                                        .gap(px(2.))
+                                        .child(
+                                            div()
+                                                .text_size(px(FONT_UI_SM))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(pal().ink))
+                                                .truncate()
+                                                .child(item.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(MONO_FONT)
+                                                .text_size(px(FONT_MONO_META))
+                                                .text_color(rgb(pal().ink_muted))
+                                                .truncate()
+                                                .child(meta_line),
+                                        ),
+                                ),
+                        )
+                        .child(badges),
+                );
+
+            if candidates.len() > 1 {
+                let mut model_chips = h_flex()
                     .w_full()
-                    .px(px(10.))
-                    .py(px(7.))
-                    .rounded(px(8.))
-                    .bg(rgb(pal().bg_card))
-                    .border_1()
-                    .border_color(rgb(if checked {
-                        pal().indigo_border
-                    } else {
-                        pal().border_soft
-                    }))
+                    .pl(px(24.))
                     .items_center()
-                    .justify_between()
-                    .gap(px(8.))
+                    .gap(px(5.))
                     .flex_wrap()
                     .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w(px(200.))
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                Checkbox::new(SharedString::from(format!("ai-imp-chk-{idx}")))
-                                    .checked(checked)
-                                    .on_change(cx.listener(move |this, val: &bool, _, cx| {
-                                        if *val {
-                                            this.ai_json_selected.insert(idx);
-                                        } else {
-                                            this.ai_json_selected.remove(&idx);
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_size(px(FONT_UI_SM))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(pal().ink))
-                                            .truncate()
-                                            .child(item.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(MONO_FONT)
-                                            .text_size(px(FONT_MONO_META))
-                                            .text_color(rgb(pal().ink_muted))
-                                            .truncate()
-                                            .child(format!(
-                                                "{model_str} · {}",
-                                                truncate_chars(&item.config.effective_endpoint(), 44)
-                                            )),
-                                    ),
-                            ),
-                    )
-                    .child(badges),
-            );
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .text_color(rgb(pal().ink_muted))
+                            .child("模型："),
+                    );
+                for (m_idx, m_name) in candidates.iter().take(6).enumerate() {
+                    let is_cur = item.config.model.trim() == m_name.trim();
+                    let m_pick = m_name.clone();
+                    model_chips = model_chips.child(chip_btn(
+                        SharedString::from(format!("ai-imp-m-{idx}-{m_idx}")),
+                        m_name.clone(),
+                        is_cur,
+                        cx.listener(move |this, _, _, cx| {
+                            this.select_ai_import_item_model(idx, m_pick.clone(), cx);
+                        }),
+                    ));
+                }
+                row_card = row_card.child(model_chips);
+            }
+
+            checklist = checklist.child(row_card);
         }
 
         panel = panel.child(checklist);

@@ -108,8 +108,8 @@ pub fn render_transfer_view(
             TabBar::new("transfer-mode-tabs")
                 .segmented()
                 .selected_index(selected_tab)
-                .child(Tab::new().label("导入原生会话"))
-                .child(Tab::new().label("精选续聊交接稿"))
+                .child(Tab::new().label("原生创建目标会话（推荐）"))
+                .child(Tab::new().label("生成交接提示词"))
                 .on_click(cx.listener(|this, idx: &usize, _, cx| {
                     this.transfer_mode = if *idx == 0 {
                         TransferMode::Native
@@ -267,58 +267,82 @@ fn render_native_mode(
         detail.session.project.clone()
     };
 
-    let target_bar = card_surface().child(
-        h_flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.))
-            .flex_wrap()
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w(px(220.))
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(FONT_UI_SM))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(pal().ink))
-                            .flex_shrink_0()
-                            .child("目标项目目录"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(px(8.))
-                            .bg(rgb(pal().bg_well))
-                            .font_family(MONO_FONT)
-                            .text_size(px(FONT_MONO_META))
-                            .text_color(rgb(pal().ink_2))
-                            .truncate()
-                            .child(target_dir),
-                    ),
-            )
-            .child(spinner_action_btn(
-                "btn-do-native-import",
-                if app.is_migrating {
-                    format!("迁移至 {target_label}…")
-                } else {
-                    format!("迁移至 {target_label}")
-                },
-                BtnKind::Primary,
-                Some(IconName::ArrowRightLeft),
-                false,
-                app.is_migrating,
-                text_events.is_empty(),
-                cx.listener(|this, _, _, cx| {
-                    this.execute_native_migration(cx);
-                }),
-            )),
-    );
+    let target_bar = card_surface()
+        .gap(px(10.))
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap(px(12.))
+                .flex_wrap()
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w(px(220.))
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(FONT_UI_SM))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(pal().ink))
+                                .flex_shrink_0()
+                                .child("目标项目目录"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px(px(10.))
+                                .py(px(6.))
+                                .rounded(px(8.))
+                                .bg(rgb(pal().bg_well))
+                                .font_family(MONO_FONT)
+                                .text_size(px(FONT_MONO_META))
+                                .text_color(rgb(pal().ink_2))
+                                .truncate()
+                                .child(target_dir),
+                        ),
+                )
+                .child(spinner_action_btn(
+                    "btn-do-native-import",
+                    if app.is_migrating {
+                        format!("创建 {target_label} 原生会话…")
+                    } else {
+                        format!("创建 {target_label} 原生会话")
+                    },
+                    BtnKind::Primary,
+                    Some(IconName::ArrowRightLeft),
+                    false,
+                    app.is_migrating,
+                    text_events.is_empty(),
+                    cx.listener(|this, _, _, cx| {
+                        this.execute_native_migration(cx);
+                    }),
+                )),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .flex_wrap()
+                .child(
+                    Checkbox::new("tr-include-l0-brief")
+                        .checked(app.transfer_include_l0_brief)
+                        .label("附带项目 L0 简报作为开场上下文")
+                        .on_change(cx.listener(|this, val: &bool, _, cx| {
+                            this.transfer_include_l0_brief = *val;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(pal().ink_muted))
+                        .child("在目标会话首轮注入脱敏后的项目 L0 简报，续聊直接掌握全局"),
+                ),
+        );
 
     let mut content = v_flex()
         .gap(px(12.))
@@ -411,15 +435,26 @@ fn render_native_mode(
                             .child(receipt.resume_command.clone()),
                     )
                     .child(action_btn(
+                        "btn-launch-terminal",
+                        "在终端中立即打开继续",
+                        BtnKind::Primary,
+                        Some(IconName::Terminal),
+                        true,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.launch_transfer_in_terminal(cx);
+                        }),
+                    ))
+                    .child(action_btn(
                         "btn-copy-resume",
-                        "复制恢复命令",
+                        "复制续聊命令",
                         BtnKind::Ok,
                         Some(IconName::Copy),
                         true,
                         false,
                         cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(cmd_copy.clone()));
-                            this.show_toast("已复制恢复命令到剪贴板", cx);
+                            this.show_toast("已复制续聊命令到剪贴板", cx);
                         }),
                     )),
             );

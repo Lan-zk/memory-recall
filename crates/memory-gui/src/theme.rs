@@ -190,11 +190,13 @@ pub struct Palette {
 }
 
 pub const LIGHT_PALETTE: Palette = Palette {
-    chrome_rgba: 0xe6eef866,
-    titlebar_rgba: 0xffffff14,
+    // ~80% luminous milky glass: stays bright & legible even over a dark wallpaper
+    // (40% tint used to turn murky gray and kill sidebar contrast).
+    chrome_rgba: 0xf0f4facc,
+    titlebar_rgba: 0xf4f7fc44,
     sidebar_rgba: 0x00000000,
-    statusbar_rgba: 0xffffff14,
-    chrome_border_rgba: 0x0f172a18,
+    statusbar_rgba: 0xf4f7fc44,
+    chrome_border_rgba: 0x0f172a1c,
 
     bg_inset_rgba: 0xf8fafcdc,
     border_inset_rgba: 0xffffffc4,
@@ -219,7 +221,7 @@ pub const LIGHT_PALETTE: Palette = Palette {
     ink_focal: 0x0f172a,
     ink: 0x1e293b,
     ink_2: 0x334155,
-    ink_muted: 0x526378,
+    ink_muted: 0x4b5b70,
     ink_disabled: 0x64748b,
     ink_inverse: 0xf8fafc,
 

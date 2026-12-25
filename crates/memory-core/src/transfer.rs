@@ -62,6 +62,19 @@ pub fn migrate_session_native(
     targets: &TargetRoots,
     req: &MigrationRequest,
 ) -> Result<MigrationResult> {
+    migrate_session_native_with_options(db, home, targets, req, false)
+}
+
+/// Like [`migrate_session_native`], optionally prepending a redacted opening `user` turn
+/// that carries the project's active L0 brief and a source-session banner so the target
+/// agent starts with the full project context plus the whole conversation history.
+pub fn migrate_session_native_with_options(
+    db: &MemoryDb,
+    home: &MemoryHome,
+    targets: &TargetRoots,
+    req: &MigrationRequest,
+    include_l0_brief: bool,
+) -> Result<MigrationResult> {
     home.ensure_dirs()?;
     let target = req.target_agent.trim().to_ascii_lowercase();
     let detail = db
@@ -122,6 +135,37 @@ pub fn migrate_session_native(
         redacted_events.push(ev);
     }
 
+    if include_l0_brief {
+        let l0_body = crate::memory_mgr::read_l0(db, &detail.session.project)?
+            .map(|m| m.body)
+            .filter(|b| !b.trim().is_empty());
+        let (banner, count) = redact_with_count(&build_l0_opening_context(
+            l0_body.as_deref(),
+            &detail.session.title,
+            &detail.session.source,
+            &detail.session.project,
+            &req.session_id,
+        ));
+        secrets_redacted += count;
+        let first = redacted_events.first();
+        let opening = EventRecord {
+            id: 0,
+            event_uid: format!("l0-brief-{}", req.session_id),
+            source: detail.session.source.clone(),
+            session_id: req.session_id.clone(),
+            project: detail.session.project.clone(),
+            project_path: detail.session.project_path.clone(),
+            title: detail.session.title.clone(),
+            role: "user".to_string(),
+            content: banner,
+            raw_tool_summary: String::new(),
+            ts: first.map(|e| e.ts.clone()).unwrap_or_default(),
+            ts_epoch: first.map(|e| e.ts_epoch).unwrap_or_default(),
+            meta_json: String::new(),
+        };
+        redacted_events.insert(0, opening);
+    }
+
     let target_sid = uuid::Uuid::new_v4().to_string();
     let project_path = if !detail.session.project_path.is_empty() {
         detail.session.project_path.clone()
@@ -167,6 +211,8 @@ pub fn migrate_session_native(
                         "cwd": project_path,
                         "timestamp": ev.ts,
                         "isSidechain": false,
+                        "userType": "external",
+                        "version": "2.1.0",
                         "message": {
                             "role": role,
                             "content": content,
@@ -176,6 +222,14 @@ pub fn migrate_session_native(
                 );
                 prev_uuid = Some(u);
             }
+            lines.push(
+                json!({
+                    "type": "last-prompt",
+                    "sessionId": target_sid,
+                    "leafUuid": prev_uuid,
+                })
+                .to_string(),
+            );
             let body = format!("{}\n", lines.join("\n"));
             atomic_write(&path, body.as_bytes())?;
             (
@@ -489,6 +543,146 @@ pub fn migrate_session_native(
         secrets_redacted,
         warnings,
     })
+}
+
+fn build_l0_opening_context(
+    l0_body: Option<&str>,
+    title: &str,
+    source: &str,
+    project: &str,
+    session_id: &str,
+) -> String {
+    let mut out = format!(
+        "[memory-recall handoff] This session was migrated from `{source}` session `{session_id}` (\"{title}\", project `{project}`). The full prior conversation follows; continue from where it left off.\n"
+    );
+    match l0_body {
+        Some(body) => {
+            out.push_str("\n## Project L0 brief\n\n");
+            out.push_str(body.trim());
+            out.push('\n');
+        }
+        None => out.push_str("\n(No active L0 brief exists for this project.)\n"),
+    }
+    out
+}
+
+fn has_control_chars(s: &str) -> bool {
+    s.chars().any(|c| c.is_control())
+}
+
+fn posix_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn posix_launch_command(resume_command: &str, project_path: &str) -> String {
+    let resume = resume_command.trim();
+    if project_path.trim().is_empty() {
+        resume.to_string()
+    } else {
+        format!("cd {} && {resume}", posix_single_quote(project_path.trim()))
+    }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_launch_command(resume_command: &str, project_path: &str) -> String {
+    let resume = resume_command.trim();
+    if project_path.trim().is_empty() {
+        resume.to_string()
+    } else {
+        format!("cd /d \"{}\" && {resume}", project_path.trim())
+    }
+}
+
+/// Build the shell line that changes into `project_path` and runs `resume_command`.
+///
+/// POSIX platforms single-quote the path (embedded quotes escaped as `'\''`); Windows uses
+/// `cd /d "<path>" && <resume>`. This is a pure formatter and performs no validation.
+pub fn format_terminal_launch_command(resume_command: &str, project_path: &str) -> String {
+    if cfg!(windows) {
+        windows_launch_command(resume_command, project_path)
+    } else {
+        posix_launch_command(resume_command, project_path)
+    }
+}
+
+fn validate_launch_inputs(resume_command: &str, project_path: &str) -> Result<()> {
+    if resume_command.trim().is_empty() {
+        return Err(MemoryError::InvalidInput("resume command is empty".into()));
+    }
+    if has_control_chars(resume_command) {
+        return Err(MemoryError::InvalidInput(
+            "resume command contains newlines or control characters".into(),
+        ));
+    }
+    if has_control_chars(project_path) {
+        return Err(MemoryError::InvalidInput(
+            "project path contains newlines or control characters".into(),
+        ));
+    }
+    if cfg!(windows) {
+        let bad = |s: &str| s.chars().any(|c| matches!(c, '"' | '%' | '^' | '&' | '|' | '<' | '>'));
+        if bad(resume_command) || project_path.chars().any(|c| matches!(c, '"' | '%')) {
+            return Err(MemoryError::InvalidInput(
+                "resume command or path contains characters unsafe for cmd.exe".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Open a new terminal window running `resume_command` inside `project_path`.
+///
+/// macOS drives Terminal.app through `osascript`, Windows uses `cmd /C start`, and other
+/// platforms try common terminal emulators. Rejects newlines/control characters.
+pub fn launch_resume_in_terminal(resume_command: &str, project_path: &str) -> Result<()> {
+    validate_launch_inputs(resume_command, project_path)?;
+    let line = format_terminal_launch_command(resume_command, project_path);
+    spawn_terminal(&line)
+}
+
+#[cfg(target_os = "macos")]
+fn spawn_terminal(line: &str) -> Result<()> {
+    let escaped = line.replace('\\', "\\\\").replace('"', "\\\"");
+    std::process::Command::new("osascript")
+        .arg("-e")
+        .arg("tell application \"Terminal\" to activate")
+        .arg("-e")
+        .arg(format!("tell application \"Terminal\" to do script \"{escaped}\""))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| MemoryError::Other(format!("failed to launch Terminal via osascript: {e}")))
+}
+
+#[cfg(windows)]
+fn spawn_terminal(line: &str) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    std::process::Command::new("cmd")
+        .raw_arg(format!("/C start \"\" cmd /K \"{line}\""))
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| MemoryError::Other(format!("failed to launch cmd.exe: {e}")))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn spawn_terminal(line: &str) -> Result<()> {
+    let shell_line = format!("{line}; exec \"${{SHELL:-sh}}\"");
+    let candidates: [(&str, &[&str]); 4] = [
+        ("x-terminal-emulator", &["-e"]),
+        ("gnome-terminal", &["--"]),
+        ("konsole", &["-e"]),
+        ("xterm", &["-e"]),
+    ];
+    for (bin, prefix) in candidates {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args(prefix).args(["sh", "-c", &shell_line]);
+        if cmd.spawn().is_ok() {
+            return Ok(());
+        }
+    }
+    Err(MemoryError::Other("no supported terminal emulator found".into()))
 }
 
 fn write_opencode_session(

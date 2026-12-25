@@ -17,20 +17,20 @@ use memory_core::{
     adopt_native_memory, apply_mcp_patch, approve_memory, archive_memory,
     build_agent_summary_prompt, build_handoff_draft, bulk_resolve_legacy_pending,
     canonical_project_from_path, detect_agents, detect_cli_agents, dismiss_native_memory,
-    distill_project_memories, execute_readonly_sql, execute_uninstall, fetch_ai_models,
-    get_project_context, has_static_ai_memory_sync, inspect_uninstall_plan, install_skill,
-    invalidate_memory, list_memories, list_native_memories, merge_ai_configs,
-    migrate_session_native, parse_dbx_ai_configs_json, preview_mcp_patch, preview_organize_scope,
-    read_l0, resolve_conflict, run_agent_organize, run_builtin_organize, save_handoff,
-    set_hook_enabled_with_bin, sync_all, sync_project_markdown, sync_source, test_ai_connection,
-    test_mcp_binary, upsert_memory, write_l0, AdapterRoots, AiApiStyle, AiAuthMethod, AiConfig,
-    AiConfigItem, AiConnectionTestResult, AiModelListItem, AiProvider, AiReasoningLevel,
-    CacheTelemetrySummary, ConflictResolution, ConnectScope, CustomProjectConfig,
+    discover_cc_switch_configs, discover_magpie_configs, distill_project_memories,
+    execute_uninstall, fetch_ai_models, get_project_context, has_static_ai_memory_sync,
+    inspect_uninstall_plan, install_skill, invalidate_memory, list_memories, list_native_memories,
+    merge_ai_configs, migrate_session_native_with_options, parse_dbx_ai_configs_json,
+    preview_mcp_patch, preview_organize_scope, read_l0, resolve_conflict, run_agent_organize,
+    run_builtin_organize, save_handoff, set_hook_enabled_with_bin, sync_all,
+    sync_project_markdown, sync_source, test_ai_connection, test_mcp_binary, upsert_memory,
+    write_l0, AdapterRoots, AiApiStyle, AiAuthMethod, AiConfig, AiConfigItem,
+    AiConnectionTestResult, AiModelListItem, AiProvider, AiReasoningLevel, CacheTelemetrySummary,
+    ConflictResolution, ConnectScope, CustomProjectConfig, ExternalAiImportSkipped,
     HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome, MemoryInput, MemoryWatcher,
     MigrationRequest, OrganizeEngine, OrganizePreferences, OrganizePreview, OrganizeProgress,
     OrganizeRequest, OrganizeResult, OrganizeStage, OrganizeWriteMode, OverviewStats,
-    SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind, SqlQueryResult, TargetRoots,
-    UninstallOptions,
+    SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind, TargetRoots, UninstallOptions,
 };
 
 use memory_core::{
@@ -45,7 +45,8 @@ use crate::paths::{resolve_bundled_mrecall, resolve_bundled_skill_path};
 use crate::state::{
     build_palette_items, filter_projects_for_tab, humanize_auto_skip_reason, is_text_turn,
     merge_projects_with_custom, organize_run_summary, parse_initial_view,
-    summarize_native_memories, ActiveView, ConnectPreviewData, DevTab, OrganizeModalPhase,
+    summarize_native_memories, ActiveView, CacheDrillLevel, CacheScope, ConnectPreviewData,
+    OrganizeModalPhase, SettingsTab,
     OverviewContentScope, OverviewStatsWindow, PaletteAction, ProjectPickerTab, ProjectTab,
     ReviewScope, Snapshot, ToastState, ToastTone, TransferMode, TransferReceipt,
 };
@@ -63,13 +64,10 @@ gpui_kit::actions!(
     [TogglePalette, ClosePalette, PaletteUp, PaletteDown, PaletteEnter]
 );
 
-/// Child index of the `AI 模型与整理引擎` card inside the Settings scroll column.
-pub const AI_CARD_SCROLL_IX: usize = 1;
-/// Child index of the `自动整理记忆` card inside the Settings scroll column.
-pub const AUTO_CARD_SCROLL_IX: usize = 5;
-
-pub const DEFAULT_SQL_QUERY: &str =
-    "SELECT source, COUNT(*) AS sessions, SUM(event_count) AS events FROM sessions GROUP BY source;";
+/// Child index of the `AI 模型与整理引擎` card inside `SettingsTab::AiAndAuto`.
+pub const AI_CARD_SCROLL_IX: usize = 0;
+/// Child index of the `自动整理记忆` card inside `SettingsTab::AiAndAuto`.
+pub const AUTO_CARD_SCROLL_IX: usize = 1;
 
 pub struct MemoryRecallApp {
     pub home: MemoryHome,
@@ -110,11 +108,20 @@ pub struct MemoryRecallApp {
     pub transfer_include_path: bool,
     pub transfer_next_question: String,
     pub transfer_receipt: Option<TransferReceipt>,
+    pub transfer_include_l0_brief: bool,
     pub is_migrating: bool,
 
     // Project state
     pub active_project: String,
     pub project_tab: ProjectTab,
+    // 「记忆缓存」 page (方案 D) drill-down state
+    pub cache_drill: CacheDrillLevel,
+    pub cache_scope: CacheScope,
+    pub cache_hover_tier: Option<CacheDrillLevel>,
+    pub cache_l1_cat: String,
+    pub cache_l2_agent: String,
+    pub cache_search_query: String,
+    pub cache_trace_event_id: Option<i64>,
     pub receive_shared_prefs: bool,
     pub relay_goal: String,
     pub relay_picked_ids: BTreeSet<i64>,
@@ -158,7 +165,7 @@ pub struct MemoryRecallApp {
     pub connect_pinging: bool,
     pub connect_diff_open: bool,
 
-    // Settings / Uninstall / Developer Inspector state (ALWAYS collapsed by default!)
+    // Settings / Uninstall state
     pub is_syncing: bool,
     pub syncing_source: Option<String>,
     pub uninstall_card_open: bool,
@@ -167,10 +174,7 @@ pub struct MemoryRecallApp {
     pub is_uninstalling: bool,
     pub uninstall_completed_hint: Option<String>,
     pub brief_editing: bool,
-    pub dev_inspector_open: bool,
-    pub dev_tab: DevTab,
-    pub sql_result: Option<SqlQueryResult>,
-    pub sql_error: Option<String>,
+    pub settings_tab: SettingsTab,
 
     // AI Model Settings (DBX-style List <-> Edit & JSON Import Preview)
     pub ai_editor_open: bool,
@@ -192,6 +196,11 @@ pub struct MemoryRecallApp {
     pub ai_json_preview: Vec<AiConfigItem>,
     pub ai_json_selected: BTreeSet<usize>,
     pub ai_json_import_error: Option<String>,
+    pub ai_import_source_label: String,
+    pub ai_import_found_path: Option<String>,
+    pub ai_import_available_models: BTreeMap<String, Vec<String>>,
+    pub ai_import_skipped: Vec<ExternalAiImportSkipped>,
+    pub ai_import_scanning: bool,
 
     // Motion, command palette & toast
     pub view_transition_gen: u64,
@@ -210,7 +219,7 @@ pub struct MemoryRecallApp {
     pub relay_goal_input: Entity<InputState>,
     pub custom_source_name_input: Entity<InputState>,
     pub custom_source_path_input: Entity<InputState>,
-    pub sql_query_input: Entity<InputState>,
+    pub cache_search_input: Entity<InputState>,
     pub palette_input: Entity<InputState>,
     pub project_picker_input: Entity<InputState>,
     pub add_project_path_input: Entity<InputState>,
@@ -225,6 +234,8 @@ pub struct MemoryRecallApp {
     pub ai_json_import_input: Entity<TextareaState>,
     pub focus_handle: FocusHandle,
     pub settings_scroll_handle: ScrollHandle,
+    pub palette_scroll_handle: ScrollHandle,
+    pub project_picker_scroll_handle: ScrollHandle,
     pending_settings_scroll_frames: u8,
     pending_settings_scroll_auto: u8,
     pending_settings_scroll_ai: u8,
@@ -375,10 +386,8 @@ impl MemoryRecallApp {
         let custom_source_path_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("输入本地 JSON / JSONL 文件或目录绝对路径…")
         });
-        let sql_query_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder("输入只读 SQL 查询…");
-            st.set_value(DEFAULT_SQL_QUERY, window, cx);
-            st
+        let cache_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索记忆标题、正文或原文事件…")
         });
         let palette_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("输入命令或搜索历史对话…")
@@ -522,9 +531,10 @@ impl MemoryRecallApp {
                 cx.notify();
             }
         }));
-        subs.push(cx.subscribe(&sql_query_input, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.run_readonly_sql(cx);
+        subs.push(cx.subscribe(&cache_search_input, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.cache_search_query = state.read(cx).value().to_string();
+                cx.notify();
             }
         }));
         subs.push(cx.subscribe(&palette_input, |this, state, event: &InputEvent, cx| {
@@ -598,6 +608,14 @@ impl MemoryRecallApp {
             .or_else(|| initial_snapshot.config.default_ai_config())
             .map(|c| c.id.clone());
 
+        let init_settings_tab = init_cfg.settings_tab.unwrap_or(if init_cfg.settings_uninstall_open {
+            SettingsTab::PrivacyAndMaintenance
+        } else if init_cfg.settings_auto_organize {
+            SettingsTab::AiAndAuto
+        } else {
+            SettingsTab::General
+        });
+
         let mut app = Self {
             home,
             adapter_roots,
@@ -632,9 +650,17 @@ impl MemoryRecallApp {
             transfer_include_path: true,
             transfer_next_question: String::new(),
             transfer_receipt: None,
+            transfer_include_l0_brief: true,
             is_migrating: false,
             active_project: initial_project.clone(),
             project_tab: init_cfg.project_tab.unwrap_or(ProjectTab::Context),
+            cache_drill: CacheDrillLevel::Overview,
+            cache_scope: CacheScope::AllProjects,
+            cache_hover_tier: None,
+            cache_l1_cat: "all".to_string(),
+            cache_l2_agent: "all".to_string(),
+            cache_search_query: String::new(),
+            cache_trace_event_id: None,
             receive_shared_prefs: true,
             relay_goal: default_relay_goal,
             relay_picked_ids: initial_relay_picked,
@@ -691,10 +717,7 @@ impl MemoryRecallApp {
             is_uninstalling: false,
             uninstall_completed_hint: None,
             brief_editing: init_cfg.project_brief_editing,
-            dev_inspector_open: init_cfg.dev_open,
-            dev_tab: init_cfg.dev_tab.unwrap_or(DevTab::Tiers),
-            sql_result: None,
-            sql_error: None,
+            settings_tab: init_settings_tab,
             ai_editor_open: false,
             ai_editing_id: None,
             ai_form_provider: AiProvider::Openai,
@@ -714,6 +737,11 @@ impl MemoryRecallApp {
             ai_json_preview: Vec::new(),
             ai_json_selected: BTreeSet::new(),
             ai_json_import_error: None,
+            ai_import_source_label: "JSON".to_string(),
+            ai_import_found_path: None,
+            ai_import_available_models: BTreeMap::new(),
+            ai_import_skipped: Vec::new(),
+            ai_import_scanning: false,
             view_transition_gen: 0,
             palette_open: init_cfg.palette_open,
             palette_open_gen: if init_cfg.palette_open { 1 } else { 0 },
@@ -728,7 +756,7 @@ impl MemoryRecallApp {
             relay_goal_input,
             custom_source_name_input,
             custom_source_path_input,
-            sql_query_input,
+            cache_search_input,
             palette_input,
             project_picker_input,
             add_project_path_input,
@@ -743,7 +771,9 @@ impl MemoryRecallApp {
             ai_json_import_input,
             focus_handle: cx.focus_handle(),
             settings_scroll_handle: ScrollHandle::new(),
-            pending_settings_scroll_frames: if init_cfg.dev_open || init_cfg.settings_uninstall_open {
+            palette_scroll_handle: ScrollHandle::new(),
+            project_picker_scroll_handle: ScrollHandle::new(),
+            pending_settings_scroll_frames: if init_cfg.settings_uninstall_open {
                 4
             } else {
                 0
@@ -764,14 +794,7 @@ impl MemoryRecallApp {
             pending_brief_text: None,
         };
 
-        if init_cfg.dev_open {
-            app.settings_scroll_handle.scroll_to_bottom();
-            if init_cfg.sql_reject_demo {
-                app.test_sql_write_rejection(window, cx);
-            } else {
-                app.run_readonly_sql(cx);
-            }
-        } else if init_cfg.settings_uninstall_open {
+        if init_cfg.settings_uninstall_open {
             app.settings_scroll_handle.scroll_to_bottom();
         }
         if init_cfg.organize_modal_phase.is_some() {
@@ -1025,8 +1048,14 @@ impl MemoryRecallApp {
 
     pub fn open_project(&mut self, project_id: String, tab: ProjectTab, cx: &mut Context<Self>) {
         let changed = self.active_project != project_id;
+        let entering_project = self.active_view != ActiveView::Project;
         self.active_project = project_id;
         self.project_tab = tab;
+        self.cache_scope = CacheScope::SingleProject;
+        if entering_project || changed {
+            self.cache_drill = CacheDrillLevel::Overview;
+            self.cache_trace_event_id = None;
+        }
         self.set_view(ActiveView::Project);
         self.project_picker_open = false;
         if changed {
@@ -1107,6 +1136,7 @@ impl MemoryRecallApp {
         cx.notify();
     }
 
+    #[allow(dead_code)]
     pub fn bulk_resolve_legacy_pending_action(
         &mut self,
         activate: bool,
@@ -1147,18 +1177,33 @@ impl MemoryRecallApp {
         .detach();
     }
 
-    pub fn request_settings_scroll_auto(&mut self) {
-        self.pending_settings_scroll_auto = 6;
+    pub fn set_cache_drill(&mut self, level: CacheDrillLevel, cx: &mut Context<Self>) {
+        self.project_tab = ProjectTab::Context;
+        self.cache_drill = level;
+        if level != CacheDrillLevel::L2 {
+            self.cache_trace_event_id = None;
+        }
+        cx.notify();
     }
 
-    #[allow(dead_code)]
-    pub fn open_dev_mcp_log(&mut self, cx: &mut Context<Self>) {
-        self.set_view(ActiveView::Settings);
-        self.dev_inspector_open = true;
-        self.dev_tab = DevTab::Mcp;
-        self.request_settings_scroll_bottom();
-        self.reload_snapshot(cx);
+    pub fn trace_memory_to_l2(
+        &mut self,
+        ev_id: Option<i64>,
+        source_agent: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.project_tab = ProjectTab::Context;
+        self.cache_drill = CacheDrillLevel::L2;
+        self.cache_trace_event_id = ev_id;
+        self.cache_l2_agent = source_agent
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "all".to_string());
         cx.notify();
+    }
+
+    pub fn request_settings_scroll_auto(&mut self) {
+        self.settings_tab = SettingsTab::AiAndAuto;
+        self.pending_settings_scroll_auto = 6;
     }
 
     pub fn open_transfer_for_active(&mut self, cx: &mut Context<Self>) {
@@ -1176,6 +1221,58 @@ impl MemoryRecallApp {
         }
         self.set_view(ActiveView::Transfer);
         cx.notify();
+    }
+
+    pub fn open_transfer_for_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+        self.transfer_receipt = None;
+        self.transfer_picked_events.clear();
+        if let Some(s) = self
+            .snapshot
+            .sessions
+            .iter()
+            .find(|s| s.session_id == session_id)
+        {
+            if !s.project_path.is_empty() {
+                self.transfer_target_dir = s.project_path.clone();
+            }
+            if !s.project.is_empty() {
+                self.active_project = s.project.clone();
+            }
+        }
+        self.active_session_id = Some(session_id);
+        self.highlight_event_id = None;
+        self.set_view(ActiveView::Transfer);
+        self.reload_snapshot(cx);
+        cx.notify();
+    }
+
+    pub fn launch_transfer_in_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(ref receipt) = self.transfer_receipt else {
+            return;
+        };
+        let cmd = receipt.resume_command.clone();
+        let dir = self.transfer_target_dir.clone();
+        if self.is_demo_mode {
+            self.show_toast_tone(
+                format!("演示模式：已准备终端命令 {cmd}"),
+                ToastTone::Info,
+                cx,
+            );
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    memory_core::launch_resume_in_terminal(&cmd, &dir)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => app.show_toast_tone("已在终端中打开目标会话", ToastTone::Ok, cx),
+                Err(e) => app.show_toast_tone(format!("启动终端失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_session_star(&mut self, sid: String, starred: bool, cx: &mut Context<Self>) {
@@ -1315,13 +1412,14 @@ impl MemoryRecallApp {
         let targets = self.target_roots.clone();
         let target_agent = self.transfer_target_agent.clone();
         let allow_experimental = target_agent == "antigravity";
+        let include_l0_brief = self.transfer_include_l0_brief;
 
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
                     let db = MemoryDb::open_home(&home)?;
-                    migrate_session_native(
+                    migrate_session_native_with_options(
                         &db,
                         &home,
                         &targets,
@@ -1332,6 +1430,7 @@ impl MemoryRecallApp {
                             force_new: false,
                             allow_experimental,
                         },
+                        include_l0_brief,
                     )
                 })
                 .await;
@@ -1434,6 +1533,7 @@ impl MemoryRecallApp {
         .detach();
     }
 
+    #[allow(dead_code)]
     pub fn distill_active_project(&mut self, cx: &mut Context<Self>) {
         if self.is_distilling || self.active_project.trim().is_empty() {
             return;
@@ -2349,47 +2449,6 @@ impl MemoryRecallApp {
         .detach();
     }
 
-    pub fn run_readonly_sql(&mut self, cx: &mut Context<Self>) {
-        let sql = self.sql_query_input.read(cx).value().to_string();
-        let db_path = self.home.db_path();
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    execute_readonly_sql(&db_path, &sql, Some(200), Some(Duration::from_secs(5)))
-                })
-                .await;
-            let _ = this.update(cx, |app, cx| {
-                match res {
-                    Ok(r) => {
-                        app.sql_result = Some(r);
-                        app.sql_error = None;
-                    }
-                    Err(e) => {
-                        app.sql_error = Some(e.to_string());
-                        app.sql_result = None;
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub fn test_sql_write_rejection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sql_query_input.update(cx, |s, cx| {
-            s.set_value("DELETE FROM events WHERE id = 1;", window, cx);
-        });
-        self.run_readonly_sql(cx);
-    }
-
-    pub fn restore_sample_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sql_query_input.update(cx, |s, cx| {
-            s.set_value(DEFAULT_SQL_QUERY, window, cx);
-        });
-        self.run_readonly_sql(cx);
-    }
-
     // -----------------------------------------------------------------------
     // Command Palette & Toast helpers
     // -----------------------------------------------------------------------
@@ -3002,6 +3061,7 @@ impl MemoryRecallApp {
         cx: &mut Context<Self>,
     ) {
         self.organize_open = false;
+        self.settings_tab = SettingsTab::AiAndAuto;
         self.set_view(ActiveView::Settings);
         self.pending_settings_scroll_ai = 6;
         if self.snapshot.config.ai_configs.is_empty() {
@@ -3534,6 +3594,11 @@ impl MemoryRecallApp {
     pub fn open_ai_json_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ai_editor_open = false;
         self.ai_json_import_open = true;
+        self.ai_import_source_label = "JSON".to_string();
+        self.ai_import_found_path = None;
+        self.ai_import_available_models.clear();
+        self.ai_import_skipped.clear();
+        self.ai_import_scanning = false;
         self.ai_json_preview.clear();
         self.ai_json_selected.clear();
         self.ai_json_import_error = None;
@@ -3542,8 +3607,134 @@ impl MemoryRecallApp {
         cx.notify();
     }
 
+    pub fn import_from_cc_switch(&mut self, cx: &mut Context<Self>) {
+        self.start_external_ai_import("cc-switch", true, cx);
+    }
+
+    pub fn import_from_magpie(&mut self, cx: &mut Context<Self>) {
+        self.start_external_ai_import("Magpie", false, cx);
+    }
+
+    fn start_external_ai_import(
+        &mut self,
+        source_label: &'static str,
+        is_cc_switch: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.ai_editor_open = false;
+        self.ai_json_import_open = true;
+        self.ai_import_source_label = source_label.to_string();
+        self.ai_import_found_path = None;
+        self.ai_import_available_models.clear();
+        self.ai_import_skipped.clear();
+        self.ai_json_preview.clear();
+        self.ai_json_selected.clear();
+        self.ai_json_import_error = None;
+        self.ai_import_scanning = true;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    if is_cc_switch {
+                        discover_cc_switch_configs(None)
+                    } else {
+                        discover_magpie_configs(None)
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if !app.ai_json_import_open || app.ai_import_source_label != source_label {
+                    return;
+                }
+                app.ai_import_scanning = false;
+                match res {
+                    Ok(report) => {
+                        app.ai_import_found_path = report.found_path.clone();
+                        app.ai_import_available_models = report.available_models;
+                        app.ai_import_skipped = report.skipped;
+                        app.ai_json_selected.clear();
+                        if report.configs.is_empty() {
+                            app.ai_json_preview.clear();
+                            if report.found_path.is_none() {
+                                app.ai_json_import_error = Some(format!(
+                                    "未在本机默认目录检测到 {source_label} 配置文件。"
+                                ));
+                            } else {
+                                app.ai_json_import_error = Some(format!(
+                                    "已读取 {source_label} 配置，但未发现可导入的可用模型条目。"
+                                ));
+                            }
+                        } else {
+                            // Pre-select entries that are not already imported.
+                            for (idx, item) in report.configs.iter().enumerate() {
+                                let ep = item
+                                    .config
+                                    .effective_endpoint()
+                                    .trim()
+                                    .trim_end_matches('/')
+                                    .to_ascii_lowercase();
+                                let model = item.config.model.trim().to_ascii_lowercase();
+                                let dup = app.snapshot.config.ai_configs.iter().any(|ex| {
+                                    ex.config.provider == item.config.provider
+                                        && ex
+                                            .config
+                                            .effective_endpoint()
+                                            .trim()
+                                            .trim_end_matches('/')
+                                            .to_ascii_lowercase()
+                                            == ep
+                                        && ex.config.model.trim().to_ascii_lowercase() == model
+                                });
+                                if !dup {
+                                    app.ai_json_selected.insert(idx);
+                                }
+                            }
+                            app.ai_json_preview = report.configs;
+                        }
+                    }
+                    Err(e) => {
+                        app.ai_json_preview.clear();
+                        app.ai_json_selected.clear();
+                        app.ai_json_import_error =
+                            Some(format!("读取 {source_label} 配置失败：{e}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn select_ai_import_item_model(
+        &mut self,
+        idx: usize,
+        model: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(item) = self.ai_json_preview.get_mut(idx) {
+            item.config.model = model;
+            cx.notify();
+        }
+    }
+
+    pub fn jump_to_ai_models_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_tab = SettingsTab::AiAndAuto;
+        self.pending_settings_scroll_ai = 4;
+        if self.snapshot.config.ai_configs.is_empty() {
+            self.open_ai_editor_new(window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
     pub fn close_ai_json_import(&mut self, cx: &mut Context<Self>) {
         self.ai_json_import_open = false;
+        self.ai_import_scanning = false;
+        self.ai_import_found_path = None;
+        self.ai_import_available_models.clear();
+        self.ai_import_skipped.clear();
         self.ai_json_preview.clear();
         self.ai_json_selected.clear();
         self.ai_json_import_error = None;
@@ -3640,6 +3831,10 @@ impl MemoryRecallApp {
         }
         self.snapshot.config = cfg;
         self.ai_json_import_open = false;
+        self.ai_import_scanning = false;
+        self.ai_import_found_path = None;
+        self.ai_import_available_models.clear();
+        self.ai_import_skipped.clear();
         self.ai_json_preview.clear();
         self.ai_json_selected.clear();
         self.ai_json_import_error = None;
@@ -4078,12 +4273,6 @@ impl MemoryRecallApp {
             PaletteAction::OpenProjectTab(t) => {
                 self.open_project(self.active_project.clone(), t, cx);
                 return;
-            }
-            PaletteAction::OpenDevInspector => {
-                self.set_view(ActiveView::Settings);
-                self.dev_inspector_open = true;
-                self.dev_tab = DevTab::Sql;
-                self.run_readonly_sql(cx);
             }
             PaletteAction::RunSync => {
                 self.run_sync_all(cx);
@@ -4630,7 +4819,6 @@ fn load_snapshot_blocking(
 
     let connect_agents = detect_agents(home_paths);
     let registered_sources = db.list_registered_sources()?;
-    let mcp_traces = db.list_mcp_traces(50)?;
     let cache_telemetry = db.cache_telemetry_summary(None, 160).unwrap_or_default();
     let active_proj_path = projects
         .iter()
@@ -4638,7 +4826,6 @@ fn load_snapshot_blocking(
         .map(|p| p.project_path.as_str())
         .unwrap_or("");
     let active_project_static_synced = has_static_ai_memory_sync(active_proj_path);
-    let schema_tables = memory_core::describe_schema(&home.db_path()).unwrap_or_default();
     // `uninstall_plan` is intentionally NOT inspected here (it can spawn `powershell.exe` on
     // Windows). `apply_snapshot` preserves the cached plan; see `refresh_uninstall_plan`.
     let uninstall_plan: Option<UninstallPlan> = None;
@@ -4684,8 +4871,6 @@ fn load_snapshot_blocking(
         global_prefs,
         connect_agents,
         registered_sources,
-        mcp_traces,
-        schema_tables,
         project_events,
         uninstall_plan,
         project_native_memories,
@@ -4752,8 +4937,6 @@ fn empty_snapshot() -> Snapshot {
         global_prefs: vec![],
         connect_agents: vec![],
         registered_sources: vec![],
-        mcp_traces: vec![],
-        schema_tables: vec![],
         project_events: vec![],
         uninstall_plan: None,
         project_native_memories: vec![],

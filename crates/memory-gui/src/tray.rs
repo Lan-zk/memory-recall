@@ -492,7 +492,11 @@ pub fn open_or_activate_main_window(
             window.activate_window();
             if let Some(sid) = open_session_id.clone() {
                 entity.update(cx, |app, cx| {
-                    app.jump_to_session_event(sid, None, cx);
+                    if nav_view == Some(ActiveView::Transfer) {
+                        app.open_transfer_for_session(sid, cx);
+                    } else {
+                        app.jump_to_session_event(sid, None, cx);
+                    }
                 });
             } else if let Some(v) = nav_view {
                 entity.update(cx, |app, cx| {
@@ -539,7 +543,11 @@ pub fn open_or_activate_main_window(
         });
         if let Some(sid) = open_session_id {
             view.update(cx, |app, cx| {
-                app.jump_to_session_event(sid, None, cx);
+                if nav_view == Some(ActiveView::Transfer) {
+                    app.open_transfer_for_session(sid, cx);
+                } else {
+                    app.jump_to_session_event(sid, None, cx);
+                }
             });
         } else if let Some(v) = nav_view {
             view.update(cx, |app, cx| {
@@ -1009,6 +1017,7 @@ impl Render for TrayCapsuleView {
             );
         } else {
             for s in self.snap.recent_sessions.iter().take(5) {
+                let sid_transfer = s.id.clone();
                 let sid_copy = s.id.clone();
                 let sid_open = s.id.clone();
                 let copied = self.copied_sid.as_deref() == Some(s.id.as_str());
@@ -1092,10 +1101,27 @@ impl Render for TrayCapsuleView {
                                 .items_center()
                                 .gap(px(4.))
                                 .child(action_btn(
-                                    SharedString::from(format!("cap-copy-{}", s.id)),
-                                    if copied { "已复制" } else { "交接" },
-                                    if copied { BtnKind::Ok } else { BtnKind::Secondary },
+                                    SharedString::from(format!("cap-transfer-{}", s.id)),
+                                    "交接",
+                                    BtnKind::Secondary,
                                     None,
+                                    true,
+                                    false,
+                                    cx.listener(move |_, _, _, cx| {
+                                        open_or_activate_main_window(
+                                            cx,
+                                            None,
+                                            Some(ActiveView::Transfer),
+                                            Some(sid_transfer.clone()),
+                                        );
+                                        close_tray_capsule(cx);
+                                    }),
+                                ))
+                                .child(action_btn(
+                                    SharedString::from(format!("cap-copy-{}", s.id)),
+                                    if copied { "已复制" } else { "复制稿" },
+                                    if copied { BtnKind::Ok } else { BtnKind::Ghost },
+                                    Some(IconName::Copy),
                                     true,
                                     false,
                                     cx.listener(move |this, _, _, cx| {
