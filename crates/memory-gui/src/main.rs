@@ -25,6 +25,7 @@ use crate::app::{
     PaletteEnter, PaletteUp, TogglePalette,
 };
 use crate::demo::seed_demo_workspace;
+use crate::state::is_demo_mode_from_args;
 use crate::theme::apply_nordic_mist_theme;
 
 fn main() {
@@ -38,6 +39,10 @@ fn main() {
     }
 
     let initial_view = parse_view_arg(&args);
+    // `--demo`, `--seed-demo`, or any `--view` driver flag => NEVER spawn real CLI agents.
+    let is_demo_mode =
+        should_seed_demo_from_args_or_env(&args)
+            || is_demo_mode_from_args(&args, initial_view.as_deref());
 
     gpui_kit::application()
         .with_assets(AllAssets)
@@ -72,7 +77,7 @@ fn main() {
             let home_for_win = home.clone();
             let view_for_win = initial_view.clone();
             gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| MemoryRecallApp::new(home_for_win, view_for_win, window, cx))
+                cx.new(|cx| MemoryRecallApp::new(home_for_win, view_for_win, is_demo_mode, window, cx))
             })
             .detach_and_log_err(cx);
 

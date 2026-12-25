@@ -13,8 +13,10 @@ use memory_core::ConflictResolution;
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    compose_relay_draft, merge_projects_with_custom, native_kind_label, native_kind_tone,
-    next_relay_kind, relay_kind_label, short_origin_path, ProjectTab, ReviewScope,
+    auto_run_strip_text, compose_relay_draft, format_native_agent_breakdown,
+    merge_projects_with_custom, native_kind_label, native_kind_tone, next_relay_kind,
+    organize_run_can_rollback, pick_ambient_auto_run, relay_kind_label, remind_pending_for,
+    short_origin_path, ProjectTab, ReviewScope,
 };
 use crate::theme::{
     action_btn, agent_chip, agent_short_name, card_surface, code_well, empty_state_card,
@@ -245,6 +247,92 @@ fn render_context_tab(
     // Compact 1-line auto-load status strip (ONE primary CTA: `+ 记一条` when cards exist,
     // or `自动提炼记忆` inside the empty state when none exist).
     let has_cards = !own_cards.is_empty();
+
+    // Calm ambient indicators for the embedded background organizer.
+    let remind_pill: Option<AnyElement> = remind_pending_for(
+        &app.snapshot.auto_organize_candidates,
+        &app.snapshot.config,
+        &app.active_project,
+    )
+    .map(|c| {
+        pill(format!("有 {} 条新对话待整理", c.new_events), PillTone::Accent).into_any_element()
+    });
+
+    let now_epoch = memory_core::now_iso_and_epoch().1;
+    let ambient_run = pick_ambient_auto_run(
+        &app.snapshot.recent_organize_runs,
+        &app.active_project,
+        &app.dismissed_auto_runs,
+        now_epoch,
+    )
+    .filter(|r| !app.rolled_back_runs.contains(&r.id))
+    .cloned();
+    let ambient_strip: Option<AnyElement> = ambient_run.map(|run| {
+        let text = auto_run_strip_text(&run);
+        let can_rollback = organize_run_can_rollback(&run);
+        let rid_rb = run.id.clone();
+        let proj_rb = run.project.clone();
+        let rid_dismiss = run.id.clone();
+        let mut actions = h_flex().items_center().gap(px(4.)).flex_shrink_0();
+        if can_rollback {
+            actions = actions.child(action_btn(
+                "pj-auto-rollback",
+                "撤回简报",
+                BtnKind::Secondary,
+                None,
+                true,
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.rollback_auto_run_brief(rid_rb.clone(), proj_rb.clone(), cx);
+                }),
+            ));
+        }
+        actions = actions.child(action_btn(
+            "pj-auto-dismiss",
+            "知道了",
+            BtnKind::Ghost,
+            None,
+            true,
+            false,
+            cx.listener(move |this, _, _, cx| {
+                this.dismiss_auto_run_strip(rid_dismiss.clone(), cx);
+            }),
+        ));
+        h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .px(px(12.))
+            .py(px(5.))
+            .rounded(px(10.))
+            .bg(rgb(BG_SOFT))
+            .border_1()
+            .border_color(rgb(BORDER_SOFT))
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .flex_1()
+                    .items_center()
+                    .gap(px(7.))
+                    .child(
+                        Icon::new(IconName::Sparkles)
+                            .xsmall()
+                            .text_color(rgb(INDIGO_ACTIVE))
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(FONT_UI_SM))
+                            .text_color(rgb(INK_2))
+                            .child(text),
+                    ),
+            )
+            .child(actions)
+            .into_any_element()
+    });
     let summary_bar = v_flex()
         .px(px(14.))
         .py(px(10.))
@@ -340,6 +428,7 @@ fn render_context_tab(
                                 );
                             }),
                         ))
+                        .children(remind_pill)
                         .child(action_btn(
                             "pj-ai-organize",
                             "AI 整理记忆",
@@ -465,6 +554,18 @@ fn render_context_tab(
                             )
                             .child(
                                 div()
+                                    .text_size(px(FONT_CAPTION))
+                                    .text_color(rgb(INK_MUTED))
+                                    .child("高频硬事实 · 开场直载"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FONT_CAPTION))
+                                    .text_color(rgb(INK_MUTED))
+                                    .child("·"),
+                            )
+                            .child(
+                                div()
                                     .font_family(MONO_FONT)
                                     .text_size(px(FONT_MONO_META))
                                     .text_color(rgb(INK_MUTED))
@@ -566,7 +667,7 @@ fn render_context_tab(
                                 div()
                                     .text_size(px(FONT_UI_SM))
                                     .text_color(rgb(INK_MUTED))
-                                    .child("开场自动带给 Agent 的项目速览：技术栈、构建命令与当前推进。"),
+                                    .child("高频硬事实 · 开场直载（构建前提、联调入口与项目红线）。"),
                             ),
                     )
                     .child(
@@ -824,6 +925,7 @@ fn render_context_tab(
     let _ = has_cards;
     v_flex()
         .gap(px(14.))
+        .children(ambient_strip)
         .child(summary_bar)
         .child(mem_section)
         .child(brief_card)
@@ -912,7 +1014,60 @@ fn render_native_memories_section(
     }
 
     if total_cnt == 0 {
-        wrap = wrap.child(
+        let all_total = app.snapshot.all_native_total;
+        let global_cnt = app.snapshot.global_native_memories.len();
+        let body: AnyElement = if all_total > 0 {
+            let breakdown = format_native_agent_breakdown(&app.snapshot.all_native_by_agent);
+            let mut box_el = tonal_well().bg(rgb(BG_SOFT)).p(px(14.)).gap(px(9.)).child(
+                div()
+                    .text_size(px(FONT_UI_SM))
+                    .text_color(rgb(INK_2))
+                    .child(format!(
+                        "当前项目暂无原生记忆；全库已发现 {all_total} 条（{breakdown}）"
+                    )),
+            );
+            let top_projects: Vec<_> = app
+                .snapshot
+                .native_projects_top
+                .iter()
+                .filter(|(p, _)| p != &app.active_project)
+                .take(4)
+                .cloned()
+                .collect();
+            if !top_projects.is_empty() || global_cnt > 0 {
+                let mut actions_row = h_flex().items_center().gap(px(6.)).flex_wrap();
+                for (proj_name, cnt) in top_projects {
+                    let pid = proj_name.clone();
+                    actions_row = actions_row.child(action_btn(
+                        SharedString::from(format!("nm-jump-{pid}")),
+                        format!("{proj_name} ({cnt})"),
+                        BtnKind::Secondary,
+                        Some(IconName::ArrowUpRight),
+                        true,
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            this.open_project(pid.clone(), ProjectTab::Context, cx);
+                        }),
+                    ));
+                }
+                if global_cnt > 0 {
+                    actions_row = actions_row.child(action_btn(
+                        "nm-expand-global",
+                        format!("查看全局记忆与指令 ({global_cnt})"),
+                        BtnKind::Ghost,
+                        Some(IconName::ChevronDown),
+                        true,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.global_native_strip_open = true;
+                            cx.notify();
+                        }),
+                    ));
+                }
+                box_el = box_el.child(actions_row);
+            }
+            box_el.into_any_element()
+        } else {
             tonal_well()
                 .bg(rgb(BG_SOFT))
                 .p(px(14.))
@@ -921,8 +1076,10 @@ fn render_native_memories_section(
                         .text_size(px(FONT_UI_SM))
                         .text_color(rgb(INK_MUTED))
                         .child("暂未在本项目发现 Claude Code / ZCode / Codex 等 Agent 的原生记忆文件。"),
-                ),
-        );
+                )
+                .into_any_element()
+        };
+        wrap = wrap.child(body);
         return wrap;
     }
 

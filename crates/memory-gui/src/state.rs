@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use memory_core::{
-    is_noise_project_path, AgentConnectStatus, AppConfig, CliAgentInfo, ConfigPatchPreview,
-    ConnectScope, EventRecord, McpTraceRecord, MemoryRecord, NativeMemoryRecord, OrganizeStage,
-    OverviewStats, ProjectSummary, RegisteredSourceRecord, SessionDetail, SessionRecord,
+    is_noise_project_path, AgentConnectStatus, AppConfig, AutoOrganizeMode, CliAgentInfo,
+    ConfigPatchPreview, ConnectScope, DailyOrganizeUsage, EventRecord, McpTraceRecord,
+    MemoryRecord, NativeMemoryRecord, OrganizeRunRecord, OrganizeStage, OverviewStats,
+    ProjectDeltaCandidate, ProjectSummary, RegisteredSourceRecord, SessionDetail, SessionRecord,
     SourceStats, SqlQueryResult, TableSchema, UninstallAgentItem, UninstallPlan,
 };
 
@@ -97,7 +98,13 @@ pub struct Snapshot {
     pub uninstall_plan: Option<UninstallPlan>,
     pub project_native_memories: Vec<NativeMemoryRecord>,
     pub global_native_memories: Vec<NativeMemoryRecord>,
+    pub all_native_total: usize,
+    pub all_native_by_agent: Vec<(String, usize)>,
+    pub native_projects_top: Vec<(String, usize)>,
     pub cli_agents: Vec<CliAgentInfo>,
+    pub auto_organize_candidates: Vec<ProjectDeltaCandidate>,
+    pub recent_organize_runs: Vec<OrganizeRunRecord>,
+    pub daily_organize_usage: DailyOrganizeUsage,
 }
 
 #[derive(Clone, Debug)]
@@ -146,6 +153,7 @@ pub struct InitialViewConfig {
     pub dev_tab: Option<DevTab>,
     pub settings_uninstall_open: bool,
     pub settings_uninstall_agents_open: bool,
+    pub settings_auto_organize: bool,
     pub project_brief_editing: bool,
     pub organize_modal_phase: Option<OrganizeModalPhase>,
     pub palette_open: bool,
@@ -169,6 +177,7 @@ impl Default for InitialViewConfig {
             dev_tab: None,
             settings_uninstall_open: false,
             settings_uninstall_agents_open: false,
+            settings_auto_organize: false,
             project_brief_editing: false,
             organize_modal_phase: None,
             palette_open: false,
@@ -236,6 +245,10 @@ pub fn parse_initial_view(s: &str) -> InitialViewConfig {
         "settings-uninstall" | "uninstall" => {
             cfg.view = ActiveView::Settings;
             cfg.settings_uninstall_open = true;
+        }
+        "settings-auto-organize" | "auto-organize" => {
+            cfg.view = ActiveView::Settings;
+            cfg.settings_auto_organize = true;
         }
         "settings-uninstall-agents" => {
             cfg.view = ActiveView::Settings;
@@ -768,6 +781,227 @@ pub fn uninstall_summary_subtitle(plan: Option<&UninstallPlan>) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Auto-organize (background scheduler) helpers
+// ---------------------------------------------------------------------------
+
+/// True when the app was launched with `--demo`, `--seed-demo`, or any `--view` driver flag.
+/// Demo mode must NEVER spawn real CLI agents.
+pub fn is_demo_mode_from_args(args: &[String], initial_view: Option<&str>) -> bool {
+    initial_view.is_some()
+        || args.iter().any(|a| {
+            a == "--demo" || a == "--seed-demo" || a == "--view" || a.starts_with("--view=")
+        })
+}
+
+pub fn auto_mode_index(mode: AutoOrganizeMode) -> usize {
+    match mode {
+        AutoOrganizeMode::Auto => 0,
+        AutoOrganizeMode::Remind => 1,
+        AutoOrganizeMode::Off => 2,
+    }
+}
+
+pub fn auto_mode_from_index(idx: usize) -> AutoOrganizeMode {
+    match idx {
+        0 => AutoOrganizeMode::Auto,
+        1 => AutoOrganizeMode::Remind,
+        _ => AutoOrganizeMode::Off,
+    }
+}
+
+/// Compact token count: `820`, `9.4k`, `14k`.
+pub fn format_tokens_k(n: i64) -> String {
+    let n = n.max(0);
+    if n < 1_000 {
+        n.to_string()
+    } else if n < 10_000 {
+        format!("{:.1}k", n as f64 / 1000.0)
+    } else {
+        format!("{}k", (n as f64 / 1000.0).round() as i64)
+    }
+}
+
+pub fn format_usage_label(u: &DailyOrganizeUsage) -> String {
+    format!(
+        "已用 {} / {} 次 · {} / {} tok",
+        u.runs_today,
+        u.runs_limit,
+        format_tokens_k(u.input_tokens_today as i64),
+        format_tokens_k(u.tokens_limit as i64)
+    )
+}
+
+/// Fraction (0..=1) of the tighter daily cap already consumed.
+pub fn usage_ratio(u: &DailyOrganizeUsage) -> f32 {
+    let runs = if u.runs_limit == 0 {
+        1.0
+    } else {
+        u.runs_today as f32 / u.runs_limit as f32
+    };
+    let toks = if u.tokens_limit == 0 {
+        1.0
+    } else {
+        u.input_tokens_today as f32 / u.tokens_limit as f32
+    };
+    runs.max(toks).clamp(0.0, 1.0)
+}
+
+/// Step a bounded numeric setting by `delta`.
+pub fn step_value(cur: usize, delta: i64, min: usize, max: usize) -> usize {
+    let next = cur as i64 + delta;
+    next.clamp(min as i64, max as i64) as usize
+}
+
+/// `MM-DD HH:MM` slice of an RFC3339 timestamp.
+pub fn format_run_time(created_at: &str) -> String {
+    format!("{} {}", short_date(created_at), short_hhmm(created_at))
+}
+
+pub fn organize_run_status(run: &OrganizeRunRecord) -> (&'static str, crate::theme::PillTone) {
+    use crate::theme::PillTone;
+    match run.status.as_str() {
+        "ok" => ("已完成", PillTone::Ok),
+        "noop" => ("无变化", PillTone::Neutral),
+        "failed" => ("失败", PillTone::Rose),
+        "cancelled" => ("已取消", PillTone::Neutral),
+        "quota_paused" => ("额度暂停", PillTone::Ochre),
+        _ => ("未知", PillTone::Neutral),
+    }
+}
+
+/// One-line outcome: `简报已更新 · +2 卡片`, `无变化`, or a short failure note.
+pub fn organize_run_summary(run: &OrganizeRunRecord) -> String {
+    match run.status.as_str() {
+        "ok" => {
+            let mut parts = Vec::new();
+            if run.brief_updated {
+                parts.push("简报已更新".to_string());
+            }
+            if run.cards_applied > 0 {
+                parts.push(format!("+{} 卡片", run.cards_applied));
+            }
+            if parts.is_empty() {
+                "无变化".to_string()
+            } else {
+                parts.join(" · ")
+            }
+        }
+        "noop" => "无变化".to_string(),
+        "failed" | "quota_paused" => {
+            let msg = run.error_message.trim();
+            if msg.is_empty() {
+                "执行未完成".to_string()
+            } else {
+                memory_core::truncate_chars(msg, 28)
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+pub fn organize_run_can_rollback(run: &OrganizeRunRecord) -> bool {
+    run.brief_updated && run.previous_brief.is_some()
+}
+
+/// `后台已自动整理 · 更新简报、生效 2 条记忆`
+pub fn auto_run_strip_text(run: &OrganizeRunRecord) -> String {
+    let mut parts = Vec::new();
+    if run.brief_updated {
+        parts.push("更新简报".to_string());
+    }
+    if run.cards_applied > 0 {
+        parts.push(format!("生效 {} 条记忆", run.cards_applied));
+    }
+    format!("后台已自动整理 · {}", parts.join("、"))
+}
+
+/// Latest qualifying `auto` run (changed brief or cards, within 48h, not dismissed) for `project`.
+pub fn pick_ambient_auto_run<'a>(
+    runs: &'a [OrganizeRunRecord],
+    project: &str,
+    dismissed: &BTreeSet<String>,
+    now_epoch: i64,
+) -> Option<&'a OrganizeRunRecord> {
+    let latest = runs
+        .iter()
+        .find(|r| r.project == project && r.trigger == "auto" && r.status == "ok")?;
+    let fresh = now_epoch - latest.created_epoch <= 48 * 3_600;
+    let changed = latest.brief_updated || latest.cards_applied > 0;
+    if fresh && changed && !dismissed.contains(&latest.id) {
+        Some(latest)
+    } else {
+        None
+    }
+}
+
+/// Eligible pending delta for `project` — only surfaced in `Remind` mode.
+pub fn remind_pending_for<'a>(
+    cands: &'a [ProjectDeltaCandidate],
+    cfg: &AppConfig,
+    project: &str,
+) -> Option<&'a ProjectDeltaCandidate> {
+    if cfg.auto_organize.mode != AutoOrganizeMode::Remind || cfg.privacy_paused {
+        return None;
+    }
+    cands
+        .iter()
+        .find(|c| c.project == project && c.eligible && c.new_events > 0)
+}
+
+/// Translate core skip reasons into calm Chinese guidance.
+pub fn humanize_auto_skip_reason(reason: &str) -> String {
+    let l = reason.to_ascii_lowercase();
+    if l.contains("privacy") {
+        "隐私暂停中，已跳过后台整理".into()
+    } else if l.starts_with("paused") {
+        "自动整理已暂停，请先恢复".into()
+    } else if l.contains("mode is off") {
+        "自动整理已关闭".into()
+    } else if l.contains("daily run") {
+        "今日整理次数已用完".into()
+    } else if l.contains("daily input token") {
+        "今日 token 额度已用完".into()
+    } else if l.contains("lock busy") {
+        "另一个整理任务正在运行".into()
+    } else if l.contains("no available cli agent") || l.contains("is not available") {
+        "未检测到可用的 CLI Agent".into()
+    } else if l.contains("no eligible") {
+        "暂无满足条件的项目（新对话不足、仍在冷却或刚有活动）".into()
+    } else {
+        format!("已跳过：{reason}")
+    }
+}
+
+/// Summarize all non-dismissed native memories into:
+/// `(total, by_agent_sorted_desc, top_projects_sorted_desc)`.
+pub fn summarize_native_memories(
+    items: &[NativeMemoryRecord],
+) -> (usize, Vec<(String, usize)>, Vec<(String, usize)>) {
+    let mut by_agent: BTreeMap<String, usize> = BTreeMap::new();
+    let mut by_project: BTreeMap<String, usize> = BTreeMap::new();
+    for item in items {
+        *by_agent.entry(item.source_agent.clone()).or_insert(0) += 1;
+        let proj = item.project.trim();
+        if item.scope == "project" && !proj.is_empty() {
+            *by_project.entry(proj.to_string()).or_insert(0) += 1;
+        }
+    }
+    let mut agents: Vec<(String, usize)> = by_agent.into_iter().collect();
+    agents.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut projects: Vec<(String, usize)> = by_project.into_iter().collect();
+    projects.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    (items.len(), agents, projects)
+}
+
+pub fn format_native_agent_breakdown(by_agent: &[(String, usize)]) -> String {
+    by_agent
+        .iter()
+        .map(|(ag, cnt)| format!("{} {}", crate::theme::agent_short_name(ag), cnt))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
 pub fn effort_label_zh(effort: &str) -> &'static str {
     match effort.to_ascii_lowercase().as_str() {
         "minimal" => "极简",
@@ -1031,6 +1265,145 @@ mod tests {
         let cfg = parse_initial_view("settings-uninstall");
         assert_eq!(cfg.view, ActiveView::Settings);
         assert!(cfg.settings_uninstall_open);
+    }
+
+    fn mk_run(trigger: &str, status: &str, brief: bool, cards: i64, epoch: i64) -> OrganizeRunRecord {
+        OrganizeRunRecord {
+            id: format!("r-{epoch}"),
+            project: "memory-recall".into(),
+            trigger: trigger.into(),
+            agent_id: "claude".into(),
+            model: String::new(),
+            effort: "medium".into(),
+            events_consumed: 10,
+            native_memories_consumed: 0,
+            input_tokens: 9_400,
+            output_tokens: 800,
+            cards_applied: cards,
+            cards_conflicted: 0,
+            obsolete_marked: 0,
+            brief_updated: brief,
+            previous_brief: if brief { Some("旧简报".into()) } else { None },
+            applied_brief: None,
+            status: status.into(),
+            error_message: String::new(),
+            created_at: "2026-12-25T06:48:46+00:00".into(),
+            created_epoch: epoch,
+        }
+    }
+
+    #[test]
+    fn auto_organize_helpers_format_and_pick() {
+        assert_eq!(format_tokens_k(820), "820");
+        assert_eq!(format_tokens_k(9_400), "9.4k");
+        assert_eq!(format_tokens_k(80_000), "80k");
+        assert_eq!(step_value(12, -2, 2, 60), 10);
+        assert_eq!(step_value(2, -5, 2, 60), 2);
+        assert_eq!(auto_mode_from_index(auto_mode_index(AutoOrganizeMode::Remind)), AutoOrganizeMode::Remind);
+        assert_eq!(format_run_time("2026-12-25T06:48:46+00:00"), "12-25 06:48");
+
+        let usage = DailyOrganizeUsage {
+            runs_today: 2,
+            input_tokens_today: 13_500,
+            runs_limit: 6,
+            tokens_limit: 80_000,
+        };
+        assert_eq!(format_usage_label(&usage), "已用 2 / 6 次 · 14k / 80k tok");
+        assert!(usage_ratio(&usage) > 0.3 && usage_ratio(&usage) < 0.4);
+
+        let run = mk_run("auto", "ok", true, 2, 1_000_000);
+        assert_eq!(organize_run_summary(&run), "简报已更新 · +2 卡片");
+        assert_eq!(auto_run_strip_text(&run), "后台已自动整理 · 更新简报、生效 2 条记忆");
+        assert!(organize_run_can_rollback(&run));
+        assert!(!organize_run_can_rollback(&mk_run("auto", "ok", false, 1, 1)));
+
+        let runs = vec![run.clone()];
+        let mut dismissed = BTreeSet::new();
+        assert!(pick_ambient_auto_run(&runs, "memory-recall", &dismissed, 1_000_000 + 3_600).is_some());
+        assert!(pick_ambient_auto_run(&runs, "memory-recall", &dismissed, 1_000_000 + 49 * 3_600).is_none());
+        assert!(pick_ambient_auto_run(&runs, "other", &dismissed, 1_000_100).is_none());
+        dismissed.insert(run.id.clone());
+        assert!(pick_ambient_auto_run(&runs, "memory-recall", &dismissed, 1_000_100).is_none());
+        let manual = vec![mk_run("manual", "ok", true, 1, 5)];
+        assert!(pick_ambient_auto_run(&manual, "memory-recall", &BTreeSet::new(), 10).is_none());
+    }
+
+    #[test]
+    fn remind_pending_only_in_remind_mode() {
+        let cand = ProjectDeltaCandidate {
+            project: "atlas-billing".into(),
+            project_path: "/tmp/atlas".into(),
+            new_events: 14,
+            new_sessions: 3,
+            new_native_memories: 0,
+            latest_event_epoch: 1,
+            max_event_id: 99,
+            max_native_mtime: 0,
+            idle_secs: 9_000,
+            cooldown_remaining_secs: 0,
+            eligible: true,
+            skip_reason: None,
+        };
+        let mut cfg = AppConfig::default();
+        assert!(remind_pending_for(std::slice::from_ref(&cand), &cfg, "atlas-billing").is_none());
+        cfg.auto_organize.mode = AutoOrganizeMode::Remind;
+        assert_eq!(
+            remind_pending_for(std::slice::from_ref(&cand), &cfg, "atlas-billing").map(|c| c.new_events),
+            Some(14)
+        );
+        cfg.privacy_paused = true;
+        assert!(remind_pending_for(std::slice::from_ref(&cand), &cfg, "atlas-billing").is_none());
+    }
+
+    #[test]
+    fn summarize_native_memories_sorts_desc() {
+        let mk = |id: &str, agent: &str, scope: &str, proj: &str| NativeMemoryRecord {
+            id: id.into(),
+            source_agent: agent.into(),
+            scope: scope.into(),
+            project: proj.into(),
+            project_path: String::new(),
+            kind: "fact".into(),
+            title: id.into(),
+            summary: String::new(),
+            body: String::new(),
+            origin_path: String::new(),
+            section_key: String::new(),
+            origin_session_id: None,
+            file_mtime: 0,
+            token_estimate: 10,
+            adopted_memory_id: None,
+            dismissed: false,
+            updated_at: String::new(),
+        };
+        let items = vec![
+            mk("1", "claude", "project", "alpha"),
+            mk("2", "zcode", "project", "beta"),
+            mk("3", "zcode", "project", "beta"),
+            mk("4", "codex", "global", ""),
+        ];
+        let (total, by_agent, top_proj) = summarize_native_memories(&items);
+        assert_eq!(total, 4);
+        assert_eq!(by_agent[0], ("zcode".into(), 2));
+        assert_eq!(top_proj, vec![("beta".into(), 2), ("alpha".into(), 1)]);
+        assert_eq!(
+            format_native_agent_breakdown(&by_agent),
+            "ZCode 2 · Claude Code 1 · Codex CLI 1"
+        );
+    }
+
+    #[test]
+    fn demo_mode_and_skip_reason_helpers() {
+        let a = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(!is_demo_mode_from_args(&a(&["app"]), None));
+        assert!(is_demo_mode_from_args(&a(&["app", "--demo"]), None));
+        assert!(is_demo_mode_from_args(&a(&["app", "--seed-demo"]), None));
+        assert!(is_demo_mode_from_args(&a(&["app"]), Some("settings")));
+        assert!(humanize_auto_skip_reason("paused: quota").contains("暂停"));
+        assert!(humanize_auto_skip_reason("no eligible projects").contains("暂无"));
+        let cfg = parse_initial_view("settings-auto-organize");
+        assert_eq!(cfg.view, ActiveView::Settings);
+        assert!(cfg.settings_auto_organize);
     }
 
     #[test]

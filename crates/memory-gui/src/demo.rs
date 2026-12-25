@@ -656,6 +656,170 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
         let _ = adopt_native_memory(&db, &first_done.id, true)?;
     }
 
+    seed_auto_organize_demo(db, home)?;
+
+    Ok(())
+}
+
+fn iso_from_epoch(epoch: i64) -> String {
+    chrono::DateTime::from_timestamp(epoch, 0)
+        .unwrap_or_default()
+        .to_rfc3339()
+}
+
+fn sql_str(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+fn sql_opt(s: Option<&str>) -> String {
+    s.map(sql_str).unwrap_or_else(|| "NULL".to_string())
+}
+
+fn max_event_id(db: &MemoryDb, project: &str) -> Result<i64> {
+    let id: i64 = db.conn().query_row(
+        "SELECT COALESCE(MAX(id), 0) FROM events WHERE project = ?1",
+        [project],
+        |r| r.get(0),
+    )?;
+    Ok(id)
+}
+
+/// Seed realistic autonomous-organize fixtures: per-project watermarks, eligible fresh deltas
+/// (timestamped relative to *now* so they stay eligible), and an organize audit trail including an
+/// `auto` run for `memory-recall` with a rollback-able previous brief.
+fn seed_auto_organize_demo(db: &MemoryDb, home: &MemoryHome) -> Result<()> {
+    let (_, now) = memory_core::now_iso_and_epoch();
+    let repos = home.root().join("repos");
+
+    // 1) Watermarks: everything seeded so far counts as already consumed.
+    let wm = |project: &str, status: &str, run_epoch: i64| -> Result<String> {
+        Ok(format!(
+            "INSERT OR REPLACE INTO organize_watermarks \
+             (project, last_event_id, last_event_epoch, last_native_mtime, last_run_at, last_run_epoch, \
+              last_status, consecutive_failures, next_retry_epoch) \
+             VALUES ({}, {}, {}, {}, {}, {}, {}, 0, 0);",
+            sql_str(project),
+            max_event_id(db, project)?,
+            run_epoch,
+            now + 60,
+            sql_str(&iso_from_epoch(run_epoch)),
+            run_epoch,
+            sql_str(status),
+        ))
+    };
+    let mut batch = String::new();
+    batch.push_str(&wm("memory-recall", "ok", now - 2 * 3600)?);
+    batch.push_str(&wm("atlas-billing", "ok", now - 26 * 3600)?);
+    batch.push_str(&wm("nova-gateway", "ok", now - 5 * 3600)?);
+    db.conn().execute_batch(&batch)?;
+
+    // 2) Fresh deltas (eligible: >=12 events, >=2 sessions, idle > 15m, cooldown elapsed).
+    let atlas_path = repos.join("atlas-billing").to_string_lossy().into_owned();
+    let nova_path = repos.join("nova-gateway").to_string_lossy().into_owned();
+    let atlas_turns: [(&str, &str, &str, &str); 7] = [
+        ("opencode", "opencode:delta-a1", "账单对账幂等键迁移评审", "对账任务重跑时发现同一张发票被结算两次，幂等键是不是漏了 billing_cycle？|确认：幂等键需要 invoice_id、billing_cycle、currency_code 三元组，已补充唯一索引与回归用例。"),
+        ("opencode", "opencode:delta-a1", "账单对账幂等键迁移评审", "死信队列里堆积的失败任务怎么人工复核比较安全？|决定：死信任务只允许通过只读复核面板重放，重放前必须记录操作人与原因，并限制单次最多 50 条。"),
+        ("opencode", "opencode:delta-a1", "账单对账幂等键迁移评审", "多币种客户月中切换结算币种，会不会影响已出账单？|不会影响已出账单；新币种仅对下一个 billing_cycle 生效，切换时间点写入审计日志。"),
+        ("dsh", "dsh:delta-a2", "Webhook 签名失败与金额舍入规则", "Webhook 回调签名校验失败的重试策略要不要和结算任务共用？|避坑：签名失败属于不可重试错误，直接丢弃并告警，不要进入指数退避队列。"),
+        ("dsh", "dsh:delta-a2", "Webhook 签名失败与金额舍入规则", "账单导出 CSV 里金额字段的舍入规则统一用银行家舍入吗？|统一使用四舍五入到分，并在导出头部注明币种精度，避免财务对账出现 0.01 偏差。"),
+        ("codex", "codex:delta-a3", "对账报表时区与迁移回滚说明", "对账报表的时区要不要统一成 UTC？|决定：存储与计算一律使用 UTC，仅在展示层按租户时区转换。"),
+        ("codex", "codex:delta-a3", "对账报表时区与迁移回滚说明", "补一份关于幂等键迁移的回滚说明。|已补充：迁移前备份结算表，灰度 10% 租户验证后再全量，出现冲突可一键回退到旧键。"),
+    ];
+    let nova_turns: [(&str, &str, &str, &str); 6] = [
+        ("claude", "claude:delta-n1", "边缘网关 502 与连接池调优", "边缘网关在 8k QPS 下偶发 502，是上游连接池耗尽吗？|定位：上游空闲连接 30s 回收过早，调整为 90s 并开启连接预热后 502 消失。"),
+        ("claude", "claude:delta-n1", "边缘网关 502 与连接池调优", "限流配置按租户还是按路由维度更合理？|决定：以租户为主维度、路由为辅助维度，两者取更严格的限制值。"),
+        ("claude", "claude:delta-n1", "边缘网关 502 与连接池调优", "HTTP/3 开启后移动端首包延迟反而变高？|避坑：弱网下 QUIC 握手重传较多，保留 TCP 回退并把 0-RTT 仅用于幂等 GET。"),
+        ("codex", "codex:delta-n2", "限流规则灰度回滚与 429 告警", "灰度发布时怎样快速回滚限流规则？|规则按版本号存储，回滚只需把活动版本指针指回上一版，生效时间小于 2 秒。"),
+        ("codex", "codex:delta-n2", "限流规则灰度回滚与 429 告警", "观测指标里 429 抖动要不要单独告警？|决定：对 5 分钟内 429 占比超过 3% 告警，并附带租户与路由维度的 Top5。"),
+        ("codex", "codex:delta-n2", "限流规则灰度回滚与 429 告警", "把今天的压测结论整理成一页复盘。|已整理：突发上限 240、连接池 90s、QUIC 回退策略三项结论，并附复测命令。"),
+    ];
+    let mut delta = Vec::new();
+    let mut t = now - 3 * 3600;
+    for (project, path, turns, prefix) in [
+        ("atlas-billing", &atlas_path, &atlas_turns[..], "da"),
+        ("nova-gateway", &nova_path, &nova_turns[..], "dn"),
+    ] {
+        for (i, (source, sid, title, pair)) in turns.iter().enumerate() {
+            let (user, assistant) = pair.split_once('|').unwrap_or(("", ""));
+            for (role, text, off) in [("user", user, 0i64), ("assistant", assistant, 40)] {
+                t += 55;
+                delta.push(ev(
+                    &format!("{prefix}-{i:02}-{role}"),
+                    source,
+                    sid,
+                    project,
+                    path,
+                    title,
+                    role,
+                    text,
+                    "",
+                    &iso_from_epoch(t + off),
+                    t + off,
+                ));
+            }
+        }
+    }
+    db.insert_events_batch(&delta)?;
+
+    // 3) Audit trail. `memory-recall` has an `auto` run that updated the brief (rollback-able).
+    let brief_now = memory_core::read_l0(db, "memory-recall")?
+        .map(|m| m.body)
+        .unwrap_or_default();
+    let old_brief = "统一收录多个 Coding Agent 的本地对话与决策，支持跨 Agent 续作。\n技术栈：Rust Workspace + SQLite，桌面端使用 GPUI。\n当前推进：干净卸载引擎与项目简报编辑态。";
+    struct DemoRun<'a> {
+        id: &'a str,
+        project: &'a str,
+        trigger: &'a str,
+        agent: &'a str,
+        status: &'a str,
+        events: i64,
+        native: i64,
+        tok_in: i64,
+        tok_out: i64,
+        cards: i64,
+        obsolete: i64,
+        brief: bool,
+        prev: Option<&'a str>,
+        applied: Option<&'a str>,
+        err: &'a str,
+        age_h: i64,
+    }
+    let runs = [
+        DemoRun { id: "run-demo-mr-auto", project: "memory-recall", trigger: "auto", agent: "claude", status: "ok", events: 18, native: 2, tok_in: 9_400, tok_out: 1_150, cards: 2, obsolete: 1, brief: true, prev: Some(old_brief), applied: Some(brief_now.as_str()), err: "", age_h: 2 },
+        DemoRun { id: "run-demo-nova-noop", project: "nova-gateway", trigger: "auto", agent: "codex", status: "noop", events: 12, native: 0, tok_in: 4_100, tok_out: 220, cards: 0, obsolete: 0, brief: false, prev: None, applied: None, err: "", age_h: 5 },
+        DemoRun { id: "run-demo-atlas-auto", project: "atlas-billing", trigger: "auto", agent: "codex", status: "ok", events: 14, native: 0, tok_in: 6_800, tok_out: 940, cards: 1, obsolete: 0, brief: false, prev: None, applied: None, err: "", age_h: 26 },
+        DemoRun { id: "run-demo-nova-failed", project: "nova-gateway", trigger: "auto", agent: "claude", status: "failed", events: 0, native: 0, tok_in: 0, tok_out: 0, cards: 0, obsolete: 0, brief: false, prev: None, applied: None, err: "CLI 响应超时（120s），将在 1 小时后自动重试", age_h: 30 },
+        DemoRun { id: "run-demo-mr-manual", project: "memory-recall", trigger: "manual", agent: "claude", status: "ok", events: 42, native: 3, tok_in: 12_300, tok_out: 1_620, cards: 3, obsolete: 0, brief: true, prev: None, applied: Some(brief_now.as_str()), err: "", age_h: 72 },
+    ];
+    let mut run_sql = String::new();
+    for r in &runs {
+        let at = now - r.age_h * 3600;
+        run_sql.push_str(&format!(
+            "INSERT OR REPLACE INTO organize_runs \
+             (id, project, trigger, agent_id, model, effort, events_consumed, native_memories_consumed, \
+              input_tokens, output_tokens, cards_applied, cards_conflicted, obsolete_marked, brief_updated, \
+              previous_brief, applied_brief, status, error_message, created_at, created_epoch) \
+             VALUES ({}, {}, {}, {}, '', 'medium', {}, {}, {}, {}, {}, 0, {}, {}, {}, {}, {}, {}, {}, {});",
+            sql_str(r.id),
+            sql_str(r.project),
+            sql_str(r.trigger),
+            sql_str(r.agent),
+            r.events,
+            r.native,
+            r.tok_in,
+            r.tok_out,
+            r.cards,
+            r.obsolete,
+            if r.brief { 1 } else { 0 },
+            sql_opt(r.prev),
+            sql_opt(r.applied),
+            sql_str(r.status),
+            sql_str(r.err),
+            sql_str(&iso_from_epoch(at)),
+            at,
+        ));
+    }
+    db.conn().execute_batch(&run_sql)?;
     Ok(())
 }
 

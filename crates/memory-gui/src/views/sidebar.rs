@@ -18,7 +18,7 @@ use gpui_kit::*;
 use crate::app::MemoryRecallApp;
 use crate::state::{
     is_curated_project, is_hidden_project, is_pinned_project, merge_projects_with_custom,
-    short_hhmm, ActiveView, ProjectTab,
+    remind_pending_for, short_hhmm, ActiveView, ProjectTab,
 };
 use crate::theme::{
     agent_short_name, pill, status_dot, PillTone, BG_CARD, BG_HOVER, BG_SIDEBAR, BORDER, DOT_IDLE,
@@ -184,16 +184,35 @@ pub fn render_sidebar(
             let pinned = is_pinned_project(&proj.project, &app.snapshot.config);
             let active =
                 app.active_view == ActiveView::Project && app.active_project == proj.project;
-            let trailing = if pr_cnt > 0 {
-                Some(
-                    div()
-                        .text_size(px(FONT_CAPTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(OCHRE))
-                        .flex_shrink_0()
-                        .child(pr_cnt.to_string())
-                        .into_any_element(),
-                )
+            let remind_pending = remind_pending_for(
+                &app.snapshot.auto_organize_candidates,
+                &app.snapshot.config,
+                &proj.project,
+            )
+            .is_some();
+            let trailing = if pr_cnt > 0 || remind_pending {
+                let mut t = h_flex().items_center().gap(px(6.)).flex_shrink_0();
+                if remind_pending {
+                    // Calm ambient dot: new conversations are waiting to be organized.
+                    t = t.child(
+                        div()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(rgb(INDIGO))
+                            .flex_shrink_0(),
+                    );
+                }
+                if pr_cnt > 0 {
+                    t = t.child(
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(OCHRE))
+                            .flex_shrink_0()
+                            .child(pr_cnt.to_string()),
+                    );
+                }
+                Some(t.into_any_element())
             } else {
                 None
             };
@@ -538,7 +557,12 @@ pub fn render_status_bar(
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let paused = app.snapshot.config.privacy_paused;
-    let is_busy = app.is_syncing || app.syncing_source.is_some() || app.is_distilling || app.is_migrating;
+    let auto_project = app.auto_running_project.clone();
+    let is_busy = app.is_syncing
+        || app.syncing_source.is_some()
+        || app.is_distilling
+        || app.is_migrating
+        || auto_project.is_some();
     let detected = app
         .snapshot
         .connect_agents
@@ -551,6 +575,8 @@ pub fn render_status_bar(
         format!("正在从 {} 提炼项目记忆…", app.active_project)
     } else if app.is_migrating {
         "正在迁移会话…".to_string()
+    } else if let Some(ref p) = auto_project {
+        format!("后台整理中 · {p}")
     } else if paused {
         "已暂停采集".to_string()
     } else if app.snapshot.config.watch_enabled {
@@ -619,7 +645,26 @@ pub fn render_status_bar(
                 .items_center()
                 .gap(px(6.))
                 .child(dot_el)
-                .child(div().min_w_0().truncate().child(status_text)),
+                .child(div().min_w_0().truncate().child(status_text))
+                .children(auto_project.is_some().then(|| {
+                    div()
+                        .id("sb-auto-cancel")
+                        .flex()
+                        .items_center()
+                        .h(px(20.))
+                        .px(px(7.))
+                        .rounded(px(5.))
+                        .flex_shrink_0()
+                        .cursor_pointer()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(INDIGO_ACTIVE))
+                        .hover(|s| s.bg(rgb(BG_HOVER)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel_auto_organize(cx);
+                        }))
+                        .child("取消")
+                })),
         )
         .child(
             h_flex()

@@ -15,16 +15,21 @@ use gpui_kit::*;
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    format_bytes, format_sql_meta, humanize_sql_error, short_hhmmss,
+    auto_mode_from_index, auto_mode_index, format_bytes, format_run_time, format_sql_meta,
+    format_tokens_k, format_usage_label, humanize_sql_error, organize_run_can_rollback,
+    organize_run_status, organize_run_summary, short_hhmmss, step_value,
     uninstall_agent_artifact_tags, uninstall_has_removable, uninstall_summary_subtitle,
-    ActiveView, DevTab, ProjectTab,
+    usage_ratio, ActiveView, DevTab, ProjectTab,
 };
 use crate::theme::{
-    action_btn, agent_chip, card_surface, notice_banner, pill, spinner_action_btn, status_dot,
-    tonal_well, BtnKind, PillTone, BG_CARD, BG_HOVER, BG_SOFT, BG_WELL, BORDER, BORDER_SOFT,
-    DOT_IDLE, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE,
-    FONT_UI_SM, INK, INK_2, INK_FOCAL, INK_MUTED, MONO_FONT, OK_DOT, OK_SWITCH, ROSE,
+    action_btn, agent_chip, agent_short_name, card_surface, notice_banner, pill,
+    spinner_action_btn, status_dot, tonal_well, BtnKind, PillTone, BG_CARD, BG_HOVER, BG_SOFT,
+    BG_WELL, BORDER, BORDER_SOFT, BORDER_STRONG, DOT_IDLE, FONT_CAPTION, FONT_CARD_TITLE,
+    FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM, INDIGO, INDIGO_ACTIVE,
+    INDIGO_BORDER, INDIGO_WASH, INK, INK_2, INK_DISABLED, INK_FOCAL, INK_MUTED, MONO_FONT,
+    OK_DOT, OK_SWITCH, ROSE,
 };
+use memory_core::{AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeScope};
 
 pub fn render_settings_view(
     app: &MemoryRecallApp,
@@ -80,6 +85,7 @@ pub fn render_settings_view(
             .child(privacy_card)
             .child(backup_card)
     };
+    let auto_card = render_auto_organize_card(app, compact, cx);
     let uninstall_section = render_uninstall_section(app, cx);
     let dev_card = render_dev_inspector_card(app, compact, cx);
 
@@ -100,12 +106,774 @@ pub fn render_settings_view(
                 .gap(px(14.))
                 .overflow_y_scroll()
                 .track_scroll(&app.settings_scroll_handle)
+                // NOTE: child order matters — `AUTO_CARD_SCROLL_IX` (= 3) targets `auto_card`.
                 .child(adapters_card)
                 .child(custom_import_card)
                 .child(split_row)
+                .child(auto_card)
                 .child(uninstall_section)
                 .child(dev_card),
         )
+}
+
+fn auto_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    disabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let el = div()
+        .id(id.into())
+        .h(px(26.))
+        .px(px(10.))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(if active { INDIGO_BORDER } else { BORDER }))
+        .bg(rgb(if active {
+            INDIGO_WASH
+        } else if disabled {
+            BG_WELL
+        } else {
+            BG_CARD
+        }))
+        .text_color(rgb(if disabled {
+            INK_DISABLED
+        } else if active {
+            INDIGO_ACTIVE
+        } else {
+            INK_2
+        }))
+        .text_size(px(FONT_CAPTION))
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .whitespace_nowrap()
+        .flex_shrink_0();
+    if disabled {
+        return el.cursor_default().child(label.into());
+    }
+    el.cursor_pointer()
+        .hover(move |s| {
+            if active {
+                s
+            } else {
+                s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER_STRONG))
+            }
+        })
+        .on_click(on_click)
+        .child(label.into())
+}
+
+fn auto_row_label(text: &'static str) -> Div {
+    div()
+        .w(px(62.))
+        .flex_shrink_0()
+        .text_size(px(FONT_CAPTION))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(INK_2))
+        .child(text)
+}
+
+fn step_btn(
+    id: SharedString,
+    glyph: &'static str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(22.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .bg(rgb(BG_CARD))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .cursor_pointer()
+        .text_size(px(14.))
+        .text_color(rgb(INK_2))
+        .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER_STRONG)))
+        .on_click(on_click)
+        .child(glyph)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cfg_stepper(
+    id: &'static str,
+    label: &'static str,
+    value_text: String,
+    cur: usize,
+    min: usize,
+    max: usize,
+    step: i64,
+    set: fn(&mut AutoOrganizeConfig, usize),
+    cx: &mut Context<MemoryRecallApp>,
+) -> Div {
+    h_flex()
+        .w(px(214.))
+        .h(px(32.))
+        .px(px(10.))
+        .rounded(px(8.))
+        .bg(rgb(BG_SOFT))
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(FONT_CAPTION))
+                .text_color(rgb(INK_2))
+                .child(label),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(6.))
+                .flex_shrink_0()
+                .child(step_btn(
+                    SharedString::from(format!("{id}-dec")),
+                    "−",
+                    cx.listener(move |this, _, _, cx| {
+                        let v = step_value(cur, -step, min, max);
+                        this.save_auto_organize_config(|c| set(c, v), cx);
+                    }),
+                ))
+                .child(
+                    div()
+                        .min_w(px(40.))
+                        .text_center()
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_UI_SM))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(INK))
+                        .child(value_text),
+                )
+                .child(step_btn(
+                    SharedString::from(format!("{id}-inc")),
+                    "+",
+                    cx.listener(move |this, _, _, cx| {
+                        let v = step_value(cur, step, min, max);
+                        this.save_auto_organize_config(|c| set(c, v), cx);
+                    }),
+                )),
+        )
+}
+
+fn render_auto_organize_card(
+    app: &MemoryRecallApp,
+    compact: bool,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let cfg = &app.snapshot.config.auto_organize;
+    let mode = cfg.mode;
+    let off = mode == AutoOrganizeMode::Off;
+    let running = app.auto_cancel.is_some();
+    let usage = &app.snapshot.daily_organize_usage;
+
+    // ---- Header: title + 3-way mode segmented control --------------------------------
+    let header = h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .flex_wrap()
+        .child(
+            v_flex()
+                .min_w_0()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(FONT_CARD_TITLE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(INK_FOCAL))
+                        .child("自动整理记忆"),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(INK_MUTED))
+                        .child("新对话积累后，由本机 CLI Agent 在后台增量更新简报与记忆"),
+                ),
+        )
+        .child(
+            TabBar::new("st-auto-mode-tabs")
+                .segmented()
+                .selected_index(auto_mode_index(mode))
+                .flex_shrink_0()
+                .child(Tab::new().label("自动整理并生效"))
+                .child(Tab::new().label("仅提醒"))
+                .child(Tab::new().label("关闭"))
+                .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                    this.set_auto_organize_mode(auto_mode_from_index(*idx), cx);
+                })),
+        );
+
+    let mut card = card_surface().p(px(12.)).gap(px(9.)).child(header);
+
+    // ---- Quota / auth pause banner ----------------------------------------------------
+    if let Some(reason) = cfg
+        .paused_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        card = card.child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    notice_banner(
+                        IconName::TriangleAlert,
+                        PillTone::Ochre,
+                        format!(
+                            "已暂停自动整理：{}",
+                            memory_core::truncate_chars(reason, 56)
+                        ),
+                    )
+                    .flex_1()
+                    .min_w_0(),
+                )
+                .child(action_btn(
+                    "st-auto-resume",
+                    "恢复自动整理",
+                    BtnKind::Ochre,
+                    None,
+                    false,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.resume_auto_organize(cx);
+                    }),
+                )),
+        );
+    }
+
+    // ---- Compact controls (auto-saved) ------------------------------------------------
+    let cur_agent = cfg
+        .agent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let mut agent_row = h_flex().flex_1().min_w_0().items_center().gap(px(6.)).flex_wrap();
+    agent_row = agent_row.child(auto_chip(
+        "st-auto-agent-auto",
+        "自动选可用",
+        cur_agent.is_none(),
+        false,
+        cx.listener(|this, _, _, cx| {
+            this.save_auto_organize_config(|c| c.agent_id = None, cx);
+        }),
+    ));
+    for id in ["claude", "codex", "opencode", "dsh"] {
+        let available = app
+            .snapshot
+            .cli_agents
+            .iter()
+            .any(|a| a.id.eq_ignore_ascii_case(id) && a.available);
+        agent_row = agent_row.child(auto_chip(
+            SharedString::from(format!("st-auto-agent-{id}")),
+            agent_short_name(id),
+            cur_agent.as_deref() == Some(id),
+            !available,
+            cx.listener(move |this, _, _, cx| {
+                this.save_auto_organize_config(|c| c.agent_id = Some(id.to_string()), cx);
+            }),
+        ));
+    }
+
+    let preset_agent = app
+        .snapshot
+        .cli_agents
+        .iter()
+        .find(|a| Some(a.id.to_ascii_lowercase()) == cur_agent && a.available)
+        .or_else(|| app.snapshot.cli_agents.iter().find(|a| a.available));
+    let cur_model = cfg.model.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let mut model_row = h_flex().flex_1().min_w_0().items_center().gap(px(6.)).flex_wrap();
+    model_row = model_row.child(auto_chip(
+        "st-auto-model-default",
+        "默认高质量",
+        cur_model.is_none(),
+        false,
+        cx.listener(|this, _, window, cx| {
+            this.set_auto_model(None, window, cx);
+        }),
+    ));
+    if let Some(ag) = preset_agent {
+        for m in ag.models.iter().filter(|m| m.as_str() != "default").take(3) {
+            let m_set = m.clone();
+            model_row = model_row.child(auto_chip(
+                SharedString::from(format!("st-auto-model-{m}")),
+                m.clone(),
+                cur_model == Some(m.as_str()),
+                false,
+                cx.listener(move |this, _, window, cx| {
+                    this.set_auto_model(Some(m_set.clone()), window, cx);
+                }),
+            ));
+        }
+    }
+    model_row = model_row.child(
+        div().w(px(150.)).flex_shrink_0().child(
+            Input::new(&app.auto_model_input)
+                .h(px(26.))
+                .cleanable(true)
+                .aria_label("自定义模型名称"),
+        ),
+    );
+
+    let effort_idx = match cfg.effort.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        Some("low") | Some("minimal") => 0,
+        Some("high") | Some("xhigh") | Some("max") => 2,
+        _ => 1,
+    };
+    let scope_idx = if cfg.scope == AutoOrganizeScope::PinnedOnly { 1 } else { 0 };
+
+    let effort_scope_row = h_flex()
+        .w_full()
+        .items_center()
+        .gap(px(22.))
+        .flex_wrap()
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(8.))
+                .child(auto_row_label("思考强度"))
+                .child(
+                    TabBar::new("st-auto-effort-tabs")
+                        .segmented()
+                        .selected_index(effort_idx)
+                        .child(Tab::new().label("低"))
+                        .child(Tab::new().label("中"))
+                        .child(Tab::new().label("高"))
+                        .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                            let e = match *idx {
+                                0 => "low",
+                                2 => "high",
+                                _ => "medium",
+                            };
+                            this.save_auto_organize_config(|c| c.effort = Some(e.to_string()), cx);
+                        })),
+                ),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(8.))
+                .child(auto_row_label("范围"))
+                .child(
+                    TabBar::new("st-auto-scope-tabs")
+                        .segmented()
+                        .selected_index(scope_idx)
+                        .child(Tab::new().label("常用项目"))
+                        .child(Tab::new().label("仅置顶项目"))
+                        .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                            let scope = if *idx == 1 {
+                                AutoOrganizeScope::PinnedOnly
+                            } else {
+                                AutoOrganizeScope::Curated
+                            };
+                            this.save_auto_organize_config(|c| c.scope = scope, cx);
+                        })),
+                ),
+        );
+
+    let mut controls = tonal_well()
+        .bg(rgb(BG_SOFT))
+        .p(px(11.))
+        .gap(px(9.))
+        .child(
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(px(8.))
+                .child(auto_row_label("后台 Agent").mt(px(5.)))
+                .child(agent_row),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(px(8.))
+                .child(auto_row_label("模型").mt(px(5.)))
+                .child(model_row),
+        )
+        .child(effort_scope_row);
+    if off {
+        controls = controls.opacity(0.55);
+    }
+    card = card.child(controls);
+
+    // ---- Collapsible: thresholds & daily caps + today's usage meter -------------------
+    let adv_open = app.auto_advanced_open;
+    let usage_label = format_usage_label(usage);
+    let adv_trigger = div()
+        .id("st-auto-adv-toggle")
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .px(px(4.))
+        .py(px(5.))
+        .rounded(px(8.))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(BG_HOVER)))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.auto_advanced_open = !this.auto_advanced_open;
+            cx.notify();
+        }))
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    Icon::new(if adv_open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .xsmall()
+                    .text_color(rgb(INK_MUTED)),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SM))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(INK_2))
+                        .child("触发阈值与每日上限"),
+                ),
+        )
+        .child(
+            div()
+                .font_family(MONO_FONT)
+                .text_size(px(FONT_MONO_META))
+                .text_color(rgb(INK_MUTED))
+                .whitespace_nowrap()
+                .child(usage_label.clone()),
+        );
+
+    let ratio = usage_ratio(usage);
+    let adv_content = v_flex()
+        .w_full()
+        .pt(px(6.))
+        .gap(px(9.))
+        .child(
+            h_flex()
+                .w_full()
+                .gap(px(8.))
+                .flex_wrap()
+                .child(cfg_stepper(
+                    "st-auto-ev",
+                    "新对话条数 ≥",
+                    cfg.min_new_events.to_string(),
+                    cfg.min_new_events,
+                    1,
+                    80,
+                    2,
+                    |c, v| c.min_new_events = v,
+                    cx,
+                ))
+                .child(cfg_stepper(
+                    "st-auto-ss",
+                    "会话数 ≥",
+                    cfg.min_new_sessions.to_string(),
+                    cfg.min_new_sessions,
+                    1,
+                    10,
+                    1,
+                    |c, v| c.min_new_sessions = v,
+                    cx,
+                ))
+                .child(cfg_stepper(
+                    "st-auto-nm",
+                    "原生记忆 ≥",
+                    cfg.min_new_native_memories.to_string(),
+                    cfg.min_new_native_memories,
+                    1,
+                    10,
+                    1,
+                    |c, v| c.min_new_native_memories = v,
+                    cx,
+                ))
+                .child(cfg_stepper(
+                    "st-auto-idle",
+                    "空闲（分钟）",
+                    cfg.idle_minutes.to_string(),
+                    cfg.idle_minutes as usize,
+                    1,
+                    240,
+                    5,
+                    |c, v| c.idle_minutes = v as u64,
+                    cx,
+                ))
+                .child(cfg_stepper(
+                    "st-auto-cd",
+                    "冷却（小时）",
+                    cfg.cooldown_hours.to_string(),
+                    cfg.cooldown_hours as usize,
+                    1,
+                    72,
+                    1,
+                    |c, v| c.cooldown_hours = v as u64,
+                    cx,
+                ))
+                .child(cfg_stepper(
+                    "st-auto-runs",
+                    "每日次数",
+                    cfg.max_runs_per_day.to_string(),
+                    cfg.max_runs_per_day,
+                    1,
+                    30,
+                    1,
+                    |c, v| c.max_runs_per_day = v,
+                    cx,
+                ))
+                .child(cfg_stepper(
+                    "st-auto-tok",
+                    "每日 token",
+                    format_tokens_k(cfg.max_daily_input_tokens as i64),
+                    cfg.max_daily_input_tokens,
+                    10_000,
+                    400_000,
+                    10_000,
+                    |c, v| c.max_daily_input_tokens = v,
+                    cx,
+                )),
+        )
+        .child(
+            v_flex()
+                .gap(px(5.))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(INK_2))
+                                .child("今日用量"),
+                        )
+                        .child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_size(px(FONT_MONO_META))
+                                .text_color(rgb(INK_2))
+                                .child(usage_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(rgb(BG_WELL))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(ratio.max(0.02)))
+                                .rounded_full()
+                                .bg(rgb(INDIGO)),
+                        ),
+                ),
+        );
+
+    card = card.child(
+        Collapsible::new()
+            .w_full()
+            .open(adv_open)
+            .motion_id("st-auto-adv-collapse")
+            .child(adv_trigger)
+            .content(adv_content),
+    );
+
+    // ---- Recent runs ------------------------------------------------------------------
+    let runs: Vec<_> = app.snapshot.recent_organize_runs.iter().take(5).collect();
+    let mut runs_col = v_flex().w_full().gap(px(4.));
+    runs_col = runs_col.child(
+        h_flex()
+            .items_baseline()
+            .gap(px(7.))
+            .child(
+                div()
+                    .text_size(px(FONT_UI_SM))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(INK_2))
+                    .child("最近自动整理记录"),
+            )
+            .child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(FONT_MONO_META))
+                    .text_color(rgb(INK_MUTED))
+                    .child(runs.len().to_string()),
+            ),
+    );
+    if runs.is_empty() {
+        runs_col = runs_col.child(
+            div()
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(8.))
+                .bg(rgb(BG_SOFT))
+                .text_size(px(FONT_CAPTION))
+                .text_color(rgb(INK_MUTED))
+                .child("暂无整理记录。满足阈值后将在后台自动运行，结果会出现在这里。"),
+        );
+    }
+    for run in runs {
+        let (status_label, status_tone) = organize_run_status(run);
+        let rolled_back = app.rolled_back_runs.contains(&run.id);
+        let can_rollback = organize_run_can_rollback(run) && !rolled_back;
+        let rid = run.id.clone();
+        let proj = run.project.clone();
+        let summary = organize_run_summary(run);
+        let trigger_prefix = if run.trigger == "auto" { "" } else { "手动 · " };
+
+        let action_slot: AnyElement = if can_rollback {
+            action_btn(
+                SharedString::from(format!("st-auto-rb-{rid}")),
+                "撤回简报",
+                BtnKind::Secondary,
+                None,
+                true,
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.rollback_auto_run_brief(rid.clone(), proj.clone(), cx);
+                }),
+            )
+            .into_any_element()
+        } else if rolled_back {
+            pill("已撤回", PillTone::Neutral).into_any_element()
+        } else {
+            div().into_any_element()
+        };
+
+        runs_col = runs_col.child(
+            h_flex()
+                .w_full()
+                .h(px(34.))
+                .px(px(10.))
+                .rounded(px(8.))
+                .bg(rgb(BG_SOFT))
+                .items_center()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .w(px(78.))
+                        .flex_shrink_0()
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .text_color(rgb(INK_MUTED))
+                        .child(format_run_time(&run.created_at)),
+                )
+                .child(
+                    div()
+                        .w(px(if compact { 104. } else { 132. }))
+                        .flex_shrink_0()
+                        .truncate()
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(INK))
+                        .child(run.project.clone()),
+                )
+                .child(
+                    div()
+                        .w(px(62.))
+                        .flex_shrink_0()
+                        .child(pill(status_label, status_tone)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .truncate()
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(INK_2))
+                        .child(format!("{trigger_prefix}{summary}")),
+                )
+                .child(
+                    div()
+                        .w(px(64.))
+                        .flex_shrink_0()
+                        .text_right()
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .text_color(rgb(INK_MUTED))
+                        .child(format!("{} tok", format_tokens_k(run.input_tokens))),
+                )
+                .child(
+                    h_flex()
+                        .w(px(76.))
+                        .flex_shrink_0()
+                        .justify_end()
+                        .child(action_slot),
+                ),
+        );
+    }
+    card = card.child(runs_col);
+
+    // ---- Footer: calm status + trial action ------------------------------------------
+    let eligible_cnt = app
+        .snapshot
+        .auto_organize_candidates
+        .iter()
+        .filter(|c| c.eligible)
+        .count();
+    let status_text = if app.is_demo_mode {
+        "演示数据 · 不会调用真实 CLI Agent".to_string()
+    } else if running {
+        "整理进行中，可在底部状态栏取消".to_string()
+    } else {
+        match mode {
+            AutoOrganizeMode::Off => "已关闭 · 不会在后台调用 CLI Agent".to_string(),
+            AutoOrganizeMode::Remind => "仅提醒 · 达到阈值时在项目页提示，不消耗 token".to_string(),
+            AutoOrganizeMode::Auto if eligible_cnt > 0 => {
+                format!("待命 · {eligible_cnt} 个项目已满足条件")
+            }
+            AutoOrganizeMode::Auto => "待命 · 每 5 分钟检查一次".to_string(),
+        }
+    };
+    card = card.child(
+        h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .flex_wrap()
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(px(FONT_CAPTION))
+                    .text_color(rgb(INK_MUTED))
+                    .child(status_text),
+            )
+            .child(spinner_action_btn(
+                "st-auto-trial",
+                if running { "整理中…" } else { "立即检查并试跑一次" },
+                BtnKind::Secondary,
+                Some(IconName::Sparkles),
+                true,
+                running,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.spawn_auto_organize_tick(true, cx);
+                }),
+            )),
+    );
+
+    card
 }
 
 fn render_adapters_card(

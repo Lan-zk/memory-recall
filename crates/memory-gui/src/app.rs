@@ -29,11 +29,19 @@ use memory_core::{
     UninstallOptions,
 };
 
+use memory_core::{
+    evaluate_auto_organize_candidates, get_daily_organize_usage, list_organize_runs,
+    now_iso_and_epoch, rollback_organize_run_brief, run_auto_organize_tick, sync_native_memories,
+    AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeTickReport, DailyOrganizeUsage,
+    UninstallPlan,
+};
+
 use crate::demo::{ensure_demo_skill_source, fake_home_if_seeded};
 use crate::paths::{resolve_bundled_mrecall, resolve_bundled_skill_path};
 use crate::state::{
-    build_palette_items, filter_projects_for_tab, is_text_turn, merge_projects_with_custom,
-    parse_initial_view, ActiveView, ConnectPreviewData, DevTab, OrganizeModalPhase, PaletteAction,
+    build_palette_items, filter_projects_for_tab, humanize_auto_skip_reason, is_text_turn,
+    merge_projects_with_custom, organize_run_summary, parse_initial_view,
+    summarize_native_memories, ActiveView, ConnectPreviewData, DevTab, OrganizeModalPhase, PaletteAction,
     ProjectPickerTab, ProjectTab, ReviewScope, Snapshot, ToastState, ToastTone, TransferMode,
     TransferReceipt,
 };
@@ -50,6 +58,9 @@ gpui_kit::actions!(
     memory_recall,
     [TogglePalette, ClosePalette, PaletteUp, PaletteDown, PaletteEnter]
 );
+
+/// Child index of the `自动整理记忆` card inside the Settings scroll column.
+pub const AUTO_CARD_SCROLL_IX: usize = 3;
 
 pub const DEFAULT_SQL_QUERY: &str =
     "SELECT source, COUNT(*) AS sessions, SUM(event_count) AS events FROM sessions GROUP BY source;";
@@ -165,9 +176,22 @@ pub struct MemoryRecallApp {
     pub project_picker_input: Entity<InputState>,
     pub add_project_path_input: Entity<InputState>,
     pub organize_model_input: Entity<InputState>,
+    pub auto_model_input: Entity<InputState>,
     pub focus_handle: FocusHandle,
     pub settings_scroll_handle: ScrollHandle,
     pending_settings_scroll_frames: u8,
+    pending_settings_scroll_auto: u8,
+
+    // Embedded auto-organize scheduler state
+    /// True when launched with `--demo` / `--seed-demo` / `--view`: NEVER spawns real CLI agents.
+    pub is_demo_mode: bool,
+    pub auto_cancel: Option<Arc<AtomicBool>>,
+    pub auto_running_project: Option<String>,
+    pub auto_advanced_open: bool,
+    pub dismissed_auto_runs: BTreeSet<String>,
+    pub rolled_back_runs: BTreeSet<String>,
+    auto_check_gen: u64,
+    uninstall_plan_stale: bool,
     _subscriptions: Vec<Subscription>,
     _watcher: Option<MemoryWatcher>,
     brief_synced_project: String,
@@ -178,6 +202,7 @@ impl MemoryRecallApp {
     pub fn new(
         home: MemoryHome,
         initial_view_arg: Option<String>,
+        is_demo_mode: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -202,7 +227,7 @@ impl MemoryRecallApp {
             .unwrap_or_default();
 
         // Load initial snapshot synchronously once so frame 1 is populated cleanly.
-        let initial_snapshot = load_snapshot_blocking(
+        let mut initial_snapshot = load_snapshot_blocking(
             &home,
             &home_paths,
             None,
@@ -212,6 +237,11 @@ impl MemoryRecallApp {
             None,
         )
         .unwrap_or_else(|_| empty_snapshot());
+        // The uninstall plan may spawn `powershell.exe` on Windows: load it lazily, only when
+        // Settings is the very first view (afterwards: on entering Settings / after Connect actions).
+        if init_cfg.view == ActiveView::Settings {
+            initial_snapshot.uninstall_plan = load_uninstall_plan_blocking(&home, &home_paths);
+        }
 
         let initial_connected_cnt = initial_snapshot
             .connect_agents
@@ -340,6 +370,8 @@ impl MemoryRecallApp {
             check_obsolete: org_pref.check_obsolete,
             write_mode: org_pref.write_mode,
             include_native_memories: org_pref.include_native_memories,
+            since_event_id: None,
+            since_native_mtime: None,
         };
         let init_model_str = initial_organize_req
             .model
@@ -356,8 +388,30 @@ impl MemoryRecallApp {
         let add_project_path_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("输入本地项目目录绝对路径…")
         });
+        let init_auto_model = initial_snapshot
+            .config
+            .auto_organize
+            .model
+            .clone()
+            .unwrap_or_default();
+        let auto_model_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("自定义模型");
+            if !init_auto_model.is_empty() {
+                st.set_value(init_auto_model, window, cx);
+            }
+            st
+        });
 
         let mut subs = Vec::new();
+        subs.push(cx.subscribe(&auto_model_input, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let val = state.read(cx).value().trim().to_string();
+                let next = if val.is_empty() { None } else { Some(val) };
+                if this.snapshot.config.auto_organize.model != next {
+                    this.save_auto_organize_config(|c| c.model = next, cx);
+                }
+            }
+        }));
         subs.push(cx.subscribe(&conv_search_input, |this, state, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.conv_search_query = state.read(cx).value().to_string();
@@ -437,6 +491,9 @@ impl MemoryRecallApp {
             None
         };
 
+        let initial_global_native_open = initial_snapshot.global_prefs.is_empty()
+            && !initial_snapshot.global_native_memories.is_empty();
+
         let mut app = Self {
             home,
             adapter_roots,
@@ -476,7 +533,7 @@ impl MemoryRecallApp {
             native_section_open: true,
             native_agent_filter: None,
             expanded_native_ids: BTreeSet::new(),
-            global_native_strip_open: false,
+            global_native_strip_open: initial_global_native_open,
             organize_open: init_cfg.organize_modal_phase.is_some(),
             organize_phase: init_cfg.organize_modal_phase.unwrap_or(OrganizeModalPhase::Config),
             organize_req: initial_organize_req,
@@ -542,6 +599,7 @@ impl MemoryRecallApp {
             project_picker_input,
             add_project_path_input,
             organize_model_input,
+            auto_model_input,
             focus_handle: cx.focus_handle(),
             settings_scroll_handle: ScrollHandle::new(),
             pending_settings_scroll_frames: if init_cfg.dev_open || init_cfg.settings_uninstall_open {
@@ -549,6 +607,15 @@ impl MemoryRecallApp {
             } else {
                 0
             },
+            pending_settings_scroll_auto: if init_cfg.settings_auto_organize { 6 } else { 0 },
+            is_demo_mode,
+            auto_cancel: None,
+            auto_running_project: None,
+            auto_advanced_open: false,
+            dismissed_auto_runs: BTreeSet::new(),
+            rolled_back_runs: BTreeSet::new(),
+            auto_check_gen: 0,
+            uninstall_plan_stale: false,
             _subscriptions: subs,
             _watcher: watcher,
             brief_synced_project: initial_project,
@@ -569,14 +636,68 @@ impl MemoryRecallApp {
             app.refresh_organize_preview(cx);
         }
         app.refresh_connect_preview(cx);
+        app.start_auto_organize_heartbeat(cx);
+        app.sync_native_memories_on_startup(cx);
         app
+    }
+
+    /// Lightweight non-blocking native memory scan on live startup so upgrading over an existing
+    /// DB immediately surfaces disk memories without requiring a manual sync.
+    fn sync_native_memories_on_startup(&mut self, cx: &mut Context<Self>) {
+        if self.is_demo_mode || self.snapshot.config.privacy_paused {
+            return;
+        }
+        let home = self.home.clone();
+        let native_roots = self.adapter_roots.native_memories.clone();
+        let had_global_native = !self.snapshot.global_native_memories.is_empty();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    sync_native_memories(&db, &native_roots)
+                })
+                .await;
+            if let Ok(stats) = res {
+                if stats.upserted > 0 || stats.removed > 0 {
+                    let _ = this.update(cx, |app, cx| {
+                        if !had_global_native && app.snapshot.global_prefs.is_empty() {
+                            app.global_native_strip_open = true;
+                        }
+                        app.reload_snapshot(cx);
+                    });
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn set_view(&mut self, view: ActiveView) {
         if self.active_view != view {
             self.active_view = view;
             self.view_transition_gen += 1;
+            if view == ActiveView::Settings {
+                // Lazy: refresh the (potentially expensive) uninstall plan only when Settings opens.
+                self.uninstall_plan_stale = true;
+            }
         }
+    }
+
+    /// Re-inspect the uninstall plan off-thread (spawns `powershell.exe` on Windows).
+    pub fn refresh_uninstall_plan(&mut self, cx: &mut Context<Self>) {
+        let home = self.home.clone();
+        let hp = self.home_paths.clone();
+        cx.spawn(async move |this, cx| {
+            let plan = cx
+                .background_executor()
+                .spawn(async move { load_uninstall_plan_blocking(&home, &hp) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.snapshot.uninstall_plan = plan;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn reload_snapshot(&mut self, cx: &mut Context<Self>) {
@@ -641,6 +762,9 @@ impl MemoryRecallApp {
             self.pending_brief_text = Some(brief);
             self.brief_synced_project = self.active_project.clone();
         }
+        // Preserve the lazily-loaded uninstall plan across ordinary sync / filter / memory reloads.
+        let mut snap = snap;
+        snap.uninstall_plan = self.snapshot.uninstall_plan.take();
         self.snapshot = snap;
         cx.notify();
     }
@@ -1477,6 +1601,7 @@ impl MemoryRecallApp {
                         app.show_toast_tone(msg, ToastTone::Ok, cx);
                         app.reload_snapshot(cx);
                         app.refresh_connect_preview(cx);
+                        app.refresh_uninstall_plan(cx);
                     }
                     Err(e) => app.show_toast_tone(format!("写入失败：{e}"), ToastTone::Error, cx),
                 }
@@ -1524,6 +1649,7 @@ impl MemoryRecallApp {
                 Ok(_) => {
                     app.show_toast_tone("已安装 memory-recall Skill", ToastTone::Ok, cx);
                     app.reload_snapshot(cx);
+                    app.refresh_uninstall_plan(cx);
                 }
                 Err(e) => app.show_toast_tone(format!("安装 Skill 失败：{e}"), ToastTone::Error, cx),
             });
@@ -1554,6 +1680,7 @@ impl MemoryRecallApp {
                         cx,
                     );
                     app.reload_snapshot(cx);
+                    app.refresh_uninstall_plan(cx);
                 }
                 Err(e) => app.show_toast_tone(format!("切换 Hooks 失败：{e}"), ToastTone::Error, cx),
             });
@@ -1599,6 +1726,7 @@ impl MemoryRecallApp {
                             );
                         }
                         app.reload_snapshot(cx);
+                        app.schedule_auto_organize_check(20, cx);
                     }
                     Err(e) => app.show_toast_tone(format!("同步失败：{e}"), ToastTone::Error, cx),
                 }
@@ -1738,6 +1866,7 @@ impl MemoryRecallApp {
                             app.snapshot.overview.db_size_bytes = 0;
                         } else {
                             app.reload_snapshot(cx);
+                            app.refresh_uninstall_plan(cx);
                         }
                     }
                     Err(e) => {
@@ -1763,7 +1892,7 @@ impl MemoryRecallApp {
             None
         };
         self.snapshot.config = cfg;
-        self.snapshot.uninstall_plan = inspect_uninstall_plan(&self.home, &self.home_paths).ok();
+        self.refresh_uninstall_plan(cx);
         self.show_toast(
             if enabled {
                 "已开启实时文件监听"
@@ -2062,6 +2191,340 @@ impl MemoryRecallApp {
         });
         self.open_project(name.clone(), ProjectTab::Context, cx);
         self.show_toast_tone(format!("已添加并置顶项目 {name}"), ToastTone::Ok, cx);
+    }
+
+    // -----------------------------------------------------------------------
+    // Embedded auto-organize scheduler (heartbeat, background tick, rollback)
+    // -----------------------------------------------------------------------
+    /// Persist an `auto_organize` config mutation (auto-saved from the Settings card).
+    pub fn save_auto_organize_config(
+        &mut self,
+        f: impl FnOnce(&mut AutoOrganizeConfig),
+        cx: &mut Context<Self>,
+    ) {
+        let mut cfg = self.snapshot.config.clone();
+        f(&mut cfg.auto_organize);
+        if let Err(e) = self.home.save_config(&cfg) {
+            self.show_toast_tone(format!("保存配置失败：{e}"), ToastTone::Error, cx);
+            return;
+        }
+        self.snapshot.config = cfg;
+        cx.notify();
+    }
+
+    pub fn set_auto_organize_mode(&mut self, mode: AutoOrganizeMode, cx: &mut Context<Self>) {
+        if self.snapshot.config.auto_organize.mode == mode {
+            return;
+        }
+        self.save_auto_organize_config(|c| c.mode = mode, cx);
+        // Refresh candidate badges (pure read — never spawns a CLI agent).
+        self.reload_snapshot(cx);
+        self.schedule_auto_organize_check(3, cx);
+    }
+
+    pub fn set_auto_model(
+        &mut self,
+        model: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = model.clone().unwrap_or_default();
+        self.auto_model_input.update(cx, |s, cx| {
+            s.set_value(shown, window, cx);
+        });
+        if self.snapshot.config.auto_organize.model != model {
+            self.save_auto_organize_config(|c| c.model = model, cx);
+        }
+    }
+
+    pub fn resume_auto_organize(&mut self, cx: &mut Context<Self>) {
+        self.save_auto_organize_config(|c| c.paused_reason = None, cx);
+        self.show_toast_tone("已恢复自动整理", ToastTone::Ok, cx);
+        self.schedule_auto_organize_check(5, cx);
+    }
+
+    pub fn dismiss_auto_run_strip(&mut self, run_id: String, cx: &mut Context<Self>) {
+        self.dismissed_auto_runs.insert(run_id);
+        cx.notify();
+    }
+
+    /// Debounced one-shot heartbeat (used after startup, sync settle, and config changes).
+    pub fn schedule_auto_organize_check(&mut self, delay_secs: u64, cx: &mut Context<Self>) {
+        if self.is_demo_mode {
+            return;
+        }
+        self.auto_check_gen += 1;
+        let gen = self.auto_check_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_secs(delay_secs))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.auto_check_gen == gen {
+                    app.run_auto_organize_heartbeat(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// ~20s after startup, then every 5 minutes. No-op in demo mode.
+    fn start_auto_organize_heartbeat(&mut self, cx: &mut Context<Self>) {
+        if self.is_demo_mode {
+            return;
+        }
+        self.schedule_auto_organize_check(20, cx);
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_secs(300))
+                .await;
+            if this
+                .update(cx, |app, cx| app.run_auto_organize_heartbeat(cx))
+                .is_err()
+            {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// Lightweight check: refresh candidate badges (0 tokens); in `Auto` mode, spawn at most
+    /// one background tick when an eligible project exists and nothing else is running.
+    pub fn run_auto_organize_heartbeat(&mut self, cx: &mut Context<Self>) {
+        if self.is_demo_mode || self.snapshot.config.privacy_paused {
+            return;
+        }
+        let cfg = self.snapshot.config.clone();
+        if cfg.auto_organize.mode == AutoOrganizeMode::Off {
+            if !self.snapshot.auto_organize_candidates.is_empty() {
+                self.snapshot.auto_organize_candidates.clear();
+                cx.notify();
+            }
+            return;
+        }
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    let (_, now) = now_iso_and_epoch();
+                    let cands = evaluate_auto_organize_candidates(&db, &cfg, now)?;
+                    let usage = get_daily_organize_usage(&db, &cfg.auto_organize, now)?;
+                    Ok::<_, memory_core::MemoryError>((cands, usage))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let Ok((cands, usage)) = res else {
+                    return;
+                };
+                let has_eligible = cands.iter().any(|c| c.eligible);
+                let within_budget = usage.runs_today < usage.runs_limit
+                    && usage.input_tokens_today < usage.tokens_limit;
+                app.snapshot.auto_organize_candidates = cands;
+                app.snapshot.daily_organize_usage = usage;
+                cx.notify();
+                let c = &app.snapshot.config;
+                if c.auto_organize.mode == AutoOrganizeMode::Auto
+                    && c.auto_organize.paused_reason.is_none()
+                    && !c.privacy_paused
+                    && has_eligible
+                    && within_budget
+                    && app.auto_cancel.is_none()
+                    && app.organize_phase != OrganizeModalPhase::Running
+                {
+                    app.spawn_auto_organize_tick(false, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Run one `run_auto_organize_tick` on a plain `std::thread`. `trial = true` is the explicit
+    /// `立即检查并试跑一次` button. NEVER spawns a CLI in demo mode or while privacy-paused.
+    pub fn spawn_auto_organize_tick(&mut self, trial: bool, cx: &mut Context<Self>) {
+        if self.auto_cancel.is_some() || self.organize_phase == OrganizeModalPhase::Running {
+            if trial {
+                self.show_toast("已有整理任务在运行，请稍候", cx);
+            }
+            return;
+        }
+        if self.is_demo_mode {
+            if trial {
+                self.show_toast(
+                    "演示模式：不会调用真实 CLI Agent，下方记录为示例数据",
+                    cx,
+                );
+            }
+            return;
+        }
+        if self.snapshot.config.privacy_paused {
+            if trial {
+                self.show_toast_tone("隐私暂停中，已跳过后台整理", ToastTone::Warn, cx);
+            }
+            return;
+        }
+
+        let orig_mode = self.snapshot.config.auto_organize.mode;
+        let mut cfg = self.snapshot.config.clone();
+        if trial {
+            cfg.auto_organize.mode = AutoOrganizeMode::Auto;
+        }
+        let project_label = self
+            .snapshot
+            .auto_organize_candidates
+            .iter()
+            .find(|c| c.eligible)
+            .map(|c| c.project.clone())
+            .unwrap_or_else(|| "待选项目".to_string());
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.auto_cancel = Some(cancel.clone());
+        self.auto_running_project = Some(project_label);
+        cx.notify();
+
+        let (tx, rx) = mpsc::channel::<Result<AutoOrganizeTickReport, String>>();
+        let home = self.home.clone();
+        std::thread::spawn(move || {
+            let res = MemoryDb::open_home(&home)
+                .and_then(|db| run_auto_organize_tick(&db, &home, &cfg, cancel, |_| {}));
+            if trial && orig_mode != AutoOrganizeMode::Auto {
+                // The trial temporarily forces `Auto`; never persist that override.
+                if let Ok(mut disk) = home.load_config() {
+                    if disk.auto_organize.mode != orig_mode {
+                        disk.auto_organize.mode = orig_mode;
+                        let _ = home.save_config(&disk);
+                    }
+                }
+            }
+            let _ = tx.send(res.map_err(|e| e.to_string()));
+        });
+
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let msg = match rx.try_recv() {
+                Ok(r) => Some(r),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("后台整理线程异常退出".to_string()))
+                }
+            };
+            if let Some(res) = msg {
+                let _ = this.update(cx, |app, cx| app.finish_auto_organize_tick(res, trial, cx));
+                break;
+            }
+            if this.update(cx, |_, _| ()).is_err() {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn finish_auto_organize_tick(
+        &mut self,
+        res: Result<AutoOrganizeTickReport, String>,
+        trial: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.auto_cancel = None;
+        self.auto_running_project = None;
+        match res {
+            Err(e) => {
+                self.show_toast_tone(format!("后台整理失败：{e}"), ToastTone::Warn, cx);
+            }
+            Ok(report) => {
+                if let Some(ref reason) = report.quota_paused {
+                    if self.snapshot.config.auto_organize.paused_reason.is_none() {
+                        let r = reason.clone();
+                        self.save_auto_organize_config(|c| c.paused_reason = Some(r), cx);
+                    }
+                }
+                if let Some(ref run) = report.executed_run {
+                    let name = run.project.clone();
+                    match run.status.as_str() {
+                        "ok" => {
+                            self.show_toast_tone(
+                                format!("后台整理完成 · {name}：{}", organize_run_summary(run)),
+                                ToastTone::Ok,
+                                cx,
+                            );
+                            if run.brief_updated
+                                && name == self.active_project
+                                && !self.brief_editing
+                            {
+                                self.brief_synced_project.clear();
+                            }
+                        }
+                        "noop" => self.show_toast(
+                            format!("后台整理完成 · {name}：没有需要更新的内容"),
+                            cx,
+                        ),
+                        "cancelled" => self.show_toast("已取消后台整理，现有记忆未被覆盖", cx),
+                        "quota_paused" => self.show_toast_tone(
+                            "额度或登录异常，已暂停自动整理，可在设置中恢复",
+                            ToastTone::Warn,
+                            cx,
+                        ),
+                        _ => self.show_toast_tone(
+                            format!("后台整理未完成 · {name}"),
+                            ToastTone::Warn,
+                            cx,
+                        ),
+                    }
+                } else if trial {
+                    let msg = report
+                        .skipped_reason
+                        .as_deref()
+                        .map(humanize_auto_skip_reason)
+                        .unwrap_or_else(|| "暂无需要整理的内容".to_string());
+                    self.show_toast(msg, cx);
+                }
+            }
+        }
+        self.reload_snapshot(cx);
+        cx.notify();
+    }
+
+    pub fn cancel_auto_organize(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref flag) = self.auto_cancel {
+            flag.store(true, Ordering::SeqCst);
+            self.show_toast("正在取消后台整理…", cx);
+        }
+    }
+
+    /// One-click rollback of the L0 brief written by an organize run.
+    pub fn rollback_auto_run_brief(
+        &mut self,
+        run_id: String,
+        project: String,
+        cx: &mut Context<Self>,
+    ) {
+        let home = self.home.clone();
+        let rid = run_id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    rollback_organize_run_brief(&db, &rid)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(prev) => {
+                    app.rolled_back_runs.insert(run_id);
+                    if project == app.active_project {
+                        app.pending_brief_text = Some(prev.unwrap_or_default());
+                        app.brief_synced_project = app.active_project.clone();
+                    }
+                    app.show_toast_tone("已撤回简报，恢复为整理前版本", ToastTone::Ok, cx);
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("撤回失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
     }
 
     fn save_organize_prefs(&mut self) {
@@ -2605,6 +3068,25 @@ impl Render for MemoryRecallApp {
             });
         }
 
+        if self.uninstall_plan_stale && self.active_view == ActiveView::Settings {
+            self.uninstall_plan_stale = false;
+            self.refresh_uninstall_plan(cx);
+        }
+
+        if self.pending_settings_scroll_auto > 0 && self.active_view == ActiveView::Settings {
+            self.pending_settings_scroll_auto -= 1;
+            self.settings_scroll_handle.scroll_to_top_of_item(AUTO_CARD_SCROLL_IX);
+            let more = self.pending_settings_scroll_auto > 0;
+            let handle = self.settings_scroll_handle.clone();
+            window.defer(cx, move |window, cx| {
+                handle.scroll_to_top_of_item(AUTO_CARD_SCROLL_IX);
+                if more {
+                    window.refresh();
+                }
+                let _ = cx;
+            });
+        }
+
         if let Some(next_brief) = self.pending_brief_text.take() {
             let brief_input = self.project_brief_input.clone();
             window.defer(cx, move |window, cx| {
@@ -3032,19 +3514,34 @@ fn load_snapshot_blocking(
     let registered_sources = db.list_registered_sources()?;
     let mcp_traces = db.list_mcp_traces(50)?;
     let schema_tables = memory_core::describe_schema(&home.db_path()).unwrap_or_default();
-    let mut uninstall_plan = inspect_uninstall_plan(home, home_paths).ok();
-    if let Some(ref mut plan) = uninstall_plan {
-        // AppConfig::default() enables watch; keep plan consistent before first config save.
-        if !home.config_path().exists() {
-            plan.watch_active = config.watch_enabled;
-        }
-    }
+    // `uninstall_plan` is intentionally NOT inspected here (it can spawn `powershell.exe` on
+    // Windows). `apply_snapshot` preserves the cached plan; see `refresh_uninstall_plan`.
+    let uninstall_plan: Option<UninstallPlan> = None;
 
-    let project_native_memories =
-        list_native_memories(&db, Some("project"), Some(&proj_name), None, false)
-            .unwrap_or_default();
-    let global_native_memories =
-        list_native_memories(&db, Some("global"), None, None, false).unwrap_or_default();
+    let (_, now_epoch) = now_iso_and_epoch();
+    let auto_organize_candidates = if config.auto_organize.mode == AutoOrganizeMode::Off {
+        Vec::new()
+    } else {
+        evaluate_auto_organize_candidates(&db, &config, now_epoch).unwrap_or_default()
+    };
+    let recent_organize_runs = list_organize_runs(&db, None, 30).unwrap_or_default();
+    let daily_organize_usage = get_daily_organize_usage(&db, &config.auto_organize, now_epoch)
+        .unwrap_or_else(|_| zero_usage(&config.auto_organize));
+
+    let all_native_memories =
+        list_native_memories(&db, None, None, None, false).unwrap_or_default();
+    let (all_native_total, all_native_by_agent, native_projects_top) =
+        summarize_native_memories(&all_native_memories);
+    let project_native_memories = all_native_memories
+        .iter()
+        .filter(|n| n.scope == "project" && n.project == proj_name)
+        .cloned()
+        .collect();
+    let global_native_memories = all_native_memories
+        .iter()
+        .filter(|n| n.scope == "global")
+        .cloned()
+        .collect();
     let cli_agents = detect_cli_agents();
 
     Ok(Snapshot {
@@ -3068,8 +3565,36 @@ fn load_snapshot_blocking(
         uninstall_plan,
         project_native_memories,
         global_native_memories,
+        all_native_total,
+        all_native_by_agent,
+        native_projects_top,
         cli_agents,
+        auto_organize_candidates,
+        recent_organize_runs,
+        daily_organize_usage,
     })
+}
+
+fn zero_usage(cfg: &AutoOrganizeConfig) -> DailyOrganizeUsage {
+    DailyOrganizeUsage {
+        runs_today: 0,
+        input_tokens_today: 0,
+        runs_limit: cfg.max_runs_per_day,
+        tokens_limit: cfg.max_daily_input_tokens,
+    }
+}
+
+/// Inspect the uninstall plan (may spawn `powershell.exe` on Windows — call lazily, off-thread).
+fn load_uninstall_plan_blocking(
+    home: &MemoryHome,
+    home_paths: &HomePaths,
+) -> Option<UninstallPlan> {
+    let mut plan = inspect_uninstall_plan(home, home_paths).ok()?;
+    // AppConfig::default() enables watch; keep plan consistent before first config save.
+    if !home.config_path().exists() {
+        plan.watch_active = home.load_config().unwrap_or_default().watch_enabled;
+    }
+    Some(plan)
 }
 
 fn empty_snapshot() -> Snapshot {
@@ -3106,7 +3631,13 @@ fn empty_snapshot() -> Snapshot {
         uninstall_plan: None,
         project_native_memories: vec![],
         global_native_memories: vec![],
+        all_native_total: 0,
+        all_native_by_agent: vec![],
+        native_projects_top: vec![],
         cli_agents: vec![],
+        auto_organize_candidates: vec![],
+        recent_organize_runs: vec![],
+        daily_organize_usage: zero_usage(&AutoOrganizeConfig::default()),
     }
 }
 
