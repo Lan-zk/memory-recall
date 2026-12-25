@@ -1,9 +1,15 @@
-//! Native macOS desktop workbench (`memory-recall-app`) built on `gpui-kit = "1.1.0"`.
+//! Native cross-platform desktop workbench (`memory-recall-app`) built on `gpui-kit = "1.1.0"`.
+
+#![cfg_attr(
+    all(not(debug_assertions), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
 
 extern crate gpui_kit as gpui;
 
 mod app;
 mod demo;
+mod paths;
 mod state;
 mod theme;
 mod views;
@@ -39,8 +45,13 @@ fn main() {
             gpui_kit::init(cx);
             apply_nordic_mist_theme(cx);
 
+            #[cfg(target_os = "macos")]
+            let palette_binding = KeyBinding::new("cmd-k", TogglePalette, Some("MemoryRecall"));
+            #[cfg(not(target_os = "macos"))]
+            let palette_binding = KeyBinding::new("ctrl-k", TogglePalette, Some("MemoryRecall"));
+
             cx.bind_keys([
-                KeyBinding::new("cmd-k", TogglePalette, Some("MemoryRecall")),
+                palette_binding,
                 KeyBinding::new("escape", ClosePalette, Some("MemoryRecall")),
                 KeyBinding::new("up", PaletteUp, Some("MemoryRecall")),
                 KeyBinding::new("down", PaletteDown, Some("MemoryRecall")),
@@ -48,6 +59,9 @@ fn main() {
             ]);
 
             let mut options = TitleBar::window_options();
+            if let Some(ref mut tb) = options.titlebar {
+                tb.title = Some("Memory Recall".into());
+            }
             options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
                 None,
                 size(px(1360.), px(860.)),

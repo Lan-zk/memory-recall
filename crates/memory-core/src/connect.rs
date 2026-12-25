@@ -355,6 +355,23 @@ pub fn list_hooks(paths: &HomePaths) -> Vec<HookStatus> {
         .collect()
 }
 
+/// Format a hook command string, quoting executable paths that contain whitespace or quotes.
+pub fn format_hook_command(binary_path: &str) -> String {
+    let trimmed = binary_path.trim();
+    let bin = if trimmed.is_empty() {
+        "mrecall"
+    } else {
+        trimmed
+    };
+    let already_quoted = bin.len() >= 2 && bin.starts_with('"') && bin.ends_with('"');
+    if !already_quoted && (bin.chars().any(char::is_whitespace) || bin.contains('"')) {
+        let escaped = bin.replace('"', "\\\"");
+        format!("\"{escaped}\" hook session-start")
+    } else {
+        format!("{bin} hook session-start")
+    }
+}
+
 /// Install or remove memory-recall hooks for `claude`, `codex`, or `zcode` WITHOUT clobbering
 /// existing user hooks.
 pub fn set_hook_enabled(
@@ -362,6 +379,18 @@ pub fn set_hook_enabled(
     backups_dir: &Path,
     agent: &str,
     enabled: bool,
+) -> Result<HookStatus> {
+    set_hook_enabled_with_bin(paths, backups_dir, agent, enabled, "mrecall")
+}
+
+/// Install or remove memory-recall hooks using an explicit `mrecall` executable path, quoting
+/// paths that contain spaces (for macOS `.app` and Windows `Program Files` bundles).
+pub fn set_hook_enabled_with_bin(
+    paths: &HomePaths,
+    backups_dir: &Path,
+    agent: &str,
+    enabled: bool,
+    binary_path: &str,
 ) -> Result<HookStatus> {
     let agent = normalize_agent(agent)?;
     let cfg_path = paths.hook_config_path(agent)?;
@@ -382,7 +411,7 @@ pub fn set_hook_enabled(
         .ok_or_else(|| MemoryError::Config("hooks field must be a JSON object".into()))?;
 
     let event_key = "SessionStart";
-    let hook_cmd = "mrecall hook session-start";
+    let hook_cmd = format_hook_command(binary_path);
 
     let arr = hooks_obj
         .entry(event_key)

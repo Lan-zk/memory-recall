@@ -10,7 +10,7 @@ use crate::state::{short_hhmm, ActiveView, ProjectTab};
 use crate::theme::{
     agent_short_name, pill, status_dot, PillTone, BG_CARD, BG_HOVER, BG_SIDEBAR, BORDER,
     DOT_IDLE, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, INDIGO, INDIGO_ACTIVE,
-    INK, INK_2, INK_DISABLED, INK_MUTED, MONO_FONT, OK_DOT, STAR_GOLD,
+    INK, INK_2, INK_DISABLED, INK_MUTED, MONO_FONT, OK_DOT, PALETTE_SHORTCUT_LABEL, STAR_GOLD,
 };
 
 fn nav_row(
@@ -408,7 +408,7 @@ pub fn render_sidebar(
                             .text_size(px(FONT_MONO_META))
                             .text_color(rgb(INK_MUTED))
                             .flex_shrink_0()
-                            .child("⌘K")
+                            .child(PALETTE_SHORTCUT_LABEL)
                             .into_any_element(),
                     ),
                     cx.listener(|this, _, window, cx| {

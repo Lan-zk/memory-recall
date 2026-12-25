@@ -20,8 +20,8 @@ pub mod watcher;
 pub use adapters::AdapterRoots;
 pub use config::{atomic_write, backup_file, AppConfig, CustomSourceConfig, MemoryHome, UiPreferences};
 pub use connect::{
-    apply_mcp_patch, detect_agents, install_skill, list_hooks, preview_mcp_patch, set_hook_enabled,
-    test_mcp_binary, HomePaths,
+    apply_mcp_patch, detect_agents, format_hook_command, install_skill, list_hooks,
+    preview_mcp_patch, set_hook_enabled, set_hook_enabled_with_bin, test_mcp_binary, HomePaths,
 };
 pub use db::MemoryDb;
 pub use error::{MemoryError, Result};

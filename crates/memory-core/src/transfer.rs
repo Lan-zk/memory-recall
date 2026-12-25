@@ -31,17 +31,12 @@ pub struct TargetRoots {
 impl TargetRoots {
     pub fn default_local() -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        let agy_root = if cfg!(target_os = "macos") {
-            home.join("Library/Application Support/orca/agy-sessions")
-        } else {
-            home.join(".local/share/orca/agy-sessions")
-        };
         Self {
             claude_root: home.join(".claude"),
             codex_root: home.join(".codex"),
             dsh_root: home.join(".dsh"),
-            opencode_db_path: home.join(".local/share/opencode/opencode.db"),
-            antigravity_root: agy_root,
+            opencode_db_path: crate::adapters::default_opencode_db_path(&home),
+            antigravity_root: crate::adapters::default_antigravity_sessions_dir(&home),
             zcode_root: home.join(".zcode"),
         }
     }

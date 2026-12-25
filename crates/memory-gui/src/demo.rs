@@ -19,7 +19,7 @@ pub fn is_safe_isolated_home(home: &MemoryHome) -> bool {
     if explicit.trim().is_empty() {
         return false;
     }
-    if let Some(real_home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+    if let Some(real_home) = dirs::home_dir() {
         let default_dir = real_home.join(".memory-recall");
         if home.root() == default_dir {
             return false;

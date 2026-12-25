@@ -1080,20 +1080,34 @@ fn cmd_connect(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Result<(
     Ok(())
 }
 
-fn locate_default_skill() -> Result<PathBuf> {
-    let candidates = [
-        PathBuf::from("skills/memory-recall/SKILL.md"),
-        std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("../../skills/memory-recall/SKILL.md")))
-            .unwrap_or_default(),
-    ];
-    for c in candidates {
-        if !c.as_os_str().is_empty() && c.exists() {
-            return Ok(c);
-        }
+fn skill_path_candidates(exe_dir: Option<&Path>, cwd: Option<&Path>) -> Vec<PathBuf> {
+    let mut out = Vec::with_capacity(4);
+    if let Some(dir) = exe_dir {
+        out.push(dir.join("../Resources/skills/memory-recall/SKILL.md"));
+        out.push(dir.join("skills/memory-recall/SKILL.md"));
     }
-    bail!("could not locate skills/memory-recall/SKILL.md; pass --skill <path>")
+    out.push(match cwd {
+        Some(dir) => dir.join("skills/memory-recall/SKILL.md"),
+        None => PathBuf::from("skills/memory-recall/SKILL.md"),
+    });
+    if let Some(dir) = exe_dir {
+        out.push(dir.join("../../skills/memory-recall/SKILL.md"));
+    }
+    out
+}
+
+fn locate_default_skill_from(exe_dir: Option<&Path>, cwd: Option<&Path>) -> Option<PathBuf> {
+    skill_path_candidates(exe_dir, cwd)
+        .into_iter()
+        .find(|c| c.is_file())
+}
+
+fn locate_default_skill() -> Result<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    locate_default_skill_from(exe_dir.as_deref(), None)
+        .context("could not locate skills/memory-recall/SKILL.md; pass --skill <path>")
 }
 
 fn read_hook_stdin_json() -> Value {
@@ -1192,4 +1206,56 @@ fn cmd_install_hooks(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Re
         output::print_hooks(&results);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    fn write_skill(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "# memory-recall skill\n").unwrap();
+    }
+
+    #[test]
+    fn locate_default_skill_prefers_macos_and_windows_bundles_then_cwd_and_dev() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe_dir = tmp.path().join("Memory Recall.app/Contents/MacOS");
+        let cwd = tmp.path().join("repo");
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(&cwd).unwrap();
+
+        let mac_skill = exe_dir.join("../Resources/skills/memory-recall/SKILL.md");
+        let win_skill = exe_dir.join("skills/memory-recall/SKILL.md");
+        let cwd_skill = cwd.join("skills/memory-recall/SKILL.md");
+        let dev_skill = exe_dir.join("../../skills/memory-recall/SKILL.md");
+
+        assert!(locate_default_skill_from(Some(&exe_dir), Some(&cwd)).is_none());
+
+        write_skill(&dev_skill);
+        assert_eq!(
+            locate_default_skill_from(Some(&exe_dir), Some(&cwd)).as_deref(),
+            Some(dev_skill.as_path())
+        );
+
+        write_skill(&cwd_skill);
+        assert_eq!(
+            locate_default_skill_from(Some(&exe_dir), Some(&cwd)).as_deref(),
+            Some(cwd_skill.as_path())
+        );
+
+        write_skill(&win_skill);
+        assert_eq!(
+            locate_default_skill_from(Some(&exe_dir), Some(&cwd)).as_deref(),
+            Some(win_skill.as_path())
+        );
+
+        write_skill(&mac_skill);
+        assert_eq!(
+            locate_default_skill_from(Some(&exe_dir), Some(&cwd)).as_deref(),
+            Some(mac_skill.as_path())
+        );
+    }
 }

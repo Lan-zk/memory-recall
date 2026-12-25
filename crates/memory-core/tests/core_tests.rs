@@ -9,9 +9,10 @@ use tempfile::TempDir;
 use memory_core::{
     adapters::{generic, AdapterRoots},
     apply_mcp_patch, build_fts_query, build_handoff_draft, describe_schema, detect_agents,
-    execute_readonly_sql, get_project_context, install_skill, invalidate_memory, list_handoffs,
-    list_hooks, list_memories, migrate_session_native, preview_mcp_patch, propose_memory,
-    redact_secrets, resolve_conflict, save_handoff, set_hook_enabled, slice_chars,
+    execute_readonly_sql, format_hook_command, get_project_context, install_skill,
+    invalidate_memory, list_handoffs, list_hooks, list_memories, migrate_session_native,
+    preview_mcp_patch, propose_memory, redact_secrets, resolve_conflict, save_handoff,
+    set_hook_enabled, set_hook_enabled_with_bin, slice_chars,
     snippet_around, sync_all, sync_project_markdown, tokenize_for_fts, truncate_chars, write_l0,
     AppConfig, ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb,
     MemoryHome, MemoryInput, MigrationRequest, MigrationSupport, SaveHandoffRequest, SearchQuery,
@@ -864,4 +865,67 @@ fn search_snippet_falls_back_to_tool_summary_and_skips_caveat_title() {
         .unwrap();
     assert_eq!(hits.len(), 1);
     assert!(hits[0].snippet.contains("ADR 0005：可追溯"));
+}
+
+#[test]
+fn hook_command_quotes_paths_with_spaces_and_preserves_existing_hooks() {
+    assert_eq!(format_hook_command(""), "mrecall hook session-start");
+    assert_eq!(format_hook_command("mrecall"), "mrecall hook session-start");
+    assert_eq!(
+        format_hook_command("/usr/local/bin/mrecall"),
+        "/usr/local/bin/mrecall hook session-start"
+    );
+    let mac_bin = "/Applications/Memory Recall.app/Contents/MacOS/mrecall";
+    assert_eq!(
+        format_hook_command(mac_bin),
+        "\"/Applications/Memory Recall.app/Contents/MacOS/mrecall\" hook session-start"
+    );
+    let win_bin = r"C:\Program Files\Memory Recall\mrecall.exe";
+    assert_eq!(
+        format_hook_command(win_bin),
+        "\"C:\\Program Files\\Memory Recall\\mrecall.exe\" hook session-start"
+    );
+    assert_eq!(
+        format_hook_command(&format!("\"{mac_bin}\"")),
+        "\"/Applications/Memory Recall.app/Contents/MacOS/mrecall\" hook session-start"
+    );
+
+    let tmp = TempDir::new().unwrap();
+    let paths = HomePaths::from_root(tmp.path().join("home"));
+    let backups = tmp.path().join("backups");
+    let settings_path = paths.hook_config_path("claude").unwrap();
+    fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+    fs::write(
+        &settings_path,
+        json!({"hooks": {"SessionStart": [{"matcher": "", "hooks": [{"type": "command", "command": "echo keep"}]}]}}).to_string(),
+    )
+    .unwrap();
+
+    set_hook_enabled_with_bin(&paths, &backups, "claude", true, mac_bin).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+    let arr = doc["hooks"]["SessionStart"].as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["hooks"][0]["command"], "echo keep");
+    assert_eq!(
+        arr[1]["hooks"][0]["command"],
+        "\"/Applications/Memory Recall.app/Contents/MacOS/mrecall\" hook session-start"
+    );
+
+    set_hook_enabled_with_bin(&paths, &backups, "claude", true, win_bin).unwrap();
+    let doc2: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+    let arr2 = doc2["hooks"]["SessionStart"].as_array().unwrap();
+    assert_eq!(arr2.len(), 2);
+    assert_eq!(
+        arr2[1]["hooks"][0]["command"],
+        "\"C:\\Program Files\\Memory Recall\\mrecall.exe\" hook session-start"
+    );
+
+    set_hook_enabled(&paths, &backups, "claude", false).unwrap();
+    let doc3: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+    let arr3 = doc3["hooks"]["SessionStart"].as_array().unwrap();
+    assert_eq!(arr3.len(), 1);
+    assert_eq!(arr3[0]["hooks"][0]["command"], "echo keep");
 }

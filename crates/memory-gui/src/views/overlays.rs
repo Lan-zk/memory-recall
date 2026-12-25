@@ -1,4 +1,4 @@
-//! Floating overlays: ⌘K Command Palette, Toast notification bar, and Remember dialog helper.
+//! Floating overlays: Command Palette (`⌘K` / `Ctrl+K`), Toast notification bar, and Remember dialog helper.
 
 use std::cell::Cell;
 use std::rc::Rc;

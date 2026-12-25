@@ -15,7 +15,14 @@ driver = ["gpui-kit/driver"]
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
+dirs.workspace = true
 gpui-kit = "1.1.0"
 memory-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+embed-resource = "3"
+
+[dev-dependencies]
+tempfile.workspace = true

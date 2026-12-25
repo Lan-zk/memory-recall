@@ -93,12 +93,29 @@ pub const FONT_CAPTION: f32 = 11.0;
 pub const FONT_MONO_BODY: f32 = 12.0;
 pub const FONT_MONO_META: f32 = 11.0;
 
+#[cfg(target_os = "macos")]
+pub const UI_FONT: &str = ".SystemUIFont";
+#[cfg(target_os = "windows")]
+pub const UI_FONT: &str = "Segoe UI";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const UI_FONT: &str = "sans-serif";
+
+#[cfg(target_os = "macos")]
 pub const MONO_FONT: &str = "Menlo";
+#[cfg(target_os = "windows")]
+pub const MONO_FONT: &str = "Consolas";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const MONO_FONT: &str = "monospace";
+
+#[cfg(target_os = "macos")]
+pub const PALETTE_SHORTCUT_LABEL: &str = "⌘K";
+#[cfg(not(target_os = "macos"))]
+pub const PALETTE_SHORTCUT_LABEL: &str = "Ctrl+K";
 
 pub fn apply_nordic_mist_theme(cx: &mut App) {
     Theme::update(cx, |theme| {
         // Leave theme.font_size at px(16.) so Root::render preserves 1rem = 16px for gpui-component.
-        theme.font_family = ".SystemUIFont".into();
+        theme.font_family = UI_FONT.into();
         theme.mono_font_family = MONO_FONT.into();
         theme.mono_font_size = px(FONT_MONO_BODY);
         theme.radius = px(8.);

@@ -12,14 +12,15 @@ use memory_core::adapters::generic::import_generic_file;
 use memory_core::{
     apply_mcp_patch, approve_memory, archive_memory, build_handoff_draft, detect_agents,
     execute_readonly_sql, get_project_context, install_skill, list_handoffs, list_memories,
-    migrate_session_native, preview_mcp_patch, resolve_conflict, save_handoff, set_hook_enabled,
-    sync_all, sync_project_markdown, sync_source, test_mcp_binary, upsert_memory, write_l0,
-    AdapterRoots, ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb,
-    MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest, OverviewStats, SaveHandoffRequest,
-    SearchQuery, SessionFilter, SourceKind, SqlQueryResult, TargetRoots,
+    migrate_session_native, preview_mcp_patch, resolve_conflict, save_handoff,
+    set_hook_enabled_with_bin, sync_all, sync_project_markdown, sync_source, test_mcp_binary,
+    upsert_memory, write_l0, AdapterRoots, ConflictResolution, ConnectScope, HandoffDraftRequest,
+    HomePaths, MemoryDb, MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest, OverviewStats,
+    SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind, SqlQueryResult, TargetRoots,
 };
 
 use crate::demo::{ensure_demo_skill_source, fake_home_if_seeded};
+use crate::paths::{resolve_bundled_mrecall, resolve_bundled_skill_path};
 use crate::state::{
     build_palette_items, parse_initial_view, ActiveView, ConnectPreviewData, DevTab, PaletteAction,
     ProjectTab, ReviewScope, Snapshot, ToastState, ToastTone, TransferMode, TransferReceipt,
@@ -1098,11 +1099,12 @@ impl MemoryRecallApp {
             .filter(|s| !s.is_empty())
             .or_else(|| Some(".".into()));
 
+        let mrecall_bin = resolve_bundled_mrecall();
         cx.spawn(async move |this, cx| {
             let preview = cx
                 .background_executor()
                 .spawn(async move {
-                    preview_mcp_patch(&hp, &agent, scope, project_dir.as_deref(), "mrecall")
+                    preview_mcp_patch(&hp, &agent, scope, project_dir.as_deref(), &mrecall_bin)
                         .map_err(|e| e.to_string())
                 })
                 .await;
@@ -1155,10 +1157,11 @@ impl MemoryRecallApp {
     }
 
     pub fn test_mcp_connection(&mut self, cx: &mut Context<Self>) {
+        let mrecall_bin = resolve_bundled_mrecall();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { test_mcp_binary("mrecall", Duration::from_secs(3)) })
+                .spawn(async move { test_mcp_binary(&mrecall_bin, Duration::from_secs(3)) })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 match res {
@@ -1174,7 +1177,8 @@ impl MemoryRecallApp {
     pub fn install_agent_skill(&mut self, agent: String, cx: &mut Context<Self>) {
         let hp = self.home_paths.clone();
         let backups = self.home.backups_dir();
-        let skill_src = ensure_demo_skill_source(&self.home);
+        let skill_src =
+            resolve_bundled_skill_path().unwrap_or_else(|| ensure_demo_skill_source(&self.home));
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -1194,10 +1198,13 @@ impl MemoryRecallApp {
     pub fn toggle_agent_hook(&mut self, agent: String, enabled: bool, cx: &mut Context<Self>) {
         let hp = self.home_paths.clone();
         let backups = self.home.backups_dir();
+        let mrecall_bin = resolve_bundled_mrecall();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { set_hook_enabled(&hp, &backups, &agent, enabled) })
+                .spawn(async move {
+                    set_hook_enabled_with_bin(&hp, &backups, &agent, enabled, &mrecall_bin)
+                })
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {

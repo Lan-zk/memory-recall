@@ -28,20 +28,73 @@ pub struct AdapterRoots {
     pub zcode_sessions_dir: PathBuf,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostOs {
+    Macos,
+    Windows,
+    Other,
+}
+
+impl HostOs {
+    pub(crate) fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Macos
+        } else if cfg!(target_os = "windows") {
+            Self::Windows
+        } else {
+            Self::Other
+        }
+    }
+}
+
+pub(crate) fn resolve_antigravity_sessions_dir(
+    home: &Path,
+    data_dir: Option<&Path>,
+    os: HostOs,
+) -> PathBuf {
+    match os {
+        HostOs::Macos => home.join("Library/Application Support/orca/agy-sessions"),
+        HostOs::Windows => data_dir
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| home.join("AppData/Roaming"))
+            .join("orca/agy-sessions"),
+        HostOs::Other => home.join(".local/share/orca/agy-sessions"),
+    }
+}
+
+pub(crate) fn resolve_opencode_db_path(
+    home: &Path,
+    data_local_dir: Option<&Path>,
+    os: HostOs,
+) -> PathBuf {
+    if os == HostOs::Windows {
+        if let Some(local_dir) = data_local_dir {
+            let candidate = local_dir.join("opencode/opencode.db");
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+    }
+    home.join(".local/share/opencode/opencode.db")
+}
+
+pub(crate) fn default_antigravity_sessions_dir(home: &Path) -> PathBuf {
+    resolve_antigravity_sessions_dir(home, dirs::data_dir().as_deref(), HostOs::current())
+}
+
+pub(crate) fn default_opencode_db_path(home: &Path) -> PathBuf {
+    resolve_opencode_db_path(home, dirs::data_local_dir().as_deref(), HostOs::current())
+}
+
 impl AdapterRoots {
     pub fn default_local() -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        let agy_root = if cfg!(target_os = "macos") {
-            home.join("Library/Application Support/orca/agy-sessions")
-        } else {
-            home.join(".local/share/orca/agy-sessions")
-        };
         Self {
             claude_projects_dir: home.join(".claude/projects"),
             codex_sessions_dir: home.join(".codex/sessions"),
             dsh_sessions_dir: home.join(".dsh/sessions"),
-            opencode_db_path: home.join(".local/share/opencode/opencode.db"),
-            antigravity_sessions_dir: agy_root,
+            opencode_db_path: default_opencode_db_path(&home),
+            antigravity_sessions_dir: default_antigravity_sessions_dir(&home),
             zcode_sessions_dir: home.join(".zcode/sessions"),
         }
     }
@@ -196,4 +249,62 @@ pub(crate) fn apply_batch_stats(
     stats.events_inserted += ins;
     stats.events_ignored += ign;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_antigravity_sessions_dir_per_os() {
+        let home = Path::new("/users/alice");
+        let roaming = Path::new("/users/alice/AppData/Roaming");
+        assert_eq!(
+            resolve_antigravity_sessions_dir(home, Some(roaming), HostOs::Macos),
+            home.join("Library/Application Support/orca/agy-sessions")
+        );
+        assert_eq!(
+            resolve_antigravity_sessions_dir(home, Some(roaming), HostOs::Windows),
+            roaming.join("orca/agy-sessions")
+        );
+        assert_eq!(
+            resolve_antigravity_sessions_dir(home, None, HostOs::Windows),
+            home.join("AppData/Roaming").join("orca/agy-sessions")
+        );
+        assert_eq!(
+            resolve_antigravity_sessions_dir(home, Some(roaming), HostOs::Other),
+            home.join(".local/share/orca/agy-sessions")
+        );
+    }
+
+    #[test]
+    fn resolves_opencode_db_path_prefers_local_app_data_on_windows_when_present() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let local_app_data = tmp.path().join("local");
+        let win_db = local_app_data.join("opencode/opencode.db");
+        let fallback = home.join(".local/share/opencode/opencode.db");
+
+        // Missing in local_app_data -> falls back to ~/.local/share/opencode/opencode.db
+        assert_eq!(
+            resolve_opencode_db_path(&home, Some(&local_app_data), HostOs::Windows),
+            fallback
+        );
+
+        // Exists in local_app_data -> Windows prefers it; macOS/Linux still use ~/.local/share
+        std::fs::create_dir_all(win_db.parent().unwrap()).unwrap();
+        std::fs::write(&win_db, b"").unwrap();
+        assert_eq!(
+            resolve_opencode_db_path(&home, Some(&local_app_data), HostOs::Windows),
+            win_db
+        );
+        assert_eq!(
+            resolve_opencode_db_path(&home, Some(&local_app_data), HostOs::Macos),
+            fallback
+        );
+        assert_eq!(
+            resolve_opencode_db_path(&home, Some(&local_app_data), HostOs::Other),
+            fallback
+        );
+    }
 }
