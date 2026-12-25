@@ -592,6 +592,12 @@ pub struct NewCacheEvent {
     pub channel: String,
     pub agent: String,
     pub project: String,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub session_title: String,
+    #[serde(default)]
+    pub operation: String,
     pub action: String,
     pub hit: bool,
     pub items_returned: i64,
@@ -607,6 +613,12 @@ pub struct CacheEventRecord {
     pub channel: String,
     pub agent: String,
     pub project: String,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub session_title: String,
+    #[serde(default)]
+    pub operation: String,
     pub action: String,
     pub hit: bool,
     pub items_returned: i64,
@@ -645,6 +657,24 @@ pub struct AgentCacheUsage {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DailyCachePoint {
+    pub day: String,
+    pub calls: i64,
+    pub hits: i64,
+    pub l0_hits: i64,
+    pub l1_hits: i64,
+    pub l2_hits: i64,
+    pub tokens_served: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CacheFlowEdge {
+    pub tier: String,
+    pub agent: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CacheTelemetrySummary {
     pub total_calls_7d: i64,
     pub total_hits_7d: i64,
@@ -654,4 +684,8 @@ pub struct CacheTelemetrySummary {
     pub tiers: Vec<TierHitStats>,
     pub by_agent: Vec<AgentCacheUsage>,
     pub recent_events: Vec<CacheEventRecord>,
+    #[serde(default)]
+    pub daily_7d: Vec<DailyCachePoint>,
+    #[serde(default)]
+    pub tier_agent_flows: Vec<CacheFlowEdge>,
 }

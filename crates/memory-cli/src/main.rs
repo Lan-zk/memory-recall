@@ -425,11 +425,18 @@ fn cmd_search(
     let start = Instant::now();
     let hits = db.search_events(&q)?;
     let elapsed = start.elapsed().as_millis() as i64;
+    let (top_sid, top_title) = hits
+        .first()
+        .map(|h| (h.session_id.clone(), h.title.clone()))
+        .unwrap_or_default();
     let _ = db.record_cache_event(&NewCacheEvent {
         tier: "l2".into(),
         channel: "cli".into(),
         agent: caller.to_string(),
         project: project.unwrap_or_default(),
+        session_id: top_sid,
+        session_title: top_title,
+        operation: "read".into(),
         action: "cli:search".into(),
         hit: !hits.is_empty(),
         items_returned: hits.len() as i64,
@@ -550,6 +557,7 @@ fn cmd_session(
     let mut detail = db
         .get_session_detail(sid, 5000)?
         .with_context(|| format!("session not found: {sid}"))?;
+    let session_title_for_ev = detail.session.title.clone();
     if let Some(q) = sub.get_one::<String>("query").map(|s| s.to_lowercase()) {
         let around = *sub.get_one::<usize>("around").unwrap_or(&0);
         if around == 0 {
@@ -589,6 +597,9 @@ fn cmd_session(
         channel: "cli".into(),
         agent: caller.to_string(),
         project: detail.session.project.clone(),
+        session_id: sid.to_string(),
+        session_title: session_title_for_ev,
+        operation: "read".into(),
         action: "cli:session".into(),
         hit: !detail.events.is_empty(),
         items_returned: detail.events.len() as i64,
@@ -784,6 +795,11 @@ fn cmd_context(
         .unwrap_or(4000);
     let budget = sub.get_one::<usize>("budget").copied().unwrap_or(default_budget);
     let db = MemoryDb::open_home(home)?;
+    let (hint_sid, hint_title) = db
+        .latest_session_for_project(&project)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     let start = Instant::now();
     let ctx = get_project_context(&db, &project, budget)?;
     let elapsed = start.elapsed().as_millis() as i64;
@@ -798,6 +814,9 @@ fn cmd_context(
         channel: "cli".into(),
         agent: caller.to_string(),
         project: project.clone(),
+        session_id: hint_sid.clone(),
+        session_title: hint_title.clone(),
+        operation: "read".into(),
         action: "cli:context".into(),
         hit: l0_hit,
         items_returned: i64::from(l0_hit),
@@ -812,6 +831,9 @@ fn cmd_context(
         channel: "cli".into(),
         agent: caller.to_string(),
         project: project.clone(),
+        session_id: hint_sid,
+        session_title: hint_title,
+        operation: "read".into(),
         action: "cli:context".into(),
         hit: l1_items > 0,
         items_returned: l1_items,
@@ -981,11 +1003,19 @@ fn cmd_memory(
             let elapsed = start.elapsed().as_millis() as i64;
             let hit = rec.is_some();
             let tok = rec.as_ref().map(|m| m.token_estimate).unwrap_or(0);
+            let (sid, stitle) = db
+                .latest_session_for_project(&project)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             let _ = db.record_cache_event(&NewCacheEvent {
                 tier: "l0".into(),
                 channel: "cli".into(),
                 agent: caller.to_string(),
                 project: project.clone(),
+                session_id: sid,
+                session_title: stitle,
+                operation: "read".into(),
                 action: "cli:l0-read".into(),
                 hit,
                 items_returned: i64::from(hit),
@@ -1010,6 +1040,26 @@ fn cmd_memory(
                 &body,
                 s.get_one::<String>("source-agent").map(String::as_str),
             )?;
+            let (sid, stitle) = db
+                .latest_session_for_project(&project)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let _ = db.record_cache_event(&NewCacheEvent {
+                tier: "l0".into(),
+                channel: "cli".into(),
+                agent: caller.to_string(),
+                project: project.clone(),
+                session_id: sid,
+                session_title: stitle,
+                operation: "write".into(),
+                action: "cli:l0-write".into(),
+                hit: true,
+                items_returned: 1,
+                tokens_served: rec.token_estimate,
+                latency_ms: 0,
+                detail: "l0 updated".into(),
+            });
             if json_mode {
                 output::print_json(&rec)?;
             } else {
@@ -1024,11 +1074,19 @@ fn cmd_memory(
                 let hit = rec.is_some();
                 let proj = rec.as_ref().map(|m| m.project.clone()).unwrap_or_default();
                 let tok = rec.as_ref().map(|m| m.token_estimate).unwrap_or(0);
+                let (sid_hint, stitle_hint) = db
+                    .latest_session_for_project(&proj)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
                 let _ = db.record_cache_event(&NewCacheEvent {
                     tier: "l1".into(),
                     channel: "cli".into(),
                     agent: caller.to_string(),
                     project: proj,
+                    session_id: sid_hint,
+                    session_title: stitle_hint,
+                    operation: "read".into(),
                     action: "cli:l1-read".into(),
                     hit,
                     items_returned: i64::from(hit),
@@ -1058,11 +1116,20 @@ fn cmd_memory(
                     s.get_one::<String>("status").map(String::as_str),
                 )?;
                 let elapsed = start.elapsed().as_millis() as i64;
+                let proj_s = proj.clone().unwrap_or_default();
+                let (sid_hint, stitle_hint) = db
+                    .latest_session_for_project(&proj_s)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
                 let _ = db.record_cache_event(&NewCacheEvent {
                     tier: "l1".into(),
                     channel: "cli".into(),
                     agent: caller.to_string(),
-                    project: proj.clone().unwrap_or_default(),
+                    project: proj_s,
+                    session_id: sid_hint,
+                    session_title: stitle_hint,
+                    operation: "read".into(),
                     action: "cli:l1-read".into(),
                     hit: !cards.is_empty(),
                     items_returned: cards.len() as i64,
@@ -1476,6 +1543,26 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
         .or_else(|| (env_agent != "cli").then_some(env_agent.as_str()));
     let hook_agent = normalize_caller_agent(raw_agent, "hook");
     let db = MemoryDb::open_home(home)?;
+    let payload_sid = payload
+        .get("session_id")
+        .or_else(|| payload.get("sessionId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let (hook_sid, hook_stitle) = if let Some(sid) = payload_sid {
+        let title = db
+            .get_session_detail(sid, 1)
+            .ok()
+            .flatten()
+            .map(|d| d.session.title)
+            .unwrap_or_default();
+        (sid.to_string(), title)
+    } else {
+        db.latest_session_for_project(&project)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    };
 
     match sub.subcommand() {
         Some(("session-start", _)) => {
@@ -1493,6 +1580,9 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 channel: "hook".into(),
                 agent: hook_agent.clone(),
                 project: project.clone(),
+                session_id: hook_sid.clone(),
+                session_title: hook_stitle.clone(),
+                operation: "read".into(),
                 action: "hook:session-start".into(),
                 hit: l0_hit,
                 items_returned: i64::from(l0_hit),
@@ -1509,6 +1599,9 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                     channel: "hook".into(),
                     agent: hook_agent,
                     project: project.clone(),
+                    session_id: hook_sid.clone(),
+                    session_title: hook_stitle.clone(),
+                    operation: "read".into(),
                     action: "hook:session-start".into(),
                     hit: true,
                     items_returned: l1_items,
@@ -1591,6 +1684,9 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 channel: "hook".into(),
                 agent: hook_agent,
                 project: project.clone(),
+                session_id: hook_sid,
+                session_title: hook_stitle,
+                operation: "read".into(),
                 action: "hook:user-prompt-submit".into(),
                 hit: !hits.is_empty(),
                 items_returned: hits.len() as i64,
@@ -1656,6 +1752,9 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 channel: "hook".into(),
                 agent: hook_agent.clone(),
                 project: project.clone(),
+                session_id: hook_sid.clone(),
+                session_title: hook_stitle.clone(),
+                operation: "read".into(),
                 action: "hook:compact".into(),
                 hit: l0_hit,
                 items_returned: i64::from(l0_hit),
@@ -1669,6 +1768,9 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                     channel: "hook".into(),
                     agent: hook_agent,
                     project: project.clone(),
+                    session_id: hook_sid,
+                    session_title: hook_stitle,
+                    operation: "read".into(),
                     action: "hook:compact".into(),
                     hit: true,
                     items_returned: ctx.l1_cards.len() as i64,

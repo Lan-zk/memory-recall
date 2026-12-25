@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    event_tool_display_text, is_tool_or_empty_event, short_date, short_hhmm, ActiveView, ProjectTab,
+    event_tool_display_text, is_tool_or_empty_event, short_date, short_hhmm, ProjectTab,
 };
 use crate::theme::{
     action_btn, agent_short_name, empty_state_card, ghost_btn, pill, pill_with_icon,
@@ -25,115 +25,21 @@ pub fn render_conversations_view(
     _short: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    let mut root = v_flex().size_full().min_h_0().min_w_0().overflow_hidden();
-
-    if app.show_onboarding {
-        root = root.child(render_onboarding_bar(app, cx));
-    }
-
     let list_width = if compact { px(222.) } else { px(296.) };
 
-    root.child(
-        h_flex()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .border_t_1()
-            .border_color(if app.show_onboarding {
-                rgb(BORDER).into()
-            } else {
-                gpui::transparent_black()
-            })
-            .bg(rgb(BG_SOFT))
-            .child(render_session_list_col(app, list_width, cx))
-            .child(render_reader_col(app, cx)),
-    )
-}
-
-fn render_onboarding_bar(
-    app: &MemoryRecallApp,
-    cx: &mut Context<MemoryRecallApp>,
-) -> impl IntoElement {
-    let detected = app
-        .snapshot
-        .connect_agents
-        .iter()
-        .filter(|a| a.detected)
-        .count();
-    let total_sessions = app.snapshot.overview.total_sessions;
-
-    h_flex()
-        .h(px(38.))
-        .px(px(14.))
-        .bg(rgb(INDIGO_WASH))
-        .border_b_1()
-        .border_color(rgb(INDIGO_BORDER))
-        .items_center()
-        .justify_between()
-        .gap(px(10.))
-        .flex_shrink_0()
+    v_flex()
+        .size_full()
+        .min_h_0()
+        .min_w_0()
+        .overflow_hidden()
         .child(
             h_flex()
-                .min_w_0()
                 .flex_1()
-                .items_center()
-                .gap(px(8.))
-                .child(Icon::new(IconName::Sparkles).xsmall().text_color(rgb(INDIGO_ACTIVE)).flex_shrink_0())
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(FONT_UI_SM))
-                        .text_color(rgb(INDIGO_ACTIVE))
-                        .child(format!("已扫描 {detected} 家来源 · {total_sessions} 段对话")),
-                ),
-        )
-        .child(
-            h_flex()
-                .flex_shrink_0()
-                .items_center()
-                .gap(px(6.))
-                .child(action_btn(
-                    "onb-connect",
-                    "接入 Agent",
-                    BtnKind::Primary,
-                    Some(IconName::Plug),
-                    true,
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.set_view(ActiveView::Connect);
-                        this.refresh_connect_preview(cx);
-                        cx.notify();
-                    }),
-                ))
-                .child(action_btn(
-                    "onb-transfer",
-                    "续作迁移",
-                    BtnKind::Secondary,
-                    Some(IconName::ArrowRightLeft),
-                    true,
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.open_transfer_for_active(cx);
-                    }),
-                ))
-                .child(
-                    div()
-                        .id("btn-dismiss-onb")
-                        .aria_label("收起引导")
-                        .size(px(24.))
-                        .rounded(px(6.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(INDIGO_SOFT)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_onboarding = false;
-                            cx.notify();
-                        }))
-                        .child(Icon::new(IconName::X).xsmall().text_color(rgb(INDIGO_META))),
-                ),
+                .min_h_0()
+                .min_w_0()
+                .bg(rgb(BG_SOFT))
+                .child(render_session_list_col(app, list_width, cx))
+                .child(render_reader_col(app, cx)),
         )
 }
 
@@ -312,25 +218,71 @@ fn render_session_list_col(
                 .prefix(Icon::new(IconName::Search).small().text_color(rgb(INK_MUTED))),
         );
 
+    let starred_cnt = app.snapshot.starred_count;
+    let mut filter_row = h_flex().items_center().gap(px(6.)).flex_wrap().child(
+        div()
+            .id("conv-toggle-starred")
+            .px(px(8.))
+            .py(px(3.))
+            .rounded_full()
+            .bg(rgb(if app.conv_starred_only {
+                INDIGO_SOFT
+            } else {
+                BG_WELL
+            }))
+            .border_1()
+            .border_color(rgb(if app.conv_starred_only {
+                INDIGO_BORDER
+            } else {
+                BORDER_SOFT
+            }))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(BG_HOVER)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.conv_starred_only = !this.conv_starred_only;
+                this.refresh_sessions_async(cx);
+                cx.notify();
+            }))
+            .child(
+                Icon::new(IconName::Star)
+                    .xsmall()
+                    .text_color(rgb(if app.conv_starred_only {
+                        INDIGO_ACTIVE
+                    } else {
+                        STAR_GOLD
+                    })),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(if app.conv_starred_only {
+                        INDIGO_ACTIVE
+                    } else {
+                        INK_2
+                    }))
+                    .child(format!("收藏 ({starred_cnt})")),
+            ),
+    );
+    if let Some(ref src) = app.conv_source_filter {
+        filter_row = filter_row.child(pill(agent_short_name(src), PillTone::Accent));
+    }
     if app.conv_starred_only || app.conv_source_filter.is_some() {
-        let mut chips = h_flex().items_center().gap(px(6.)).flex_wrap();
-        if app.conv_starred_only {
-            chips = chips.child(pill("仅收藏", PillTone::Accent));
-        }
-        if let Some(ref src) = app.conv_source_filter {
-            chips = chips.child(pill(agent_short_name(src), PillTone::Accent));
-        }
-        chips = chips.child(ghost_btn(
+        filter_row = filter_row.child(ghost_btn(
             "conv-clear-chips",
-            "清空筛选",
+            "清空",
             Some(IconName::X),
             true,
             cx.listener(|this, _, window, cx| {
                 this.clear_conv_filters(window, cx);
             }),
         ));
-        head = head.child(chips);
     }
+    head = head.child(filter_row);
 
     v_flex()
         .w(width)

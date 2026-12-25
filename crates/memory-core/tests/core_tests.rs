@@ -2205,10 +2205,10 @@ fn organize_runner_modes_conflicts_obsolete_cancel_and_config_defaults() {
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
-    // Backwards-compatible AppConfig deserialization populates default OrganizePreferences
+    // Backwards-compatible AppConfig deserialization populates default OrganizePreferences (DirectApply)
     let old_cfg: AppConfig = serde_json::from_str(r#"{"privacy_paused":false}"#).unwrap();
     assert_eq!(old_cfg.organize, OrganizePreferences::default());
-    assert_eq!(old_cfg.organize.write_mode, OrganizeWriteMode::PendingReview);
+    assert_eq!(old_cfg.organize.write_mode, OrganizeWriteMode::DirectApply);
 
     let db = MemoryDb::open_in_memory().unwrap();
     write_l0(&db, "orgtest", "Original L0 Brief", Some("user")).unwrap();
@@ -2308,7 +2308,7 @@ fn organize_runner_modes_conflicts_obsolete_cancel_and_config_defaults() {
     );
     assert!(stages.contains(&OrganizeStage::Done));
 
-    // DirectApply writes L0 brief, activates non-conflicting card, keeps conflicting card as `conflict`
+    // DirectApply writes L0 brief, activates high-confidence cards, and auto-supersedes overlapping card
     let apply_res = run_agent_organize_with_runner(
         &db,
         &OrganizeRequest {
@@ -2345,11 +2345,11 @@ fn organize_runner_modes_conflicts_obsolete_cancel_and_config_defaults() {
         "Direct L0 Brief covering Rust architecture, SQLite WAL storage, CLI workflow, and safety rules."
     );
     assert_eq!(apply_res.cards.len(), 2);
-    let conflict_card = apply_res.cards.iter().find(|c| c.title == "Caching Strategy").unwrap();
+    let replaced_card = apply_res.cards.iter().find(|c| c.title == "Caching Strategy").unwrap();
     let active_card = apply_res.cards.iter().find(|c| c.title == "Token Limit Guard").unwrap();
-    assert_eq!(conflict_card.status, "conflict");
+    assert_eq!(replaced_card.status, "active");
     assert_eq!(active_card.status, "active");
-    assert_eq!(memory_core::get_memory(&db, &existing.id).unwrap().unwrap().status, "active");
+    assert_eq!(memory_core::get_memory(&db, &existing.id).unwrap().unwrap().status, "stale");
 
     // Cancel path returns promptly with Cancelled stage
     let cancel = Arc::new(AtomicBool::new(true));
@@ -3022,9 +3022,7 @@ fn auto_organize_tick_incremental_quality_gates_and_noop() {
     let all_mems = list_memories(&db, Some("project"), Some("delta-app"), Some("l1"), None).unwrap();
     assert!(!all_mems.iter().any(|m| m.title == "Low Conf Card"));
     assert!(!all_mems.iter().any(|m| m.title == "Too Short"));
-    let med = all_mems.iter().find(|m| m.title == "Medium Conf Pitfall").unwrap();
-    assert_eq!(med.status, "pending");
-    assert!(!med.auto_load);
+    assert!(!all_mems.iter().any(|m| m.title == "Medium Conf Pitfall"));
     let sup = all_mems.iter().find(|m| m.title == "Persistent SQLite Queue").unwrap();
     assert_eq!(sup.status, "active");
     assert!(sup.auto_load);
@@ -3583,6 +3581,7 @@ fn cache_events_summary_aggregates_7d_all_time_tiers_and_agents() {
             tokens_served: 180,
             latency_ms: 4,
             detail: "token=sk-1234567890abcdefghijklmnop".into(),
+            ..Default::default()
         },
         &now_iso,
         now_epoch - 300,
@@ -3600,6 +3599,7 @@ fn cache_events_summary_aggregates_7d_all_time_tiers_and_agents() {
             tokens_served: 420,
             latency_ms: 7,
             detail: "cards=3".into(),
+            ..Default::default()
         },
         &now_iso,
         now_epoch - 120,
@@ -3617,6 +3617,7 @@ fn cache_events_summary_aggregates_7d_all_time_tiers_and_agents() {
             tokens_served: 0,
             latency_ms: 9,
             detail: "q=missing".into(),
+            ..Default::default()
         },
         &now_iso,
         now_epoch - 60,
@@ -3634,6 +3635,7 @@ fn cache_events_summary_aggregates_7d_all_time_tiers_and_agents() {
             tokens_served: 200,
             latency_ms: 3,
             detail: "old hit".into(),
+            ..Default::default()
         },
         old_iso,
         old_epoch,
@@ -3671,4 +3673,111 @@ fn cache_events_summary_aggregates_7d_all_time_tiers_and_agents() {
     assert_eq!(alpha_only.total_calls_all, 3);
     assert_eq!(db.clear_cache_events().unwrap(), 4);
     assert_eq!(db.cache_telemetry_summary(None, 10).unwrap().total_calls_all, 0);
+}
+
+#[test]
+fn cache_telemetry_daily_flows_write_exclusion_and_bulk_legacy_resolve() {
+    let db = MemoryDb::open_in_memory().unwrap();
+    let (now_iso, now_epoch) = memory_core::now_iso_and_epoch();
+
+    // Seed one read event with session metadata and one write event
+    db.record_cache_event_at(
+        &NewCacheEvent {
+            tier: "l0".into(),
+            channel: "hook".into(),
+            agent: "claude".into(),
+            project: "mr".into(),
+            session_id: "sess-1".into(),
+            session_title: "Route Canvas".into(),
+            operation: "read".into(),
+            action: "hook:session-start".into(),
+            hit: true,
+            items_returned: 1,
+            tokens_served: 120,
+            latency_ms: 4,
+            detail: "hit".into(),
+        },
+        &now_iso,
+        now_epoch - 60,
+    )
+    .unwrap();
+    db.record_cache_event_at(
+        &NewCacheEvent {
+            tier: "l1".into(),
+            channel: "cli".into(),
+            agent: "codex".into(),
+            project: "mr".into(),
+            session_id: "sess-1".into(),
+            session_title: "Route Canvas".into(),
+            operation: "write".into(),
+            action: "organize:cards".into(),
+            hit: true,
+            items_returned: 2,
+            tokens_served: 0,
+            latency_ms: 20,
+            detail: "applied=2".into(),
+        },
+        &now_iso,
+        now_epoch - 10,
+    )
+    .unwrap();
+
+    let summary = db.cache_telemetry_summary(None, 10).unwrap();
+    assert_eq!(summary.daily_7d.len(), 7);
+    assert_eq!(summary.total_calls_7d, 1); // write excluded from read hit rates
+    assert_eq!(summary.total_hits_7d, 1);
+    assert_eq!(summary.tier_agent_flows.len(), 1);
+    assert_eq!(summary.tier_agent_flows[0].tier, "l0");
+    assert_eq!(summary.tier_agent_flows[0].agent, "claude");
+    assert_eq!(summary.tier_agent_flows[0].count, 1);
+    assert_eq!(summary.recent_events.len(), 2); // write included in recent live events!
+    assert_eq!(summary.recent_events[0].operation, "write");
+    assert_eq!(summary.recent_events[0].session_id, "sess-1");
+    assert_eq!(summary.recent_events[0].session_title, "Route Canvas");
+    assert!(db.latest_cache_event_id().unwrap() >= 2);
+
+    // Verify bulk_resolve_legacy_pending promotes conflicting card and marks old stale
+    let old = memory_core::upsert_memory(
+        &db,
+        &MemoryInput {
+            id: None,
+            scope: "project".into(),
+            project: "mr".into(),
+            tier: "l1".into(),
+            kind: "rule".into(),
+            title: "Build Rule".into(),
+            summary: "Old".into(),
+            body: "Old build rule.".into(),
+            status: Some("active".into()),
+            auto_load: true,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: None,
+        },
+    )
+    .unwrap();
+    let conflict = propose_memory(
+        &db,
+        &MemoryInput {
+            id: None,
+            scope: "project".into(),
+            project: "mr".into(),
+            tier: "l1".into(),
+            kind: "rule".into(),
+            title: "Build Rule".into(),
+            summary: "New".into(),
+            body: "New build rule.".into(),
+            status: None,
+            auto_load: true,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(conflict.status, "conflict");
+    let count = memory_core::bulk_resolve_legacy_pending(&db, Some("mr"), true).unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(memory_core::get_memory(&db, &conflict.id).unwrap().unwrap().status, "active");
+    assert_eq!(memory_core::get_memory(&db, &old.id).unwrap().unwrap().status, "stale");
 }

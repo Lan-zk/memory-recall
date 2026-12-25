@@ -21,7 +21,7 @@ use crate::state::{
     remind_pending_for, short_hhmm, ActiveView, ProjectTab,
 };
 use crate::theme::{
-    agent_short_name, pill, status_dot, PillTone, BG_CARD, BG_HOVER, BG_SIDEBAR, BORDER, DOT_IDLE,
+    agent_short_name, status_dot, BG_CARD, BG_HOVER, BG_SIDEBAR, BORDER, DOT_IDLE,
     FONT_CAPTION, FONT_UI_SM, INDIGO, INDIGO_ACTIVE, INK, INK_2, INK_DISABLED, INK_MUTED,
     MONO_FONT, OCHRE, OK_DOT, STAR_GOLD,
 };
@@ -119,8 +119,6 @@ pub fn render_sidebar(
     let width = if compact { px(190.) } else { px(214.) };
 
     let all_conv_cnt = app.snapshot.all_sessions_count;
-    let starred_cnt = app.snapshot.starred_count;
-    let review_cnt = app.snapshot.review_memories.len();
     let detected_cnt = app
         .snapshot
         .connect_agents
@@ -135,9 +133,7 @@ pub fn render_sidebar(
         .count();
 
     let is_all_active = matches!(app.active_view, ActiveView::Conversations | ActiveView::Transfer)
-        && !app.conv_starred_only
         && app.conv_source_filter.is_none();
-    let is_star_active = app.active_view == ActiveView::Conversations && app.conv_starred_only;
 
     // Merge discovered DB projects with custom_projects, keeping pinned first.
     let all_merged = merge_projects_with_custom(&app.snapshot.projects, &app.snapshot.config);
@@ -180,7 +176,7 @@ pub fn render_sidebar(
         for proj in visible_projects {
             let pid = proj.project.clone();
             let pid_click = pid.clone();
-            let pr_cnt = (proj.pending_count + proj.conflict_count) as usize;
+            let pr_cnt = 0usize;
             let pinned = is_pinned_project(&proj.project, &app.snapshot.config);
             let active =
                 app.active_view == ActiveView::Project && app.active_project == proj.project;
@@ -421,7 +417,7 @@ pub fn render_sidebar(
                 .min_h_0()
                 .gap(px(12.))
                 .overflow_y_scrollbar()
-                // Primary workspace nav
+                // Primary workspace nav (plain-Chinese autonomous gateway navigation)
                 .child(
                     v_flex()
                         .gap(px(1.))
@@ -438,7 +434,7 @@ pub fn render_sidebar(
                                 }))
                                 .flex_shrink_0()
                                 .into_any_element(),
-                            "缓存总览",
+                            "实时总览",
                             false,
                             if app.snapshot.cache_telemetry.total_hits_7d > 0 {
                                 Some(quiet_count(
@@ -463,31 +459,11 @@ pub fn render_sidebar(
                                 .text_color(rgb(if is_all_active { INDIGO_ACTIVE } else { INK_2 }))
                                 .flex_shrink_0()
                                 .into_any_element(),
-                            "全部对话",
+                            "会话与交接",
                             false,
                             Some(quiet_count(all_conv_cnt.to_string(), false)),
                             cx.listener(|this, _, _, cx| {
                                 this.conv_starred_only = false;
-                                this.conv_source_filter = None;
-                                this.set_view(ActiveView::Conversations);
-                                this.refresh_sessions_async(cx);
-                                cx.notify();
-                            }),
-                        ))
-                        .child(nav_row(
-                            "nav-starred",
-                            is_star_active,
-                            false,
-                            Icon::new(IconName::Star)
-                                .small()
-                                .text_color(rgb(if is_star_active { STAR_GOLD } else { INK_2 }))
-                                .flex_shrink_0()
-                                .into_any_element(),
-                            "我的收藏",
-                            false,
-                            Some(quiet_count(starred_cnt.to_string(), false)),
-                            cx.listener(|this, _, _, cx| {
-                                this.conv_starred_only = true;
                                 this.conv_source_filter = None;
                                 this.set_view(ActiveView::Conversations);
                                 this.refresh_sessions_async(cx);
@@ -507,16 +483,9 @@ pub fn render_sidebar(
                                 }))
                                 .flex_shrink_0()
                                 .into_any_element(),
-                            "项目记忆",
+                            "记忆缓存",
                             false,
-                            if review_cnt > 0 {
-                                Some(
-                                    pill(format!("待审 {review_cnt}"), PillTone::Ochre)
-                                        .into_any_element(),
-                                )
-                            } else {
-                                None
-                            },
+                            None,
                             cx.listener(|this, _, _, cx| {
                                 this.set_view(ActiveView::Project);
                                 this.reload_snapshot(cx);
@@ -548,7 +517,7 @@ pub fn render_sidebar(
                         }))
                         .flex_shrink_0()
                         .into_any_element(),
-                    "Agent 接入",
+                    "连接 Agent",
                     false,
                     Some(quiet_count(format!("{connected_cnt}/{detected_cnt}"), false)),
                     cx.listener(|this, _, _, cx| {
@@ -570,7 +539,7 @@ pub fn render_sidebar(
                         }))
                         .flex_shrink_0()
                         .into_any_element(),
-                    "数据与设置",
+                    "设置",
                     false,
                     None,
                     cx.listener(|this, _, _, cx| {

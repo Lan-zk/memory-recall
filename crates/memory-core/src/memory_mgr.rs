@@ -443,7 +443,7 @@ pub fn get_project_context(
     })
 }
 
-fn title_overlap_score(a: &str, b: &str) -> f64 {
+pub(crate) fn title_overlap_score(a: &str, b: &str) -> f64 {
     let ta: HashSet<String> = tokenize_for_fts(a)
         .split_whitespace()
         .map(str::to_string)
@@ -462,6 +462,41 @@ fn title_overlap_score(a: &str, b: &str) -> f64 {
     } else {
         inter / union
     }
+}
+
+/// Bulk-promote or archive legacy `pending`/`conflict` memories without manual per-card review.
+/// When `activate == true`, promotes each card to `active` and marks any linked `conflict_with_id`
+/// target as `stale`. When `false`, sets status to `archived`.
+pub fn bulk_resolve_legacy_pending(
+    db: &MemoryDb,
+    project: Option<&str>,
+    activate: bool,
+) -> Result<usize> {
+    let (now, _) = now_iso_and_epoch();
+    let mut targets = list_memories(db, None, project, None, Some("pending"))?;
+    targets.extend(list_memories(db, None, project, None, Some("conflict"))?);
+    let mut count = 0usize;
+    for card in targets {
+        if activate {
+            if let Some(ref old_id) = card.conflict_with_id {
+                let _ = db.conn().execute(
+                    "UPDATE memories SET status = 'stale', invalidated_at = ?2, updated_at = ?2 WHERE id = ?1",
+                    params![old_id, now],
+                );
+            }
+            db.conn().execute(
+                "UPDATE memories SET status = 'active', conflict_with_id = NULL, invalidated_at = NULL, updated_at = ?2 WHERE id = ?1",
+                params![card.id, now],
+            )?;
+        } else {
+            db.conn().execute(
+                "UPDATE memories SET status = 'archived', conflict_with_id = NULL, invalidated_at = ?2, updated_at = ?2 WHERE id = ?1",
+                params![card.id, now],
+            )?;
+        }
+        count += 1;
+    }
+    Ok(count)
 }
 
 fn normalize_scope(s: &str) -> String {

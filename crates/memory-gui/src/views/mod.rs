@@ -4,6 +4,7 @@ pub mod organize;
 pub mod overlays;
 pub mod overview;
 pub mod project;
+pub mod route_canvas;
 pub mod settings;
 pub mod sidebar;
 pub mod transfer;

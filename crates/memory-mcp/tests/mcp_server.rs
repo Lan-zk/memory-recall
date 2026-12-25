@@ -499,7 +499,7 @@ fn mcp_records_cache_events_with_client_agent() {
         .unwrap();
     assert!(init["result"].is_object());
 
-    // Populate L0 and L1 (writes should not emit cache_events)
+    // Populate L0 and L1 (writes emit operation="write" events for the live route canvas, NOT read stats)
     let (err, _) = call_tool(
         &server,
         2,
@@ -514,7 +514,10 @@ fn mcp_records_cache_events_with_client_agent() {
         json!({"project": "alpha", "title": "Hit Card", "body": "Indexed decision card."}),
     );
     assert!(!err);
-    assert!(server.db.list_cache_events(None, 20).unwrap().is_empty());
+    let after_writes = server.db.cache_telemetry_summary(None, 20).unwrap();
+    assert_eq!(after_writes.total_calls_7d, 0);
+    assert_eq!(after_writes.recent_events.len(), 2);
+    assert!(after_writes.recent_events.iter().all(|e| e.operation == "write"));
 
     // Reads emit L0/L1/L2 telemetry tagged with agent="claude"
     let (err, _) = call_tool(

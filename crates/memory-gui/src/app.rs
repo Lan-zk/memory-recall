@@ -15,7 +15,8 @@ use gpui_kit::*;
 use memory_core::adapters::generic::import_generic_file;
 use memory_core::{
     adopt_native_memory, apply_mcp_patch, approve_memory, archive_memory,
-    build_agent_summary_prompt, build_handoff_draft, canonical_project_from_path, detect_agents,
+    build_agent_summary_prompt, build_handoff_draft, bulk_resolve_legacy_pending,
+    canonical_project_from_path, detect_agents,
     detect_cli_agents, dismiss_native_memory, distill_project_memories, execute_readonly_sql,
     execute_uninstall, get_project_context, has_static_ai_memory_sync, inspect_uninstall_plan,
     install_skill, invalidate_memory, list_memories, list_native_memories, migrate_session_native,
@@ -75,6 +76,10 @@ pub struct MemoryRecallApp {
     pub active_view: ActiveView,
     pub overview_content_scope: OverviewContentScope,
     pub overview_stats_window: OverviewStatsWindow,
+    pub route_replay_enabled: bool,
+    pub route_focus_event_id: Option<i64>,
+    pub expanded_memory_ids: BTreeSet<String>,
+    last_seen_cache_event_id: i64,
     pub show_onboarding: bool,
     pub onboarding_transferred: bool,
 
@@ -107,6 +112,7 @@ pub struct MemoryRecallApp {
     pub relay_picked_ids: BTreeSet<i64>,
     pub relay_kinds: BTreeMap<i64, String>,
     pub relay_include_citations: bool,
+    #[allow(dead_code)]
     pub review_scope: ReviewScope,
     pub is_distilling: bool,
     pub is_copying_prompt: bool,
@@ -496,6 +502,13 @@ impl MemoryRecallApp {
         let initial_global_native_open = initial_snapshot.global_prefs.is_empty()
             && !initial_snapshot.global_native_memories.is_empty();
 
+        let initial_last_cache_event_id = initial_snapshot
+            .cache_telemetry
+            .recent_events
+            .first()
+            .map(|e| e.id)
+            .unwrap_or(0);
+
         let mut app = Self {
             home,
             adapter_roots,
@@ -505,6 +518,10 @@ impl MemoryRecallApp {
             active_view: init_cfg.view,
             overview_content_scope: init_cfg.overview_content_scope,
             overview_stats_window: OverviewStatsWindow::Days7,
+            route_replay_enabled: true,
+            route_focus_event_id: None,
+            expanded_memory_ids: BTreeSet::new(),
+            last_seen_cache_event_id: initial_last_cache_event_id,
             show_onboarding: initial_connected_cnt == 0,
             onboarding_transferred: false,
             conv_search_query: String::new(),
@@ -641,8 +658,52 @@ impl MemoryRecallApp {
         }
         app.refresh_connect_preview(cx);
         app.start_auto_organize_heartbeat(cx);
+        app.start_live_cache_poller(cx);
         app.sync_native_memories_on_startup(cx);
         app
+    }
+
+    fn start_live_cache_poller(&self, cx: &mut Context<Self>) {
+        if self.is_demo_mode {
+            return;
+        }
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(2500))
+                    .await;
+                let Some(poll_needed) = this
+                    .update(cx, |app, _| {
+                        app.active_view == ActiveView::Overview && !app.snapshot.config.privacy_paused
+                    })
+                    .ok()
+                else {
+                    break;
+                };
+                if !poll_needed {
+                    continue;
+                }
+                let h = home.clone();
+                let latest = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let db = MemoryDb::open_home(&h).ok()?;
+                        db.latest_cache_event_id().ok()
+                    })
+                    .await;
+                if let Some(latest_id) = latest {
+                    let _ = this.update(cx, |app, cx| {
+                        if latest_id > app.last_seen_cache_event_id {
+                            app.last_seen_cache_event_id = latest_id;
+                            app.route_focus_event_id = None;
+                            app.reload_snapshot(cx);
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
     }
 
     /// Lightweight non-blocking native memory scan on live startup so upgrading over an existing
@@ -879,12 +940,65 @@ impl MemoryRecallApp {
         cx.notify();
     }
 
+    #[allow(dead_code)]
     pub fn open_project_brief_editor(&mut self, project_id: String, cx: &mut Context<Self>) {
         self.open_project(project_id, ProjectTab::Context, cx);
         self.brief_editing = true;
         cx.notify();
     }
 
+    pub fn toggle_memory_expanded(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.expanded_memory_ids.remove(&id) {
+            self.expanded_memory_ids.insert(id);
+        }
+        cx.notify();
+    }
+
+    pub fn bulk_resolve_legacy_pending_action(
+        &mut self,
+        activate: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let home = self.home.clone();
+        let proj = if self.active_project.is_empty() {
+            None
+        } else {
+            Some(self.active_project.clone())
+        };
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    bulk_resolve_legacy_pending(&db, proj.as_deref(), activate)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(n) => {
+                        let msg = if activate {
+                            format!("已一键生效 {n} 条旧版记忆")
+                        } else {
+                            format!("已忽略 {n} 条旧版记忆")
+                        };
+                        app.show_toast_tone(msg, ToastTone::Ok, cx);
+                        app.reload_snapshot(cx);
+                    }
+                    Err(e) => {
+                        app.show_toast_tone(format!("批量处理失败：{e}"), ToastTone::Error, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn request_settings_scroll_auto(&mut self) {
+        self.pending_settings_scroll_auto = 6;
+    }
+
+    #[allow(dead_code)]
     pub fn open_dev_mcp_log(&mut self, cx: &mut Context<Self>) {
         self.set_view(ActiveView::Settings);
         self.dev_inspector_open = true;
@@ -1428,6 +1542,7 @@ impl MemoryRecallApp {
         .detach();
     }
 
+    #[allow(dead_code)]
     pub fn approve_memory_action(&mut self, id: String, cx: &mut Context<Self>) {
         let home = self.home.clone();
         cx.spawn(async move |this, cx| {
@@ -1449,6 +1564,7 @@ impl MemoryRecallApp {
         .detach();
     }
 
+    #[allow(dead_code)]
     pub fn resolve_conflict_action(
         &mut self,
         id: String,
@@ -3156,23 +3272,23 @@ impl Render for MemoryRecallApp {
         };
 
         let breadcrumb = match self.active_view {
-            ActiveView::Overview => "缓存总览".to_string(),
+            ActiveView::Overview => "实时总览".to_string(),
             ActiveView::Conversations => {
                 if self.conv_starred_only {
-                    "我的收藏".to_string()
+                    "会话与交接 · 收藏".to_string()
                 } else {
-                    "全部对话".to_string()
+                    "会话与交接".to_string()
                 }
             }
-            ActiveView::Transfer => "续作迁移".to_string(),
+            ActiveView::Transfer => "跨 Agent 交接".to_string(),
             ActiveView::Project => {
                 if self.active_project.is_empty() {
-                    "项目记忆".to_string()
+                    "记忆缓存".to_string()
                 } else {
-                    format!("项目记忆 · {}", self.active_project)
+                    format!("记忆缓存 · {}", self.active_project)
                 }
             }
-            ActiveView::Connect => "Agent 接入".to_string(),
+            ActiveView::Connect => "连接 Agent".to_string(),
             ActiveView::Settings => "设置".to_string(),
         };
 

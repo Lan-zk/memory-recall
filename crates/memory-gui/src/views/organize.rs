@@ -1320,25 +1320,13 @@ fn render_result_footer(
         .gap(px(8.))
         .child(action_btn(
             "org-res-done",
-            "完成",
-            BtnKind::Secondary,
-            None,
-            false,
-            false,
-            cx.listener(|this, _, _, cx| {
-                this.close_organize_modal(cx);
-            }),
-        ))
-        .child(action_btn(
-            "org-res-review",
-            "前往待审队列审核",
+            "已自动生效 · 完成",
             BtnKind::Primary,
-            Some(IconName::ArrowUpRight),
+            Some(IconName::Check),
             false,
             false,
             cx.listener(|this, _, _, cx| {
                 this.close_organize_modal(cx);
-                this.open_project(this.active_project.clone(), crate::state::ProjectTab::Review, cx);
             }),
         ))
 }

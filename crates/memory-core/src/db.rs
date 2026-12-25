@@ -6,10 +6,10 @@ use rusqlite::{params, Connection, OptionalExtension};
 use crate::config::{backup_file, MemoryHome};
 use crate::error::{MemoryError, Result};
 use crate::models::{
-    AgentCacheUsage, CacheEventRecord, CacheTelemetrySummary, EventRecord, McpTraceRecord,
-    NewCacheEvent, NewEvent, OverviewStats, ProjectSummary, RegisteredSourceRecord, SearchHit,
-    SearchQuery, SessionDetail, SessionFilter, SessionRecord, SourceKind, SourceStats,
-    TierHitStats, WatermarkRecord,
+    AgentCacheUsage, CacheEventRecord, CacheFlowEdge, CacheTelemetrySummary, DailyCachePoint,
+    EventRecord, McpTraceRecord, NewCacheEvent, NewEvent, OverviewStats, ProjectSummary,
+    RegisteredSourceRecord, SearchHit, SearchQuery, SessionDetail, SessionFilter, SessionRecord,
+    SourceKind, SourceStats, TierHitStats, WatermarkRecord,
 };
 use crate::text::{canonical_project_from_path, now_iso_and_epoch, snippet_around, truncate_chars};
 use crate::tokenizer::{build_fts_query, tokenize_for_fts};
@@ -283,6 +283,9 @@ impl MemoryDb {
                 channel TEXT NOT NULL,
                 agent TEXT NOT NULL DEFAULT '',
                 project TEXT NOT NULL DEFAULT '',
+                session_id TEXT NOT NULL DEFAULT '',
+                session_title TEXT NOT NULL DEFAULT '',
+                operation TEXT NOT NULL DEFAULT 'read',
                 action TEXT NOT NULL,
                 hit INTEGER NOT NULL DEFAULT 0,
                 items_returned INTEGER NOT NULL DEFAULT 0,
@@ -303,6 +306,32 @@ impl MemoryDb {
                 ON cache_events(project, created_epoch DESC);
             ",
         )?;
+
+        // Idempotent migration for existing databases created before route/operation columns.
+        let mut col_stmt = self.conn.prepare("PRAGMA table_info(cache_events)")?;
+        let existing_cols: BTreeSet<String> = col_stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(col_stmt);
+        for (col, ddl) in [
+            (
+                "session_id",
+                "ALTER TABLE cache_events ADD COLUMN session_id TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "session_title",
+                "ALTER TABLE cache_events ADD COLUMN session_title TEXT NOT NULL DEFAULT ''",
+            ),
+            (
+                "operation",
+                "ALTER TABLE cache_events ADD COLUMN operation TEXT NOT NULL DEFAULT 'read'",
+            ),
+        ] {
+            if !existing_cols.contains(col) {
+                self.conn.execute(ddl, [])?;
+            }
+        }
         Ok(())
     }
 
@@ -1138,17 +1167,27 @@ impl MemoryDb {
             "l1" => "l1",
             _ => "l2",
         };
+        let operation = match ev.operation.trim().to_ascii_lowercase().as_str() {
+            "write" => "write",
+            "sync" => "sync",
+            _ => "read",
+        };
         let safe_detail = truncate_chars(&crate::redact::redact_secrets(&ev.detail), 240);
+        let safe_session_title =
+            truncate_chars(&crate::redact::redact_secrets(&ev.session_title), 120);
         self.conn.execute(
             "INSERT INTO cache_events (
-                tier, channel, agent, project, action, hit, items_returned,
-                tokens_served, latency_ms, detail, created_at, created_epoch
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                tier, channel, agent, project, session_id, session_title, operation,
+                action, hit, items_returned, tokens_served, latency_ms, detail, created_at, created_epoch
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 tier,
                 ev.channel.trim().to_ascii_lowercase(),
                 ev.agent.trim().to_ascii_lowercase(),
                 ev.project.trim(),
+                ev.session_id.trim(),
+                safe_session_title,
+                operation,
                 ev.action.trim(),
                 if ev.hit { 1 } else { 0 },
                 ev.items_returned.max(0),
@@ -1162,6 +1201,30 @@ impl MemoryDb {
         Ok(self.conn.last_insert_rowid())
     }
 
+    pub fn latest_cache_event_id(&self) -> Result<i64> {
+        let id: i64 = self
+            .conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM cache_events", [], |r| r.get(0))?;
+        Ok(id)
+    }
+
+    pub fn latest_session_for_project(&self, project: &str) -> Result<Option<(String, String)>> {
+        let trimmed = project.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        self.conn
+            .query_row(
+                "SELECT session_id, title FROM sessions
+                 WHERE project = ?1 AND is_private = 0
+                 ORDER BY last_ts_epoch DESC LIMIT 1",
+                params![trimmed],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     pub fn list_cache_events(
         &self,
         project: Option<&str>,
@@ -1172,8 +1235,8 @@ impl MemoryDb {
         let mut out = Vec::new();
         if let Some(p) = proj {
             let mut stmt = self.conn.prepare(
-                "SELECT id, tier, channel, agent, project, action, hit, items_returned,
-                        tokens_served, latency_ms, detail, created_at, created_epoch
+                "SELECT id, tier, channel, agent, project, session_id, session_title, operation,
+                        action, hit, items_returned, tokens_served, latency_ms, detail, created_at, created_epoch
                  FROM cache_events WHERE project = ?1
                  ORDER BY created_epoch DESC, id DESC LIMIT ?2",
             )?;
@@ -1183,8 +1246,8 @@ impl MemoryDb {
             }
         } else {
             let mut stmt = self.conn.prepare(
-                "SELECT id, tier, channel, agent, project, action, hit, items_returned,
-                        tokens_served, latency_ms, detail, created_at, created_epoch
+                "SELECT id, tier, channel, agent, project, session_id, session_title, operation,
+                        action, hit, items_returned, tokens_served, latency_ms, detail, created_at, created_epoch
                  FROM cache_events
                  ORDER BY created_epoch DESC, id DESC LIMIT ?1",
             )?;
@@ -1205,6 +1268,23 @@ impl MemoryDb {
         let cutoff_7d = now_epoch - 7 * 86_400;
         let proj = project.map(str::trim).filter(|s| !s.is_empty());
 
+        let today = chrono::Utc::now().date_naive();
+        let mut daily_7d: Vec<DailyCachePoint> = (0..7)
+            .rev()
+            .map(|days_ago| {
+                let d = today - chrono::Duration::days(days_ago);
+                DailyCachePoint {
+                    day: d.format("%m-%d").to_string(),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let mut daily_idx: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for (idx, pt) in daily_7d.iter().enumerate() {
+            daily_idx.insert(pt.day.clone(), idx);
+        }
+
         let mut tiers: Vec<TierHitStats> = ["l0", "l1", "l2"]
             .into_iter()
             .map(|t| TierHitStats {
@@ -1221,12 +1301,16 @@ impl MemoryDb {
 
         let mut agent_map: std::collections::BTreeMap<String, (AgentCacheUsage, BTreeSet<String>)> =
             std::collections::BTreeMap::new();
+        let mut flow_7d: std::collections::BTreeMap<(String, String), i64> =
+            std::collections::BTreeMap::new();
+        let mut flow_all: std::collections::BTreeMap<(String, String), i64> =
+            std::collections::BTreeMap::new();
 
         let sql = if proj.is_some() {
-            "SELECT tier, channel, agent, hit, tokens_served, created_at, created_epoch
+            "SELECT tier, channel, agent, operation, hit, tokens_served, created_at, created_epoch
              FROM cache_events WHERE project = ?1"
         } else {
-            "SELECT tier, channel, agent, hit, tokens_served, created_at, created_epoch
+            "SELECT tier, channel, agent, operation, hit, tokens_served, created_at, created_epoch
              FROM cache_events"
         };
         let mut stmt = self.conn.prepare(sql)?;
@@ -1235,10 +1319,11 @@ impl MemoryDb {
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)? != 0,
-                row.get::<_, i64>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, i64>(6)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)? != 0,
+                row.get::<_, i64>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, i64>(7)?,
             ))
         };
         let rows: Vec<_> = if let Some(p) = proj {
@@ -1250,7 +1335,11 @@ impl MemoryDb {
         };
         drop(stmt);
 
-        for (tier_raw, channel, agent_raw, hit, tokens, created_at, created_epoch) in rows {
+        for (tier_raw, channel, agent_raw, operation, hit, tokens, created_at, created_epoch) in rows {
+            // Read metrics strictly reflect cache reads so autonomous writes/syncs don't skew hit rates.
+            if !operation.is_empty() && operation != "read" {
+                continue;
+            }
             let tier = match tier_raw.as_str() {
                 "l0" => "l0",
                 "l1" => "l1",
@@ -1266,6 +1355,23 @@ impl MemoryDb {
                 if hit {
                     total_hits_7d += 1;
                     tokens_served_7d += tokens;
+                }
+            }
+
+            if let Some(dt) = chrono::DateTime::from_timestamp(created_epoch, 0) {
+                let day_key = dt.format("%m-%d").to_string();
+                if let Some(&idx) = daily_idx.get(&day_key) {
+                    let pt = &mut daily_7d[idx];
+                    pt.calls += 1;
+                    if hit {
+                        pt.hits += 1;
+                        pt.tokens_served += tokens;
+                        match tier {
+                            "l0" => pt.l0_hits += 1,
+                            "l1" => pt.l1_hits += 1,
+                            _ => pt.l2_hits += 1,
+                        }
+                    }
                 }
             }
 
@@ -1292,6 +1398,10 @@ impl MemoryDb {
             } else {
                 agent_raw
             };
+            *flow_all.entry((tier.to_string(), agent_key.clone())).or_insert(0) += 1;
+            if in_7d {
+                *flow_7d.entry((tier.to_string(), agent_key.clone())).or_insert(0) += 1;
+            }
             let entry = agent_map.entry(agent_key.clone()).or_insert_with(|| {
                 (
                     AgentCacheUsage {
@@ -1340,6 +1450,18 @@ impl MemoryDb {
                 .then_with(|| a.agent.cmp(&b.agent))
         });
 
+        let chosen_flows = if flow_7d.is_empty() { flow_all } else { flow_7d };
+        let mut tier_agent_flows: Vec<CacheFlowEdge> = chosen_flows
+            .into_iter()
+            .map(|((tier, agent), count)| CacheFlowEdge { tier, agent, count })
+            .collect();
+        tier_agent_flows.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| a.tier.cmp(&b.tier))
+                .then_with(|| a.agent.cmp(&b.agent))
+        });
+
         let recent_events = self.list_cache_events(proj, recent_limit.clamp(1, 200))?;
         Ok(CacheTelemetrySummary {
             total_calls_7d,
@@ -1350,6 +1472,8 @@ impl MemoryDb {
             tiers,
             by_agent,
             recent_events,
+            daily_7d,
+            tier_agent_flows,
         })
     }
 
@@ -1365,14 +1489,17 @@ impl MemoryDb {
             channel: row.get(2)?,
             agent: row.get(3)?,
             project: row.get(4)?,
-            action: row.get(5)?,
-            hit: row.get::<_, i64>(6)? != 0,
-            items_returned: row.get(7)?,
-            tokens_served: row.get(8)?,
-            latency_ms: row.get(9)?,
-            detail: row.get(10)?,
-            created_at: row.get(11)?,
-            created_epoch: row.get(12)?,
+            session_id: row.get(5)?,
+            session_title: row.get(6)?,
+            operation: row.get(7)?,
+            action: row.get(8)?,
+            hit: row.get::<_, i64>(9)? != 0,
+            items_returned: row.get(10)?,
+            tokens_served: row.get(11)?,
+            latency_ms: row.get(12)?,
+            detail: row.get(13)?,
+            created_at: row.get(14)?,
+            created_epoch: row.get(15)?,
         })
     }
 

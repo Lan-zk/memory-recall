@@ -23,8 +23,11 @@ use crate::config::{configure_background_command, resolve_user_home_dir};
 use crate::db::MemoryDb;
 use crate::distill::{is_candidate_noise, is_xml_noise};
 use crate::error::{MemoryError, Result};
-use crate::memory_mgr::{invalidate_memory, list_memories, propose_memory, read_l0, write_l0};
-use crate::models::{EventRecord, MemoryInput, MemoryRecord, SessionFilter};
+use crate::memory_mgr::{
+    invalidate_memory, list_memories, propose_memory, read_l0, title_overlap_score, upsert_memory,
+    write_l0,
+};
+use crate::models::{EventRecord, MemoryInput, MemoryRecord, NewCacheEvent, SessionFilter};
 use crate::native_memories::list_native_memories;
 use crate::redact::redact_secrets;
 use crate::text::{compact_whitespace, estimate_tokens, now_iso_and_epoch, truncate_chars};
@@ -35,7 +38,6 @@ const CANCEL_POLL_MS: u64 = 150;
 const PROGRESS_TICK_MS: u64 = 400;
 const DIGEST_PREVIEW_CHARS: usize = 1200;
 const MAX_EVENTS_PER_SESSION: usize = 80;
-const AUTO_APPLY_DROP_CONFIDENCE: f32 = 0.55;
 const AUTO_APPLY_ACTIVE_CONFIDENCE: f32 = 0.70;
 const AUTO_APPLY_MIN_CONTENT_CHARS: usize = 12;
 const AUTO_LOAD_MAX_CARDS: usize = 12;
@@ -73,8 +75,8 @@ pub struct CliAgentInfo {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OrganizeWriteMode {
-    #[default]
     PendingReview,
+    #[default]
     DirectApply,
 }
 
@@ -119,7 +121,7 @@ impl Default for OrganizeRequest {
             generate_brief: true,
             extract_memories: true,
             check_obsolete: true,
-            write_mode: OrganizeWriteMode::PendingReview,
+            write_mode: OrganizeWriteMode::DirectApply,
             include_native_memories: true,
             since_event_id: None,
             since_native_mtime: None,
@@ -1687,39 +1689,49 @@ where
                     .sum();
 
                 for card in &parsed.cards {
-                    // Gate 1: confidence & noise/length gate.
-                    if card.confidence < AUTO_APPLY_DROP_CONFIDENCE
+                    // Gate 1: zero-approval autonomous gate — drop low-confidence / short / noisy items.
+                    if card.confidence < AUTO_APPLY_ACTIVE_CONFIDENCE
                         || card.content.chars().count() < AUTO_APPLY_MIN_CONTENT_CHARS
                         || is_candidate_noise(&card.content)
                     {
                         continue;
                     }
 
-                    let should_activate = card.confidence >= AUTO_APPLY_ACTIVE_CONFIDENCE;
-                    let supersede_target = if should_activate {
-                        card.supersedes_memory_id.as_deref().filter(|old_id| {
-                            active_l1.iter().any(|m| {
-                                m.id == *old_id
-                                    && m.scope == "project"
-                                    && m.project == preview.project_key
-                                    && m.status == "active"
-                            })
+                    let explicit_supersede = card.supersedes_memory_id.as_deref().filter(|old_id| {
+                        active_l1.iter().any(|m| {
+                            m.id == *old_id
+                                && m.scope == "project"
+                                && m.project == preview.project_key
+                                && m.status == "active"
                         })
-                    } else {
-                        None
-                    };
+                    });
 
                     // Gate 2: near-duplicate suppression against existing active L1 cards.
                     if is_near_duplicate_card(
                         &card.title,
                         &card.content,
                         &active_l1,
-                        supersede_target,
+                        explicit_supersede,
                     ) {
                         continue;
                     }
 
-                    // Gate 3: automatic supersede of an active same-project L1 card.
+                    // Gate 3: auto-supersede either explicit target or overlapping same-project active L1 card.
+                    let auto_overlap_id = if explicit_supersede.is_none() {
+                        active_l1
+                            .iter()
+                            .find(|m| {
+                                m.scope == "project"
+                                    && m.project == preview.project_key
+                                    && m.status == "active"
+                                    && title_overlap_score(&card.title, &m.title) >= 0.5
+                                    && m.body.trim() != card.content.trim()
+                            })
+                            .map(|m| m.id.clone())
+                    } else {
+                        None
+                    };
+                    let supersede_target = explicit_supersede.or(auto_overlap_id.as_deref());
                     if let Some(old_id) = supersede_target {
                         if invalidate_memory(db, old_id).is_ok() {
                             if let Some(pos) = active_l1.iter().position(|m| m.id == old_id) {
@@ -1740,13 +1752,11 @@ where
                     // Gate 4: auto-load budget cap (< 12 auto-loaded L1 cards AND < 2800 tokens).
                     let summary = truncate_chars(&compact_whitespace(&card.content), 110);
                     let est_tok = estimate_tokens(&format!("{}\n{}\n{}", card.title, summary, card.content));
-                    let target_status = if should_activate { "active" } else { "pending" };
-                    let auto_load = should_activate
-                        && auto_load_count < AUTO_LOAD_MAX_CARDS
+                    let auto_load = auto_load_count < AUTO_LOAD_MAX_CARDS
                         && auto_load_tokens + est_tok < AUTO_LOAD_MAX_TOKENS;
 
                     let first_ev = card.evidence_event_ids.first().copied();
-                    let rec = propose_memory(
+                    let rec = upsert_memory(
                         db,
                         &MemoryInput {
                             id: None,
@@ -1757,23 +1767,19 @@ where
                             title: card.title.clone(),
                             summary,
                             body: card.content.clone(),
-                            status: Some(target_status.to_string()),
+                            status: Some("active".to_string()),
                             auto_load,
                             source_session_id: None,
                             source_event_id: first_ev,
                             source_agent: Some(agent.id.clone()),
                         },
                     )?;
-                    if rec.status == "active" {
-                        cards_applied += 1;
-                        if rec.auto_load {
-                            auto_load_count += 1;
-                            auto_load_tokens += rec.token_estimate.max(1) as usize;
-                        }
-                        active_l1.push(rec.clone());
-                    } else if rec.status == "conflict" {
-                        cards_conflicted += 1;
+                    cards_applied += 1;
+                    if rec.auto_load {
+                        auto_load_count += 1;
+                        auto_load_tokens += rec.token_estimate.max(1) as usize;
                     }
+                    active_l1.push(rec.clone());
                     applied_cards.push(OrganizedCardPreview {
                         memory_id: Some(rec.id),
                         kind: rec.kind,
@@ -1835,6 +1841,49 @@ where
         created_epoch: now_epoch,
     };
     insert_organize_run(db, &run_record)?;
+
+    let (latest_sid, latest_stitle) = db
+        .latest_session_for_project(&preview.project_key)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    if brief_applied {
+        let _ = db.record_cache_event(&NewCacheEvent {
+            tier: "l0".into(),
+            channel: "cli".into(),
+            agent: agent.id.clone(),
+            project: preview.project_key.clone(),
+            session_id: latest_sid.clone(),
+            session_title: latest_stitle.clone(),
+            operation: "write".into(),
+            action: "organize:brief".into(),
+            hit: true,
+            items_returned: 1,
+            tokens_served: proposed_brief
+                .as_deref()
+                .map(|b| estimate_tokens(b) as i64)
+                .unwrap_or(0),
+            latency_ms: start.elapsed().as_millis() as i64,
+            detail: "auto brief updated".into(),
+        });
+    }
+    if cards_applied > 0 {
+        let _ = db.record_cache_event(&NewCacheEvent {
+            tier: "l1".into(),
+            channel: "cli".into(),
+            agent: agent.id.clone(),
+            project: preview.project_key.clone(),
+            session_id: latest_sid,
+            session_title: latest_stitle,
+            operation: "write".into(),
+            action: "organize:cards".into(),
+            hit: true,
+            items_returned: cards_applied,
+            tokens_served: 0,
+            latency_ms: start.elapsed().as_millis() as i64,
+            detail: format!("applied={cards_applied} obsolete={obsolete_marked_count}"),
+        });
+    }
 
     let prev_wm = get_organize_watermark(db, &preview.project_key)?;
     let new_wm = OrganizeWatermarkRecord {

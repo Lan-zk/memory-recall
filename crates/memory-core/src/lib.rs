@@ -47,9 +47,9 @@ pub use distill::{build_agent_summary_prompt, distill_project_memories};
 pub use error::{MemoryError, Result};
 pub use markdown_sync::{has_static_ai_memory_sync, sync_project_markdown};
 pub use memory_mgr::{
-    approve_memory, archive_memory, delete_memory, get_memory, get_project_context,
-    invalidate_memory, list_memories, propose_memory, read_l0, resolve_conflict, upsert_memory,
-    write_l0,
+    approve_memory, archive_memory, bulk_resolve_legacy_pending, delete_memory, get_memory,
+    get_project_context, invalidate_memory, list_memories, propose_memory, read_l0,
+    resolve_conflict, upsert_memory, write_l0,
 };
 pub use models::*;
 pub use native_memories::{

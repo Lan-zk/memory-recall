@@ -54,9 +54,8 @@ pub fn render_project_view(
     let review_all_cnt = app.snapshot.review_memories.len();
     let total_projects = all_merged.len();
     let tab_idx = match app.project_tab {
-        ProjectTab::Context => 0,
+        ProjectTab::Context | ProjectTab::Review => 0,
         ProjectTab::Handoff => 1,
-        ProjectTab::Review => 2,
     };
 
     let trigger = div()
@@ -132,12 +131,7 @@ pub fn render_project_view(
         );
     }
 
-    let review_tab_label = if compact {
-        format!("待审 ({review_all_cnt})")
-    } else {
-        format!("待审提议与冲突 ({review_all_cnt})")
-    };
-
+    let _ = review_all_cnt;
     let header = h_flex()
         .w_full()
         .h(px(56.))
@@ -155,25 +149,24 @@ pub fn render_project_view(
                 .segmented()
                 .selected_index(tab_idx)
                 .flex_shrink_0()
-                .child(Tab::new().label("项目上下文"))
-                .child(Tab::new().label("项目接力台"))
-                .child(Tab::new().label(review_tab_label))
+                .child(Tab::new().label("热缓存与记忆"))
+                .child(Tab::new().label("交接记录"))
                 .on_click(cx.listener(|this, idx: &usize, _, cx| {
-                    this.project_tab = match *idx {
-                        0 => ProjectTab::Context,
-                        1 => ProjectTab::Handoff,
-                        _ => ProjectTab::Review,
+                    this.project_tab = if *idx == 1 {
+                        ProjectTab::Handoff
+                    } else {
+                        ProjectTab::Context
                     };
                     cx.notify();
                 })),
         );
 
-    // Also keep `FONT_CAPTION` used and avoid duplicate summary CTA when cards exist.
     let _ = &agents_line;
     let body = match app.project_tab {
-        ProjectTab::Context => render_context_tab(app, compact, &agents_line, cx).into_any_element(),
+        ProjectTab::Context | ProjectTab::Review => {
+            render_context_tab(app, compact, &agents_line, cx).into_any_element()
+        }
         ProjectTab::Handoff => render_handoff_tab(app, compact, cx).into_any_element(),
-        ProjectTab::Review => render_review_tab(app, compact, cx).into_any_element(),
     };
 
     v_flex()
@@ -717,180 +710,256 @@ fn render_context_tab(
             )
     };
 
-    // Confirmed memory cards grid (primary focal content directly under summary strip!)
-    let cols = if compact { 2 } else { 3 };
-    let mut mem_section = v_flex().gap(px(9.)).child(
+    // Zero-approval scannable memory list: single-line summary rows, expand full text on click.
+    let legacy_pending_cnt = app
+        .snapshot
+        .review_memories
+        .iter()
+        .filter(|m| {
+            (app.active_project.is_empty() || m.project == app.active_project)
+                && matches!(m.status.as_str(), "pending" | "conflict")
+        })
+        .count();
+    let legacy_strip: Option<AnyElement> = (legacy_pending_cnt > 0).then(|| {
         h_flex()
-            .mt(px(4.))
-            .items_baseline()
-            .gap(px(8.))
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(10.))
+            .bg(rgb(BG_SOFT))
+            .border_1()
+            .border_color(rgb(BORDER_SOFT))
             .child(
                 div()
-                    .text_size(px(15.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(INK_FOCAL))
-                    .child("已确认记忆"),
+                    .text_size(px(FONT_UI_SM))
+                    .text_color(rgb(INK_2))
+                    .child(format!("发现 {legacy_pending_cnt} 条旧版待确认记忆（新版已默认全自动生效）")),
             )
             .child(
-                div()
-                    .font_family(MONO_FONT)
-                    .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(INK_MUTED))
-                    .child(format!("{}", own_cards.len())),
+                h_flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .flex_shrink_0()
+                    .child(action_btn(
+                        "pj-legacy-dismiss",
+                        "全部忽略",
+                        BtnKind::Ghost,
+                        None,
+                        true,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.bulk_resolve_legacy_pending_action(false, cx);
+                        }),
+                    ))
+                    .child(action_btn(
+                        "pj-legacy-apply",
+                        "一键全部生效",
+                        BtnKind::Secondary,
+                        Some(IconName::Check),
+                        true,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.bulk_resolve_legacy_pending_action(true, cx);
+                        }),
+                    )),
+            )
+            .into_any_element()
+    });
+
+    let mut mem_section = v_flex().gap(px(8.)).child(
+        h_flex()
+            .mt(px(2.))
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                h_flex()
+                    .items_baseline()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(INK_FOCAL))
+                            .child("已生效记忆"),
+                    )
+                    .child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_size(px(FONT_CAPTION))
+                            .text_color(rgb(INK_MUTED))
+                            .child(format!("{} 条 · 点击展开详情", own_cards.len())),
+                    ),
             ),
     );
 
     if own_cards.is_empty() {
         mem_section = mem_section.child(empty_state_card(
             IconName::BookmarkCheck,
-            "暂无已确认记忆",
-            "使用「AI 整理记忆」调用本地 CLI Agent 自动归纳项目简报与决策卡片，或手动新增。",
+            "暂无已生效记忆",
+            "后台会自动从新对话提炼硬事实；也可点击上方「AI 整理记忆」立即跑一次。",
             Some(
-                h_flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(action_btn(
-                        "pj-empty-ai-org",
-                        "AI 整理记忆",
-                        BtnKind::Primary,
-                        Some(IconName::Sparkles),
-                        false,
-                        app.active_project.is_empty(),
-                        cx.listener(|this, _, window, cx| {
-                            this.open_organize_modal(false, window, cx);
-                        }),
-                    ))
-                    .child(spinner_action_btn(
-                        "pj-empty-copy-prompt",
-                        if app.is_copying_prompt {
-                            "生成中…"
-                        } else {
-                            "复制 Prompt"
-                        },
-                        BtnKind::Secondary,
-                        Some(IconName::Copy),
-                        false,
-                        app.is_copying_prompt,
-                        app.active_project.is_empty(),
-                        cx.listener(|this, _, _, cx| {
-                            this.copy_agent_summary_prompt(cx);
-                        }),
-                    ))
-                    .into_any_element(),
+                action_btn(
+                    "pj-empty-ai-org",
+                    "AI 整理记忆",
+                    BtnKind::Primary,
+                    Some(IconName::Sparkles),
+                    false,
+                    app.active_project.is_empty(),
+                    cx.listener(|this, _, window, cx| {
+                        this.open_organize_modal(false, window, cx);
+                    }),
+                )
+                .into_any_element(),
             ),
         ));
     } else {
-        let mut grid = v_flex().gap(px(10.));
-        let mut row = h_flex().w_full().items_stretch().gap(px(10.));
+        let mut rows_col = v_flex().w_full();
         for (idx, mem) in own_cards.iter().enumerate() {
             let mid = mem.id.clone();
+            let mid_toggle = mid.clone();
+            let mid_remove = mid.clone();
             let auto_load = mem.auto_load;
             let mem_clone = (*mem).clone();
             let src_agent = mem.source_agent.as_deref().unwrap_or("manual");
             let jump_sid = mem.source_session_id.clone();
             let jump_eid = mem.source_event_id;
+            let expanded = app.expanded_memory_ids.contains(&mem.id);
+            let snippet = memory_core::truncate_chars(&mem.summary, if compact { 32 } else { 58 });
 
-            let jump_btn: AnyElement = if let Some(sid) = jump_sid {
-                let lbl = if let Some(eid) = jump_eid {
-                    format!("出处 第 {eid} 条")
-                } else {
-                    "查看原话".to_string()
-                };
-                action_btn(
-                    SharedString::from(format!("pj-jump-{mid}")),
-                    lbl,
-                    BtnKind::Ghost,
-                    Some(IconName::ArrowUpRight),
-                    true,
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.jump_to_session_event(sid.clone(), jump_eid, cx);
-                    }),
-                )
-                .into_any_element()
-            } else {
-                div()
-                    .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(INK_MUTED))
-                    .child("手动添加")
-                    .into_any_element()
-            };
-
-            let mid_remove = mid.clone();
-            let card = card_surface()
-                .flex_1()
-                .min_w(px(230.))
-                .gap(px(7.))
+            let mut item = v_flex().w_full();
+            if idx > 0 {
+                item = item.border_t_1().border_color(rgb(BORDER_SOFT));
+            }
+            let summary_row = div()
+                .id(SharedString::from(format!("pj-row-{mid}")))
+                .w_full()
+                .px(px(12.))
+                .py(px(9.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(BG_SOFT)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_memory_expanded(mid_toggle.clone(), cx);
+                }))
                 .child(
-                    // Max 1 tinted pill per card (`kind`); source agent & tokens stay quiet plain text
                     h_flex()
+                        .min_w_0()
+                        .flex_1()
                         .items_center()
-                        .gap(px(7.))
-                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(
+                            Icon::new(if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .xsmall()
+                            .text_color(rgb(INK_MUTED))
+                            .flex_shrink_0(),
+                        )
                         .child(pill(memory_kind_label(&mem.kind), memory_kind_tone(&mem.kind)))
                         .child(
                             div()
-                                .ml_auto()
+                                .text_size(px(FONT_UI_SM))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(INK_FOCAL))
+                                .flex_shrink_0()
+                                .max_w(px(if compact { 180. } else { 260. }))
+                                .truncate()
+                                .child(mem.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(INK_MUTED))
+                                .child(snippet),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
                                 .font_family(MONO_FONT)
                                 .text_size(px(FONT_MONO_META))
                                 .text_color(rgb(INK_MUTED))
                                 .child(format!(
-                                    "{} · ~{} tok",
+                                    "{} · ~{}",
                                     agent_short_name(src_agent),
                                     mem.token_estimate.max(1)
                                 )),
+                        )
+                        .child(
+                            Switch::new(SharedString::from(format!("pj-sw-{mid}")))
+                                .checked(auto_load)
+                                .color(Hsla::from(rgb(OK_SWITCH)))
+                                .accessibility_label("自动装载")
+                                .on_change(cx.listener(move |this, val: &bool, _, cx| {
+                                    this.toggle_memory_autoload(mem_clone.clone(), *val, cx);
+                                })),
                         ),
-                )
-                .child(
+                );
+
+            item = item.child(summary_row);
+            if expanded {
+                let jump_btn: AnyElement = if let Some(sid) = jump_sid {
+                    let lbl = if let Some(eid) = jump_eid {
+                        format!("出处 第 {eid} 条")
+                    } else {
+                        "查看原话".to_string()
+                    };
+                    action_btn(
+                        SharedString::from(format!("pj-jump-{mid}")),
+                        lbl,
+                        BtnKind::Ghost,
+                        Some(IconName::ArrowUpRight),
+                        true,
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            this.jump_to_session_event(sid.clone(), jump_eid, cx);
+                        }),
+                    )
+                    .into_any_element()
+                } else {
                     div()
-                        .text_size(px(FONT_CARD_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .line_height(px(18.))
-                        .text_color(rgb(INK))
-                        .child(mem.title.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(FONT_UI_SM))
-                        .line_height(px(18.))
-                        .text_color(rgb(INK_2))
-                        .child(mem.body.clone()),
-                )
-                .child(
-                    h_flex()
-                        .pt(px(8.))
-                        .mt(px(4.))
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(INK_MUTED))
+                        .child("手动添加")
+                        .into_any_element()
+                };
+                item = item.child(
+                    v_flex()
+                        .w_full()
+                        .bg(rgb(BG_SOFT))
+                        .px(px(34.))
+                        .py(px(10.))
+                        .gap(px(8.))
                         .border_t_1()
                         .border_color(rgb(BORDER_SOFT))
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.))
-                        .flex_wrap()
                         .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(
-                                    Switch::new(SharedString::from(format!("pj-sw-{mid}")))
-                                        .checked(auto_load)
-                                        .color(Hsla::from(rgb(OK_SWITCH)))
-                                        .accessibility_label("自动装载")
-                                        .on_change(cx.listener(move |this, val: &bool, _, cx| {
-                                            this.toggle_memory_autoload(mem_clone.clone(), *val, cx);
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(FONT_CAPTION))
-                                        .text_color(rgb(INK_MUTED))
-                                        .child("自动装载"),
-                                ),
+                            div()
+                                .text_size(px(FONT_UI_SM))
+                                .line_height(px(19.))
+                                .text_color(rgb(INK_2))
+                                .child(mem.body.clone()),
                         )
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(2.))
+                                .justify_between()
                                 .child(jump_btn)
                                 .child(action_btn(
                                     SharedString::from(format!("pj-remove-{mid_remove}")),
@@ -909,14 +978,10 @@ fn render_context_tab(
                                 )),
                         ),
                 );
-
-            row = row.child(card);
-            if (idx + 1) % cols == 0 || idx + 1 == own_cards.len() {
-                grid = grid.child(row);
-                row = h_flex().w_full().items_stretch().gap(px(10.));
             }
+            rows_col = rows_col.child(item);
         }
-        mem_section = mem_section.child(grid);
+        mem_section = mem_section.child(card_surface().p(px(0.)).overflow_hidden().child(rows_col));
     }
 
     let native_section = render_native_memories_section(app, compact, cx);
@@ -924,11 +989,12 @@ fn render_context_tab(
 
     let _ = has_cards;
     v_flex()
-        .gap(px(14.))
+        .gap(px(12.))
         .children(ambient_strip)
+        .children(legacy_strip)
         .child(summary_bar)
-        .child(mem_section)
         .child(brief_card)
+        .child(mem_section)
         .child(native_section)
         .child(globals_card)
 }
@@ -1719,6 +1785,7 @@ fn render_handoff_tab(
     }
 }
 
+#[allow(dead_code)]
 fn render_review_tab(
     app: &MemoryRecallApp,
     compact: bool,

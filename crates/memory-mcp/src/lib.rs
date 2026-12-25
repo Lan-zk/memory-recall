@@ -86,6 +86,14 @@ impl McpServer {
         }
     }
 
+    pub fn latest_session_hint(&self, project: &str) -> (String, String) {
+        self.db
+            .latest_session_for_project(project)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
     fn caller_agent(&self) -> String {
         self.client_agent
             .lock()
@@ -253,6 +261,7 @@ impl McpServer {
         let action = format!("mcp:{name}");
         match name {
             "get_project_context" => {
+                let (sid, stitle) = self.latest_session_hint(&proj);
                 let l0_obj = payload.get("l0_summary").filter(|v| v.is_object());
                 let l0_hit = l0_obj.is_some();
                 let l0_tok = l0_obj
@@ -264,6 +273,9 @@ impl McpServer {
                     channel: "mcp".into(),
                     agent: agent.clone(),
                     project: proj.clone(),
+                    session_id: sid.clone(),
+                    session_title: stitle.clone(),
+                    operation: "read".into(),
                     action: action.clone(),
                     hit: l0_hit,
                     items_returned: if l0_hit { 1 } else { 0 },
@@ -292,6 +304,9 @@ impl McpServer {
                     channel: "mcp".into(),
                     agent,
                     project: proj,
+                    session_id: sid,
+                    session_title: stitle,
+                    operation: "read".into(),
                     action,
                     hit: l1_items > 0,
                     items_returned: l1_items,
@@ -301,6 +316,7 @@ impl McpServer {
                 });
             }
             "memory_l0_read" => {
+                let (sid, stitle) = self.latest_session_hint(&proj);
                 let l0_obj = payload.get("l0").filter(|v| v.is_object());
                 let hit = l0_obj.is_some();
                 let tok = l0_obj
@@ -312,6 +328,9 @@ impl McpServer {
                     channel: "mcp".into(),
                     agent,
                     project: proj,
+                    session_id: sid,
+                    session_title: stitle,
+                    operation: "read".into(),
                     action,
                     hit,
                     items_returned: if hit { 1 } else { 0 },
@@ -321,6 +340,7 @@ impl McpServer {
                 });
             }
             "memory_l1_read" => {
+                let (sid, stitle) = self.latest_session_hint(&proj);
                 let items = if payload.get("card").map(Value::is_object).unwrap_or(false) {
                     1
                 } else {
@@ -331,6 +351,9 @@ impl McpServer {
                     channel: "mcp".into(),
                     agent,
                     project: proj,
+                    session_id: sid,
+                    session_title: stitle,
+                    operation: "read".into(),
                     action,
                     hit: items > 0,
                     items_returned: items,
@@ -340,12 +363,16 @@ impl McpServer {
                 });
             }
             "memory_list_native_memories" => {
+                let (sid, stitle) = self.latest_session_hint(&proj);
                 let items = payload.get("count").and_then(Value::as_i64).unwrap_or(0);
                 let _ = self.db.record_cache_event(&NewCacheEvent {
                     tier: "l1".into(),
                     channel: "mcp".into(),
                     agent,
                     project: proj,
+                    session_id: sid,
+                    session_title: stitle,
+                    operation: "read".into(),
                     action,
                     hit: items > 0,
                     items_returned: items,
@@ -357,11 +384,25 @@ impl McpServer {
             "memory_search" => {
                 let items = payload.get("count").and_then(Value::as_i64).unwrap_or(0);
                 let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
+                let (sid, stitle) = payload
+                    .get("hits")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .map(|h| {
+                        (
+                            h.get("session_id").and_then(Value::as_str).unwrap_or("").to_string(),
+                            h.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+                        )
+                    })
+                    .unwrap_or_else(|| self.latest_session_hint(&proj));
                 let _ = self.db.record_cache_event(&NewCacheEvent {
                     tier: "l2".into(),
                     channel: "mcp".into(),
                     agent,
                     project: proj,
+                    session_id: sid,
+                    session_title: stitle,
+                    operation: "read".into(),
                     action,
                     hit: items > 0,
                     items_returned: items,
@@ -372,11 +413,26 @@ impl McpServer {
             }
             "memory_session_read" => {
                 let items = payload.get("returned").and_then(Value::as_i64).unwrap_or(0);
+                let sid = payload
+                    .get("session")
+                    .and_then(|s| s.get("session_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let stitle = payload
+                    .get("session")
+                    .and_then(|s| s.get("title"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 let _ = self.db.record_cache_event(&NewCacheEvent {
                     tier: "l2".into(),
                     channel: "mcp".into(),
                     agent,
                     project: proj,
+                    session_id: sid,
+                    session_title: stitle,
+                    operation: "read".into(),
                     action,
                     hit: items > 0,
                     items_returned: items,
@@ -392,6 +448,9 @@ impl McpServer {
                     channel: "mcp".into(),
                     agent,
                     project: proj,
+                    session_id: String::new(),
+                    session_title: String::new(),
+                    operation: "read".into(),
                     action,
                     hit: items > 0,
                     items_returned: items,
@@ -411,12 +470,78 @@ impl McpServer {
                     channel: "mcp".into(),
                     agent,
                     project: proj,
+                    session_id: String::new(),
+                    session_title: String::new(),
+                    operation: "read".into(),
                     action,
                     hit: items > 0,
                     items_returned: items,
                     tokens_served: 0,
                     latency_ms,
                     detail: format!("sessions={items}"),
+                });
+            }
+            "memory_l0_write" => {
+                let (sid, stitle) = self.latest_session_hint(&proj);
+                let tok = payload
+                    .get("token_estimate")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let _ = self.db.record_cache_event(&NewCacheEvent {
+                    tier: "l0".into(),
+                    channel: "mcp".into(),
+                    agent,
+                    project: proj,
+                    session_id: sid,
+                    session_title: stitle,
+                    operation: "write".into(),
+                    action,
+                    hit: true,
+                    items_returned: 1,
+                    tokens_served: tok,
+                    latency_ms,
+                    detail: "l0 updated".into(),
+                });
+            }
+            "memory_l1_write" | "propose_project_memory" => {
+                let (sid, stitle) = self.latest_session_hint(&proj);
+                let title = payload.get("title").and_then(Value::as_str).unwrap_or("");
+                let tok = payload
+                    .get("token_estimate")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let _ = self.db.record_cache_event(&NewCacheEvent {
+                    tier: "l1".into(),
+                    channel: "mcp".into(),
+                    agent,
+                    project: proj,
+                    session_id: sid,
+                    session_title: stitle,
+                    operation: "write".into(),
+                    action,
+                    hit: true,
+                    items_returned: 1,
+                    tokens_served: tok,
+                    latency_ms,
+                    detail: title.to_string(),
+                });
+            }
+            "memory_handoff" => {
+                let (sid, stitle) = self.latest_session_hint(&proj);
+                let _ = self.db.record_cache_event(&NewCacheEvent {
+                    tier: "l1".into(),
+                    channel: "mcp".into(),
+                    agent,
+                    project: proj,
+                    session_id: sid,
+                    session_title: stitle,
+                    operation: "write".into(),
+                    action,
+                    hit: true,
+                    items_returned: 1,
+                    tokens_served: 0,
+                    latency_ms,
+                    detail: "handoff created".into(),
                 });
             }
             _ => {}
@@ -448,11 +573,16 @@ impl McpServer {
                         .sum()
                 })
                 .unwrap_or(0);
+            let proj_str = self.scope.project().unwrap_or("").to_string();
+            let (sid, stitle) = self.latest_session_hint(&proj_str);
             let _ = self.db.record_cache_event(&NewCacheEvent {
                 tier: "l0".into(),
                 channel: "mcp".into(),
                 agent,
-                project: self.scope.project().unwrap_or("").to_string(),
+                project: proj_str,
+                session_id: sid,
+                session_title: stitle,
+                operation: "read".into(),
                 action,
                 hit: items > 0,
                 items_returned: items,
@@ -473,6 +603,9 @@ impl McpServer {
                 channel: "mcp".into(),
                 agent,
                 project: self.scope.project().unwrap_or("").to_string(),
+                session_id: String::new(),
+                session_title: String::new(),
+                operation: "read".into(),
                 action,
                 hit: items > 0,
                 items_returned: items,
@@ -499,11 +632,15 @@ impl McpServer {
                         .and_then(|v| v.get("token_estimate"))
                         .and_then(Value::as_i64)
                         .unwrap_or(0);
+                    let (sid, stitle) = self.latest_session_hint(&proj);
                     let _ = self.db.record_cache_event(&NewCacheEvent {
                         tier: "l0".into(),
                         channel: "mcp".into(),
                         agent: agent.clone(),
                         project: proj.clone(),
+                        session_id: sid.clone(),
+                        session_title: stitle.clone(),
+                        operation: "read".into(),
                         action: action.clone(),
                         hit: l0_hit,
                         items_returned: if l0_hit { 1 } else { 0 },
@@ -531,6 +668,9 @@ impl McpServer {
                         channel: "mcp".into(),
                         agent,
                         project: proj,
+                        session_id: sid,
+                        session_title: stitle,
+                        operation: "read".into(),
                         action,
                         hit: l1_items > 0,
                         items_returned: l1_items,
@@ -548,11 +688,15 @@ impl McpServer {
                             .get("latest_handoff")
                             .map(Value::is_object)
                             .unwrap_or(false);
+                    let (sid, stitle) = self.latest_session_hint(&proj);
                     let _ = self.db.record_cache_event(&NewCacheEvent {
                         tier: "l1".into(),
                         channel: "mcp".into(),
                         agent,
                         project: proj,
+                        session_id: sid,
+                        session_title: stitle,
+                        operation: "read".into(),
                         action,
                         hit,
                         items_returned: if hit { 1 } else { 0 },

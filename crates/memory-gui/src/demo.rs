@@ -8,9 +8,8 @@ use std::path::Path;
 
 use anyhow::{bail, Result};
 use memory_core::{
-    adopt_native_memory, approve_memory, list_native_memories, propose_memory,
-    sync_native_memories, upsert_memory, write_l0, MemoryDb, MemoryHome, MemoryInput,
-    NativeMemoryRoots, NewEvent,
+    adopt_native_memory, list_native_memories, sync_native_memories, upsert_memory, write_l0,
+    MemoryDb, MemoryHome, MemoryInput, NativeMemoryRoots, NewEvent,
 };
 
 pub fn is_safe_isolated_home(home: &MemoryHome) -> bool {
@@ -488,42 +487,20 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
         },
     )?;
 
-    // Review queue items: 1 conflict pair, 1 pending proposal, 1 stale item, 1 cross-project pending
-    let conflict_incoming = propose_memory(
+    // Active UI typography rule (zero-approval demo keeps 0 pending/conflict items).
+    let _ = ev_fts_id;
+    upsert_memory(
         db,
         &MemoryInput {
-            id: Some("mem-mcp-scope-conflict".into()),
-            scope: "project".into(),
-            project: "memory-recall".into(),
-            tier: "l1".into(),
-            kind: "decision".into(),
-            title: "MCP 默认采用项目级接入".into(),
-            summary: "提议改为全库跨项目模式".into(),
-            body: "Codex CLI 在排查跨仓重构时建议把默认模式改为「全库跨项目（Full Archive）」，便于一次性检索全部项目历史，但会增加无关噪音。".into(),
-            status: Some("conflict".into()),
-            auto_load: true,
-            source_session_id: Some("codex:8f41c2ab".into()),
-            source_event_id: ev_fts_id,
-            source_agent: Some("codex".into()),
-        },
-    )?;
-    // Ensure conflict link points cleanly to mem-mcp-scope
-    if conflict_incoming.status != "conflict" {
-        let _ = approve_memory(db, &conflict_incoming.id);
-    }
-
-    propose_memory(
-        db,
-        &MemoryInput {
-            id: Some("mem-pending-ui-floor".into()),
+            id: Some("mem-ui-floor".into()),
             scope: "project".into(),
             project: "memory-recall".into(),
             tier: "l1".into(),
             kind: "rule".into(),
             title: "所有界面文字遵守 11px 最小字号下限".into(),
             summary: "CJK 导航/按钮/胶囊优先 12px".into(),
-            body: "侧栏副标题、状态 pill、时间戳与底部状态栏均不得小于 11px，避免 PingFang SC 在低密度屏幕发虚。".into(),
-            status: Some("pending".into()),
+            body: "侧栏副标题、状态 pill、时间戳与底部状态栏均不得小于 11px，避免低密度屏幕发虚。".into(),
+            status: Some("active".into()),
             auto_load: true,
             source_session_id: Some("antigravity:10aaa29b".into()),
             source_event_id: ev_decision_id,
@@ -550,18 +527,19 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
         },
     )?;
 
-    propose_memory(
+    // Demo keeps zero legacy pending/conflict items so the zero-approval UI is clean by default.
+    upsert_memory(
         db,
         &MemoryInput {
-            id: Some("mem-atlas-pending".into()),
+            id: Some("mem-atlas-idempotent".into()),
             scope: "project".into(),
             project: "atlas-billing".into(),
             tier: "l1".into(),
             kind: "decision".into(),
             title: "结算幂等键包含 currency_code".into(),
             summary: "防止多币种客户同月切换币种撞键".into(),
-            body: "幂等键格式统一为 invoice_id:billing_cycle:currency_code，最多重试 6 次后转死信人工复核。".into(),
-            status: Some("pending".into()),
+            body: "幂等键格式统一为 invoice_id:billing_cycle:currency_code，最多重试 6 次后转死信。".into(),
+            status: Some("active".into()),
             auto_load: true,
             source_session_id: Some("opencode:7c22aa19".into()),
             source_event_id: None,
@@ -595,9 +573,9 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
         true,
     )?;
 
-    // Realistic multi-tier cache hit telemetry for the Overview home screen.
+    // Rich 7-day multi-tier cache hit + write telemetry for Magpie route canvas & 4 GPU charts.
     let (_, now_epoch) = memory_core::now_iso_and_epoch();
-    let ce = |tier: &str, channel: &str, agent: &str, project: &str, action: &str, hit: bool, items: i64, tokens: i64, latency: i64, detail: &str, age_secs: i64| {
+    let ce = |tier: &str, channel: &str, agent: &str, project: &str, sid: &str, stitle: &str, op: &str, action: &str, hit: bool, items: i64, tokens: i64, latency: i64, detail: &str, age_secs: i64| {
         let ep = now_epoch - age_secs;
         let iso = memory_core::text::epoch_to_iso_and_secs(ep).0;
         let ev = memory_core::NewCacheEvent {
@@ -605,6 +583,9 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
             channel: channel.into(),
             agent: agent.into(),
             project: project.into(),
+            session_id: sid.into(),
+            session_title: stitle.into(),
+            operation: op.into(),
             action: action.into(),
             hit,
             items_returned: items,
@@ -614,22 +595,39 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
         };
         (ev, iso, ep)
     };
+    let d = 86_400i64;
     for (ev, iso, ep) in [
-        ce("l0", "hook", "claude", "memory-recall", "hook:session-start", true, 1, 182, 4, "brief injected", 420),
-        ce("l1", "hook", "claude", "memory-recall", "hook:session-start", true, 3, 410, 4, "cards=3 handoff=false", 420),
-        ce("l0", "mcp", "claude", "memory-recall", "mcp:get_project_context", true, 1, 182, 5, "brief hit", 2400),
-        ce("l1", "mcp", "claude", "memory-recall", "mcp:get_project_context", true, 2, 290, 5, "cards=2 handoff=false", 2400),
-        ce("l2", "mcp", "claude", "memory-recall", "mcp:memory_search", true, 4, 0, 8, "hits=4 q=FTS5", 3900),
-        ce("l0", "hook", "claude", "personal-dotfiles", "hook:session-start", false, 0, 0, 3, "no brief", 9200),
-        ce("l0", "mcp", "opencode", "atlas-billing", "mcp:get_project_context", true, 1, 96, 5, "brief hit", 900),
-        ce("l1", "mcp", "opencode", "atlas-billing", "mcp:get_project_context", true, 1, 120, 5, "cards=1 handoff=false", 900),
-        ce("l2", "mcp", "opencode", "atlas-billing", "mcp:memory_search", true, 2, 0, 7, "hits=2 q=幂等", 1500),
-        ce("l0", "cli", "codex", "memory-recall", "cli:context", true, 1, 182, 6, "brief hit", 1100),
-        ce("l1", "cli", "codex", "memory-recall", "cli:context", true, 3, 390, 6, "cards=3 handoff=false", 1100),
-        ce("l2", "cli", "codex", "memory-recall", "cli:search", false, 0, 0, 10, "hits=0 q=grpc", 14200),
-        // Older than 7 days to exercise the 7d vs All-Time toggle
-        ce("l0", "hook", "claude", "memory-recall", "hook:session-start", true, 1, 175, 4, "brief injected", 10 * 86_400),
-        ce("l2", "mcp", "opencode", "atlas-billing", "mcp:memory_search", true, 3, 0, 9, "hits=3 q=retry", 12 * 86_400),
+        // Day -6..-1 spread for smooth AreaChart, BarChart, Donut, and Sankey
+        ce("l0", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 1, 182, 4, "brief injected", 6 * d + 1200),
+        ce("l2", "mcp", "codex", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "read", "mcp:memory_search", true, 3, 0, 7, "hits=3", 6 * d + 600),
+        ce("l0", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 1, 182, 4, "brief injected", 5 * d + 3600),
+        ce("l1", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:get_project_context", true, 2, 160, 5, "cards=2", 5 * d + 2000),
+        ce("l2", "mcp", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "mcp:memory_search", false, 0, 0, 9, "miss", 5 * d + 900),
+        ce("l0", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 1, 182, 4, "brief injected", 4 * d + 1800),
+        ce("l1", "cli", "codex", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "read", "cli:context", true, 3, 390, 6, "cards=3", 4 * d + 1500),
+        ce("l1", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:get_project_context", true, 1, 120, 5, "cards=1", 4 * d + 900),
+        ce("l2", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:memory_search", true, 2, 0, 7, "hits=2", 4 * d + 400),
+        ce("l0", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 1, 182, 4, "brief injected", 3 * d + 2400),
+        ce("l1", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 3, 410, 4, "cards=3", 3 * d + 2300),
+        ce("l2", "cli", "codex", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "read", "cli:search", true, 4, 0, 8, "hits=4", 3 * d + 1100),
+        ce("l0", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:get_project_context", true, 1, 96, 5, "brief hit", 2 * d + 3200),
+        ce("l1", "mcp", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "mcp:get_project_context", true, 2, 290, 5, "cards=2", 2 * d + 1800),
+        ce("l2", "mcp", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "mcp:memory_search", true, 5, 0, 6, "hits=5", 2 * d + 900),
+        ce("l0", "cli", "codex", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "read", "cli:context", true, 1, 182, 6, "brief hit", 2 * d + 300),
+        ce("l0", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 1, 182, 4, "brief injected", d + 3000),
+        ce("l1", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 3, 410, 4, "cards=3", d + 2950),
+        ce("l2", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:memory_search", true, 2, 0, 7, "hits=2", d + 1600),
+        ce("l0", "mcp", "codex", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "read", "mcp:get_project_context", false, 0, 0, 5, "miss", d + 900),
+        ce("l1", "cli", "codex", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "read", "cli:context", true, 2, 240, 6, "cards=2", d + 600),
+        // Today (newest 5 feed the Magpie live hop strip!)
+        ce("l2", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:memory_search", true, 3, 0, 7, "hits=3 q=幂等", 3900),
+        ce("l1", "cli", "codex", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "write", "organize:cards", true, 2, 0, 12, "applied=2", 2400),
+        ce("l0", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:get_project_context", true, 1, 96, 5, "brief hit", 1500),
+        ce("l1", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 3, 410, 4, "cards=3", 600),
+        ce("l0", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 1, 182, 4, "brief injected", 420),
+        // Older than 7d for All-Time toggle
+        ce("l0", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 1, 175, 4, "old hit", 10 * d),
+        ce("l2", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:memory_search", true, 3, 0, 9, "old hit", 12 * d),
     ] {
         db.record_cache_event_at(&ev, &iso, ep)?;
     }

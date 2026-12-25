@@ -42,6 +42,7 @@ pub enum TransferMode {
 pub enum ProjectTab {
     Context,
     Handoff,
+    #[allow(dead_code)]
     Review,
 }
 
@@ -55,6 +56,7 @@ pub enum ProjectPickerTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewScope {
     CurrentProject,
+    #[allow(dead_code)]
     AllProjects,
 }
 
@@ -119,6 +121,7 @@ pub struct Snapshot {
     pub recent_organize_runs: Vec<OrganizeRunRecord>,
     pub daily_organize_usage: DailyOrganizeUsage,
     pub cache_telemetry: CacheTelemetrySummary,
+    #[allow(dead_code)]
     pub active_project_static_synced: bool,
 }
 
@@ -258,7 +261,7 @@ pub fn parse_initial_view(s: &str) -> InitialViewConfig {
         }
         "project-review" => {
             cfg.view = ActiveView::Project;
-            cfg.project_tab = Some(ProjectTab::Review);
+            cfg.project_tab = Some(ProjectTab::Context);
         }
         "connect" | "connect-default" => {
             cfg.view = ActiveView::Connect;
@@ -675,38 +678,38 @@ pub fn build_palette_items(
     let q = query.trim().to_lowercase();
     let actions = vec![
         PaletteItem {
-            label: "前往缓存总览（多级缓存与命中）".into(),
-            subtitle: "查看 L0/L1/L2 生效状态、Agent 覆盖与真实调用命中".into(),
+            label: "打开实时总览（喜鹊路由与图表）".into(),
+            subtitle: "查看实时流转动画、7 天趋势、Agent 对比与后台自治动态".into(),
             group: "快速操作",
             action: PaletteAction::SwitchView(ActiveView::Overview),
         },
         PaletteItem {
-            label: "前往 Agent 接入中心".into(),
-            subtitle: "配置 MCP、CLI Skill 与会话 Hooks".into(),
+            label: "连接 Agent".into(),
+            subtitle: "配置 MCP、CLI Skill 与开场 Hook".into(),
             group: "快速操作",
             action: PaletteAction::SwitchView(ActiveView::Connect),
         },
         PaletteItem {
-            label: "带到其他 Agent 继续".into(),
-            subtitle: "原生会话迁移或生成精选续聊交接稿".into(),
+            label: "带到其他 Agent 续作交接".into(),
+            subtitle: "原生会话迁移或生成精选交接稿".into(),
             group: "快速操作",
             action: PaletteAction::OpenTransfer,
         },
         PaletteItem {
-            label: "打开项目记忆与接力台".into(),
-            subtitle: "查看自动装载预览与跨 Agent 动态".into(),
+            label: "抽检记忆缓存".into(),
+            subtitle: "查看热缓存简报、生效记忆条目与交接记录".into(),
+            group: "快速操作",
+            action: PaletteAction::OpenProjectTab(ProjectTab::Context),
+        },
+        PaletteItem {
+            label: "查看交接记录".into(),
+            subtitle: "跨 Agent 会话交接工作台".into(),
             group: "快速操作",
             action: PaletteAction::OpenProjectTab(ProjectTab::Handoff),
         },
         PaletteItem {
-            label: "处理待审提议与冲突".into(),
-            subtitle: "裁决冲突、复核过期记忆与新提议".into(),
-            group: "快速操作",
-            action: PaletteAction::OpenProjectTab(ProjectTab::Review),
-        },
-        PaletteItem {
-            label: "立即增量同步全部本地来源".into(),
-            subtitle: "重新扫描本地历史（幂等无重复）".into(),
+            label: "立即同步本地来源".into(),
+            subtitle: "增量扫描各 Agent 本地对话（幂等无重复）".into(),
             group: "快速操作",
             action: PaletteAction::RunSync,
         },
