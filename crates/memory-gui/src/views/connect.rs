@@ -70,7 +70,7 @@ pub fn render_connect_view(
             PillTone::Accent,
         ));
 
-    let list_w = if compact { px(224.) } else { px(280.) };
+    let list_w = if compact { px(214.) } else { px(280.) };
     let mut agent_list = v_flex()
         .id("connect-list-scroll")
         .w(list_w)

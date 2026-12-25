@@ -30,7 +30,7 @@ pub fn render_conversations_view(
         root = root.child(render_onboarding_bar(app, short, cx));
     }
 
-    let list_width = if compact { px(236.) } else { px(304.) };
+    let list_width = if compact { px(222.) } else { px(304.) };
 
     root.child(
         h_flex()
@@ -376,7 +376,7 @@ fn render_session_list_col(
 
     v_flex()
         .w(width)
-        .min_w(px(236.))
+        .min_w(px(216.))
         .h_full()
         .min_h_0()
         .flex_shrink_0()
@@ -462,17 +462,25 @@ fn render_reader_col(
                 .gap(px(4.))
                 .child(title_row)
                 .child(
-                    div()
+                    h_flex()
+                        .w_full()
                         .min_w_0()
-                        .truncate()
+                        .items_center()
+                        .gap(px(4.))
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_MONO_META))
                         .text_color(rgb(INK_MUTED))
-                        .child(format!(
-                            "{path_label} · {} {}",
-                            short_date(&sess.last_ts),
-                            short_hhmm(&sess.last_ts)
-                        )),
+                        .child(div().min_w_0().flex_shrink(1.0).truncate().child(path_label))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .child(format!(
+                                    "· {} {}",
+                                    short_date(&sess.last_ts),
+                                    short_hhmm(&sess.last_ts)
+                                )),
+                        ),
                 ),
         )
         .child(

@@ -108,6 +108,7 @@ pub struct MemoryRecallApp {
     pub sql_query_input: Entity<InputState>,
     pub palette_input: Entity<InputState>,
     pub focus_handle: FocusHandle,
+    pub settings_scroll_handle: ScrollHandle,
     _subscriptions: Vec<Subscription>,
     _watcher: Option<MemoryWatcher>,
     brief_synced_project: String,
@@ -355,6 +356,7 @@ impl MemoryRecallApp {
             sql_query_input,
             palette_input,
             focus_handle: cx.focus_handle(),
+            settings_scroll_handle: ScrollHandle::new(),
             _subscriptions: subs,
             _watcher: watcher,
             brief_synced_project: initial_project,
@@ -366,17 +368,23 @@ impl MemoryRecallApp {
                 app.active_view = ActiveView::Settings;
                 app.dev_inspector_open = true;
                 app.dev_tab = DevTab::Tiers;
+                app.settings_scroll_handle.scroll_to_bottom();
             }
             "settings-mcp" => {
                 app.active_view = ActiveView::Settings;
                 app.dev_inspector_open = true;
                 app.dev_tab = DevTab::Mcp;
+                app.settings_scroll_handle.scroll_to_bottom();
             }
             "settings-sql-reject" => {
                 app.active_view = ActiveView::Settings;
                 app.dev_inspector_open = true;
                 app.dev_tab = DevTab::Sql;
                 app.test_sql_write_rejection(window, cx);
+                app.settings_scroll_handle.scroll_to_bottom();
+            }
+            "settings-dev" | "dev" => {
+                app.settings_scroll_handle.scroll_to_bottom();
             }
             _ => {}
         }

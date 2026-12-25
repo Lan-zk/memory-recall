@@ -291,7 +291,7 @@ pub fn compose_relay_draft(
         for (sess, ev) in matched {
             if include_citations {
                 lines.push(format!(
-                    "[{} · {} · 事件 #{}]",
+                    "[{} · {} · 第 {} 条]",
                     crate::theme::agent_short_name(&sess.source),
                     short_date(&ev.ts),
                     ev.id

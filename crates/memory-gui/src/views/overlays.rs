@@ -382,7 +382,7 @@ pub fn open_remember_modal(
             );
 
         let prov = if !session_id.is_empty() && event_id > 0 {
-            format!("来源：{source_agent} · 会话 {session_id} · 事件 #{event_id}")
+            format!("来源：{source_agent} · 会话 {session_id} · 第 {event_id} 条")
         } else {
             format!("来源：手动添加到项目 {default_project}")
         };

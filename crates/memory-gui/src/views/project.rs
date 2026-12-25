@@ -380,7 +380,7 @@ fn render_context_tab(
 
             let jump_btn: AnyElement = if let Some(sid) = jump_sid {
                 let lbl = if let Some(eid) = jump_eid {
-                    format!("出处 #{eid}")
+                    format!("出处 第 {eid} 条")
                 } else {
                     "查看原话".to_string()
                 };
@@ -609,7 +609,7 @@ fn render_handoff_tab(
                                     .text_size(px(FONT_MONO_META))
                                     .text_color(rgb(if picked { INDIGO_META } else { INK_MUTED }))
                                     .child(format!(
-                                        "{} · #{ev_id}",
+                                        "{} · 第 {ev_id} 条",
                                         crate::state::short_date(&ev.ts)
                                     )),
                             )

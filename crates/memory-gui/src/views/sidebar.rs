@@ -30,8 +30,8 @@ fn nav_row(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(8.))
-        .px(px(9.))
+        .gap(px(6.))
+        .px(px(8.))
         .py(px(6.5))
         .rounded(px(8.))
         .border_1()
@@ -94,7 +94,7 @@ pub fn render_sidebar(
     compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    let width = if compact { px(202.) } else { px(224.) };
+    let width = if compact { px(218.) } else { px(224.) };
     let top_pad = if cfg!(target_os = "macos") {
         px(36.)
     } else {

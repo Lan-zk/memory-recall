@@ -29,7 +29,7 @@ pub fn render_settings_view(
     let header = h_flex()
         .w_full()
         .px(px(18.))
-        .py(px(12.))
+        .py(px(10.))
         .bg(rgb(BG_SOFT))
         .border_b_1()
         .border_color(rgb(BORDER))
@@ -76,12 +76,12 @@ pub fn render_settings_view(
     let privacy_card = render_privacy_card(app, cx);
     let backup_card = render_backup_card(app, cx);
     let split_row = if compact {
-        v_flex().w_full().gap(px(12.)).child(privacy_card).child(backup_card)
+        v_flex().w_full().gap(px(10.)).child(privacy_card).child(backup_card)
     } else {
         h_flex()
             .w_full()
             .items_stretch()
-            .gap(px(12.))
+            .gap(px(10.))
             .child(privacy_card)
             .child(backup_card)
     };
@@ -99,10 +99,11 @@ pub fn render_settings_view(
                 .flex_1()
                 .min_h_0()
                 .px(px(18.))
-                .py(px(14.))
-                .pb(px(24.))
-                .gap(px(12.))
-                .overflow_y_scrollbar()
+                .py(px(10.))
+                .pb(px(16.))
+                .gap(px(10.))
+                .overflow_y_scroll()
+                .track_scroll(&app.settings_scroll_handle)
                 .child(adapters_card)
                 .child(custom_import_card)
                 .child(split_row)
@@ -130,6 +131,7 @@ fn render_adapters_card(
         let cell = tonal_well()
             .flex_1()
             .min_w(px(180.))
+            .p(px(8.))
             .child(
                 h_flex()
                     .items_center()
@@ -193,7 +195,8 @@ fn render_adapters_card(
     }
 
     card_surface()
-        .gap(px(10.))
+        .p(px(11.))
+        .gap(px(8.))
         .child(
             h_flex()
                 .items_center()
@@ -292,7 +295,8 @@ fn render_custom_source_card(
     }
 
     card_surface()
-        .gap(px(9.))
+        .p(px(11.))
+        .gap(px(7.))
         .child(
             div()
                 .text_size(px(FONT_CARD_TITLE))
@@ -342,7 +346,8 @@ fn render_privacy_card(
     card_surface()
         .flex_1()
         .min_w(px(260.))
-        .gap(px(10.))
+        .p(px(11.))
+        .gap(px(7.))
         .child(
             div()
                 .text_size(px(FONT_CARD_TITLE))
@@ -405,7 +410,8 @@ fn render_backup_card(
     card_surface()
         .flex_1()
         .min_w(px(260.))
-        .gap(px(10.))
+        .p(px(11.))
+        .gap(px(7.))
         .child(
             div()
                 .text_size(px(FONT_CARD_TITLE))
@@ -489,8 +495,11 @@ fn render_dev_inspector_card(
         .hover(|s| s.bg(rgb(BG_HOVER)))
         .on_click(cx.listener(|this, _, _, cx| {
             this.dev_inspector_open = !this.dev_inspector_open;
-            if this.dev_inspector_open && this.sql_result.is_none() && this.sql_error.is_none() {
-                this.run_readonly_sql(cx);
+            if this.dev_inspector_open {
+                if this.sql_result.is_none() && this.sql_error.is_none() {
+                    this.run_readonly_sql(cx);
+                }
+                this.settings_scroll_handle.scroll_to_bottom();
             }
             cx.notify();
         }))
@@ -539,11 +548,11 @@ fn render_dev_inspector_card(
     let content = v_flex()
         .w_full()
         .min_w_0()
-        .pt(px(12.))
-        .mt(px(8.))
+        .pt(px(9.))
+        .mt(px(6.))
         .border_t_1()
         .border_color(rgb(BORDER_SOFT))
-        .gap(px(12.))
+        .gap(px(9.))
         .child(
             h_flex().w_full().child(
                 TabBar::new("dev-inspector-tabs")
@@ -572,7 +581,7 @@ fn render_dev_inspector_card(
         )
         .child(div().w_full().min_w_0().child(panel_body));
 
-    card_surface().w_full().child(
+    card_surface().p(px(11.)).w_full().child(
         Collapsible::new()
             .w_full()
             .open(open)
