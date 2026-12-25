@@ -1,0 +1,444 @@
+use clap::{Arg, ArgAction, Command};
+
+pub fn build_cli() -> Command {
+    Command::new("mrecall")
+        .about("Cross-agent local conversation archive, project memory, handoff, and MCP server")
+        .version(env!("CARGO_PKG_VERSION"))
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .arg(
+            Arg::new("home")
+                .long("home")
+                .value_name("PATH")
+                .global(true)
+                .help("Override MEMORY_RECALL_HOME directory (default: ~/.memory-recall)"),
+        )
+        .arg(
+            Arg::new("project")
+                .long("project")
+                .short('p')
+                .value_name("PATH_OR_NAME")
+                .global(true)
+                .help("Project path or name scope (used by context, search, memory, mcp, etc.)"),
+        )
+        .arg(
+            Arg::new("json")
+                .long("json")
+                .global(true)
+                .action(ArgAction::SetTrue)
+                .help("Emit structured JSON output"),
+        )
+        .subcommand(
+            Command::new("sync")
+                .about("Run incremental watermark sync across agent session stores")
+                .arg(
+                    Arg::new("source")
+                        .long("source")
+                        .value_name("SOURCE")
+                        .help("Sync only one source (claude, codex, dsh, opencode, antigravity, zcode)"),
+                ),
+        )
+        .subcommand(
+            Command::new("watch")
+                .about("Watch agent session directories and sync incrementally on changes")
+                .arg(
+                    Arg::new("debounce-ms")
+                        .long("debounce-ms")
+                        .value_name("MS")
+                        .value_parser(clap::value_parser!(u64))
+                        .default_value("800")
+                        .help("Debounce interval in milliseconds"),
+                ),
+        )
+        .subcommand(Command::new("discover").about("Discover local agent session roots and connect status"))
+        .subcommand(
+            Command::new("register")
+                .about("Register a custom JSON/JSONL session source")
+                .arg(Arg::new("name").long("name").required(true).value_name("NAME"))
+                .arg(Arg::new("path").long("path").required(true).value_name("PATH"))
+                .arg(
+                    Arg::new("format")
+                        .long("format")
+                        .value_name("FORMAT")
+                        .default_value("jsonl")
+                        .value_parser(["jsonl", "json"]),
+                )
+                .arg(
+                    Arg::new("sync")
+                        .long("sync")
+                        .action(ArgAction::SetTrue)
+                        .help("Immediately sync the registered source"),
+                ),
+        )
+        .subcommand(
+            Command::new("import")
+                .about("Import a generic JSON/JSONL file or directory")
+                .arg(Arg::new("path").required(true).value_name("PATH"))
+                .arg(
+                    Arg::new("source")
+                        .long("source")
+                        .value_name("LABEL")
+                        .default_value("generic"),
+                ),
+        )
+        .subcommand(
+            Command::new("save")
+                .about("Manually capture a single conversation turn into the archive")
+                .arg(
+                    Arg::new("content")
+                        .long("content")
+                        .short('c')
+                        .value_name("TEXT")
+                        .help("Turn content (omit or pass '-' to read from stdin)"),
+                )
+                .arg(
+                    Arg::new("role")
+                        .long("role")
+                        .value_name("ROLE")
+                        .default_value("user"),
+                )
+                .arg(Arg::new("session-id").long("session-id").value_name("ID"))
+                .arg(Arg::new("title").long("title").value_name("TITLE"))
+                .arg(
+                    Arg::new("source")
+                        .long("source")
+                        .value_name("SOURCE")
+                        .default_value("manual"),
+                ),
+        )
+        .subcommand(
+            Command::new("search")
+                .about("Full-text BM25 search across archived conversations (CJK + EN)")
+                .arg(Arg::new("query").required(true).value_name("QUERY"))
+                .arg(Arg::new("source").long("source").value_name("SOURCE"))
+                .arg(Arg::new("role").long("role").value_name("ROLE"))
+                .arg(
+                    Arg::new("limit")
+                        .long("limit")
+                        .short('n')
+                        .value_name("N")
+                        .value_parser(clap::value_parser!(usize))
+                        .default_value("20"),
+                )
+                .arg(
+                    Arg::new("include-private")
+                        .long("include-private")
+                        .action(ArgAction::SetTrue),
+                ),
+        )
+        .subcommand(Command::new("overview").about("Show archive stats, sources, projects, and recent sessions"))
+        .subcommand(
+            Command::new("session")
+                .about("Inspect a session's turns or list recent sessions")
+                .args_conflicts_with_subcommands(true)
+                .arg(Arg::new("session_id").value_name("SESSION_ID"))
+                .arg(Arg::new("query").long("query").value_name("FILTER"))
+                .arg(
+                    Arg::new("offset")
+                        .long("offset")
+                        .value_parser(clap::value_parser!(usize))
+                        .default_value("0"),
+                )
+                .arg(
+                    Arg::new("limit")
+                        .long("limit")
+                        .short('n')
+                        .value_parser(clap::value_parser!(usize))
+                        .default_value("100"),
+                )
+                .arg(Arg::new("star").long("star").action(ArgAction::SetTrue))
+                .arg(Arg::new("unstar").long("unstar").action(ArgAction::SetTrue))
+                .arg(Arg::new("private").long("private").action(ArgAction::SetTrue))
+                .arg(Arg::new("public").long("public").action(ArgAction::SetTrue))
+                .arg(Arg::new("tags").long("tags").value_name("TAG1,TAG2"))
+                .subcommand(
+                    Command::new("list")
+                        .about("List recent sessions")
+                        .arg(Arg::new("source").long("source").value_name("SOURCE"))
+                        .arg(Arg::new("starred").long("starred").action(ArgAction::SetTrue))
+                        .arg(Arg::new("query").long("query").value_name("QUERY"))
+                        .arg(
+                            Arg::new("include-private")
+                                .long("include-private")
+                                .action(ArgAction::SetTrue),
+                        )
+                        .arg(
+                            Arg::new("limit")
+                                .long("limit")
+                                .short('n')
+                                .value_parser(clap::value_parser!(usize))
+                                .default_value("20"),
+                        ),
+                ),
+        )
+        .subcommand(
+            Command::new("handoff")
+                .about("Build or save a selective redacted handoff draft")
+                .args_conflicts_with_subcommands(true)
+                .arg(Arg::new("target").long("target").value_name("AGENT"))
+                .arg(Arg::new("title").long("title").value_name("TITLE"))
+                .arg(Arg::new("sessions").long("sessions").value_name("ID1,ID2"))
+                .arg(Arg::new("events").long("events").value_name("E1,E2"))
+                .arg(Arg::new("memories").long("memories").value_name("M1,M2"))
+                .arg(Arg::new("next-steps").long("next-steps").value_name("TEXT"))
+                .arg(
+                    Arg::new("open-questions")
+                        .long("open-questions")
+                        .action(ArgAction::SetTrue),
+                )
+                .arg(Arg::new("save").long("save").action(ArgAction::SetTrue))
+                .arg(Arg::new("active").long("active").action(ArgAction::SetTrue))
+                .arg(Arg::new("write-repo").long("write-repo").value_name("DIR"))
+                .subcommand(Command::new("list").about("List saved handoffs")),
+        )
+        .subcommand(
+            Command::new("transfer")
+                .about("Preview (dry-run) or execute native session migration to another agent")
+                .arg(Arg::new("session_id").required(true).value_name("SESSION_ID"))
+                .arg(Arg::new("to").long("to").required(true).value_name("AGENT"))
+                .arg(Arg::new("events").long("events").value_name("E1,E2"))
+                .arg(Arg::new("force-new").long("force-new").action(ArgAction::SetTrue))
+                .arg(
+                    Arg::new("allow-experimental")
+                        .long("allow-experimental")
+                        .action(ArgAction::SetTrue),
+                )
+                .arg(
+                    Arg::new("execute")
+                        .long("execute")
+                        .action(ArgAction::SetTrue)
+                        .help("Perform migration with backup & redaction (default is dry-run)"),
+                ),
+        )
+        .subcommand(
+            Command::new("context")
+                .about("Print auto-loaded project context (global prefs, L0, active handoff, L1 cards)")
+                .arg(
+                    Arg::new("budget")
+                        .long("budget")
+                        .value_name("TOKENS")
+                        .value_parser(clap::value_parser!(usize)),
+                ),
+        )
+        .subcommand(
+            Command::new("memory")
+                .about("Manage L0/L1 curated project and global memory cards")
+                .subcommand_required(true)
+                .subcommand(
+                    Command::new("list")
+                        .about("List memory cards")
+                        .arg(Arg::new("scope").long("scope").value_name("project|global"))
+                        .arg(Arg::new("tier").long("tier").value_name("l0|l1"))
+                        .arg(
+                            Arg::new("status")
+                                .long("status")
+                                .value_name("active|pending|conflict|stale|archived"),
+                        ),
+                )
+                .subcommand(
+                    Command::new("add")
+                        .about("Upsert a memory card directly")
+                        .arg(Arg::new("title").long("title").required(true))
+                        .arg(Arg::new("body").long("body").required(true))
+                        .arg(Arg::new("id").long("id"))
+                        .arg(Arg::new("scope").long("scope").default_value("project"))
+                        .arg(Arg::new("tier").long("tier").default_value("l1"))
+                        .arg(Arg::new("kind").long("kind").default_value("decision"))
+                        .arg(Arg::new("summary").long("summary").default_value(""))
+                        .arg(Arg::new("status").long("status").default_value("active"))
+                        .arg(Arg::new("auto-load").long("auto-load").action(ArgAction::SetTrue))
+                        .arg(Arg::new("source-session").long("source-session"))
+                        .arg(
+                            Arg::new("source-event")
+                                .long("source-event")
+                                .value_parser(clap::value_parser!(i64)),
+                        )
+                        .arg(Arg::new("source-agent").long("source-agent")),
+                )
+                .subcommand(
+                    Command::new("propose")
+                        .about("Propose a memory card with overlap conflict detection")
+                        .arg(Arg::new("title").long("title").required(true))
+                        .arg(Arg::new("body").long("body").required(true))
+                        .arg(Arg::new("scope").long("scope").default_value("project"))
+                        .arg(Arg::new("tier").long("tier").default_value("l1"))
+                        .arg(Arg::new("kind").long("kind").default_value("decision"))
+                        .arg(Arg::new("summary").long("summary").default_value(""))
+                        .arg(Arg::new("auto-load").long("auto-load").action(ArgAction::SetTrue))
+                        .arg(Arg::new("source-session").long("source-session"))
+                        .arg(
+                            Arg::new("source-event")
+                                .long("source-event")
+                                .value_parser(clap::value_parser!(i64)),
+                        )
+                        .arg(Arg::new("source-agent").long("source-agent")),
+                )
+                .subcommand(
+                    Command::new("approve")
+                        .about("Approve a pending memory proposal")
+                        .arg(Arg::new("id").required(true)),
+                )
+                .subcommand(
+                    Command::new("resolve")
+                        .about("Resolve a conflicting memory proposal")
+                        .arg(Arg::new("id").required(true))
+                        .arg(
+                            Arg::new("action")
+                                .long("action")
+                                .required(true)
+                                .value_parser(["keep_existing", "replace", "merge"]),
+                        )
+                        .arg(Arg::new("merged-body").long("merged-body")),
+                )
+                .subcommand(
+                    Command::new("invalidate")
+                        .about("Mark a memory card as stale")
+                        .arg(Arg::new("id").required(true)),
+                )
+                .subcommand(
+                    Command::new("archive")
+                        .about("Archive a memory card")
+                        .arg(Arg::new("id").required(true)),
+                )
+                .subcommand(
+                    Command::new("delete")
+                        .about("Delete a memory card permanently")
+                        .arg(Arg::new("id").required(true)),
+                )
+                .subcommand(Command::new("l0-read").about("Read the active L0 brief for a project"))
+                .subcommand(
+                    Command::new("l0-write")
+                        .about("Write or update the active L0 brief for a project")
+                        .arg(Arg::new("body").long("body").required(true))
+                        .arg(Arg::new("source-agent").long("source-agent")),
+                )
+                .subcommand(
+                    Command::new("l1-read")
+                        .about("Read L1 memory cards for a project or single ID")
+                        .arg(Arg::new("id").long("id"))
+                        .arg(Arg::new("scope").long("scope"))
+                        .arg(Arg::new("status").long("status").default_value("active")),
+                )
+                .subcommand(
+                    Command::new("l1-write")
+                        .about("Write or update an L1 memory card directly")
+                        .arg(Arg::new("id").long("id"))
+                        .arg(Arg::new("title").long("title").required(true))
+                        .arg(Arg::new("body").long("body").required(true))
+                        .arg(Arg::new("scope").long("scope").default_value("project"))
+                        .arg(Arg::new("kind").long("kind").default_value("decision"))
+                        .arg(Arg::new("summary").long("summary").default_value(""))
+                        .arg(Arg::new("status").long("status").default_value("active"))
+                        .arg(Arg::new("auto-load").long("auto-load").action(ArgAction::SetTrue))
+                        .arg(Arg::new("source-session").long("source-session"))
+                        .arg(
+                            Arg::new("source-event")
+                                .long("source-event")
+                                .value_parser(clap::value_parser!(i64)),
+                        )
+                        .arg(Arg::new("source-agent").long("source-agent")),
+                ),
+        )
+        .subcommand(Command::new("describe").about("Describe database schema and archive counts"))
+        .subcommand(
+            Command::new("sql")
+                .about("Run a read-only SELECT/WITH/EXPLAIN SQL query against memory.db")
+                .arg(Arg::new("query").required(true).value_name("SQL"))
+                .arg(
+                    Arg::new("limit")
+                        .long("limit")
+                        .value_parser(clap::value_parser!(usize)),
+                ),
+        )
+        .subcommand(
+            Command::new("sync-md")
+                .about("Export project memory into <repo>/.ai-memory/ Markdown files (with backup & redaction)")
+                .arg(Arg::new("repo").long("repo").value_name("DIR")),
+        )
+        .subcommand(
+            Command::new("connect")
+                .about("Detect agents, preview/apply MCP patches, test MCP binary, install Skill, manage hooks")
+                .subcommand_required(true)
+                .subcommand(Command::new("detect").about("Detect installed coding agents and configuration state"))
+                .subcommand(
+                    Command::new("diff")
+                        .about("Preview unified diff for an agent MCP config patch")
+                        .arg(Arg::new("agent").long("agent").required(true))
+                        .arg(
+                            Arg::new("scope")
+                                .long("scope")
+                                .default_value("full")
+                                .value_parser(["full", "project"]),
+                        )
+                        .arg(Arg::new("project-dir").long("project-dir"))
+                        .arg(Arg::new("binary").long("binary")),
+                )
+                .subcommand(
+                    Command::new("apply")
+                        .about("Back up and atomically apply an agent MCP config patch")
+                        .arg(Arg::new("agent").long("agent").required(true))
+                        .arg(
+                            Arg::new("scope")
+                                .long("scope")
+                                .default_value("full")
+                                .value_parser(["full", "project"]),
+                        )
+                        .arg(Arg::new("project-dir").long("project-dir"))
+                        .arg(Arg::new("binary").long("binary")),
+                )
+                .subcommand(
+                    Command::new("test-mcp")
+                        .about("Spawn mrecall mcp and verify JSON-RPC initialize handshake")
+                        .arg(Arg::new("binary").long("binary"))
+                        .arg(
+                            Arg::new("timeout-ms")
+                                .long("timeout-ms")
+                                .value_parser(clap::value_parser!(u64))
+                                .default_value("3000"),
+                        ),
+                )
+                .subcommand(
+                    Command::new("install-skill")
+                        .about("Install memory-recall SKILL.md into an agent's skills directory")
+                        .arg(Arg::new("agent").long("agent").required(true))
+                        .arg(Arg::new("skill").long("skill").value_name("SKILL_MD_PATH")),
+                )
+                .subcommand(
+                    Command::new("hooks")
+                        .about("Inspect or toggle agent lifecycle hooks")
+                        .subcommand(Command::new("list"))
+                        .subcommand(
+                            Command::new("enable")
+                                .arg(Arg::new("agent").long("agent").required(true)),
+                        )
+                        .subcommand(
+                            Command::new("disable")
+                                .arg(Arg::new("agent").long("agent").required(true)),
+                        ),
+                ),
+        )
+        .subcommand(
+            Command::new("hook")
+                .about("Agent lifecycle hook handlers (reads optional JSON payload on stdin)")
+                .subcommand_required(true)
+                .subcommand(Command::new("session-start").about("Load compact project context on session start"))
+                .subcommand(Command::new("stop").about("Run quiet incremental sync on session stop"))
+                .subcommand(Command::new("compact").about("Emit compact L0 + active handoff reminder on compaction")),
+        )
+        .subcommand(
+            Command::new("install-hooks")
+                .about("Install or remove memory-recall hooks without clobbering existing hooks")
+                .arg(
+                    Arg::new("agent")
+                        .long("agent")
+                        .default_value("all")
+                        .help("Agent name (claude, codex, zcode, or all)"),
+                )
+                .arg(
+                    Arg::new("disable")
+                        .long("disable")
+                        .action(ArgAction::SetTrue),
+                ),
+        )
+        .subcommand(Command::new("mcp").about("Run the stdio JSON-RPC 2.0 MCP server"))
+}

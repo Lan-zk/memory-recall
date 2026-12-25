@@ -1,3 +1,1195 @@
-fn main() {
-    println!("mrecall stub");
+mod cli;
+mod output;
+
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use clap::ArgMatches;
+use memory_core::adapters::generic::{import_generic_file, save_turn, sync_generic_path};
+use memory_core::{
+    apply_mcp_patch, approve_memory, archive_memory, build_handoff_draft, delete_memory,
+    describe_schema, detect_agents, execute_readonly_sql, get_memory, get_project_context,
+    install_skill, invalidate_memory, list_handoffs, list_hooks, list_memories,
+    migrate_session_native, preview_mcp_patch, project_name_from_path, propose_memory, read_l0,
+    redact_with_count, resolve_conflict, save_handoff, set_hook_enabled, sync_all,
+    sync_project_markdown, sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots,
+    ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome,
+    MemoryInput, MemoryWatcher, MigrationRequest, MigrationSupport, SaveHandoffRequest,
+    SearchQuery, SessionFilter, SourceKind, TargetRoots,
+};
+use memory_mcp::{run_stdio, McpScope};
+use serde_json::{json, Value};
+
+fn main() -> Result<()> {
+    let matches = cli::build_cli().get_matches();
+    let json_mode = matches.get_flag("json");
+    let home = match matches.get_one::<String>("home") {
+        Some(p) => MemoryHome::from_path(p),
+        None => MemoryHome::resolve()?,
+    };
+    let global_project = matches.get_one::<String>("project").map(|s| s.as_str());
+
+    match matches.subcommand() {
+        Some(("mcp", _)) => {
+            let scope = match global_project {
+                Some(p) => McpScope::from_project_arg(p),
+                None => McpScope::Archive,
+            };
+            run_stdio(&home, scope)?;
+        }
+        Some(("sync", sub)) => cmd_sync(&home, sub, json_mode)?,
+        Some(("watch", sub)) => cmd_watch(&home, sub)?,
+        Some(("discover", _)) => cmd_discover(json_mode)?,
+        Some(("register", sub)) => cmd_register(&home, sub, json_mode)?,
+        Some(("import", sub)) => cmd_import(&home, sub, json_mode)?,
+        Some(("save", sub)) => cmd_save(&home, global_project, sub, json_mode)?,
+        Some(("search", sub)) => cmd_search(&home, global_project, sub, json_mode)?,
+        Some(("overview", _)) => cmd_overview(&home, json_mode)?,
+        Some(("session", sub)) => cmd_session(&home, global_project, sub, json_mode)?,
+        Some(("handoff", sub)) => cmd_handoff(&home, global_project, sub, json_mode)?,
+        Some(("transfer", sub)) => cmd_transfer(&home, sub, json_mode)?,
+        Some(("context", sub)) => cmd_context(&home, global_project, sub, json_mode)?,
+        Some(("memory", sub)) => cmd_memory(&home, global_project, sub, json_mode)?,
+        Some(("describe", _)) => cmd_describe(&home, json_mode)?,
+        Some(("sql", sub)) => cmd_sql(&home, sub, json_mode)?,
+        Some(("sync-md", sub)) => cmd_sync_md(&home, global_project, sub, json_mode)?,
+        Some(("connect", sub)) => cmd_connect(&home, sub, json_mode)?,
+        Some(("hook", sub)) => cmd_hook(&home, global_project, sub)?,
+        Some(("install-hooks", sub)) => cmd_install_hooks(&home, sub, json_mode)?,
+        _ => unreachable!("subcommand_required is set"),
+    }
+    Ok(())
+}
+
+fn resolve_project_name(raw: Option<&str>) -> String {
+    if let Some(arg) = raw.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = Path::new(arg);
+        if p.exists() {
+            if let Ok(canon) = std::fs::canonicalize(p) {
+                return project_name_from_path(&canon.to_string_lossy());
+            }
+        }
+        return project_name_from_path(arg);
+    }
+    std::env::current_dir()
+        .map(|d| project_name_from_path(&d.to_string_lossy()))
+        .unwrap_or_else(|_| "general".to_string())
+}
+
+fn resolve_optional_project_name(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|arg| resolve_project_name(Some(arg)))
+}
+
+fn current_binary_path() -> String {
+    std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "mrecall".to_string())
+}
+
+fn read_text_or_stdin(opt: Option<&str>) -> Result<String> {
+    match opt {
+        Some("-") | None => {
+            let mut buf = String::new();
+            io::stdin().read_to_string(&mut buf)?;
+            Ok(buf)
+        }
+        Some(s) => Ok(s.to_string()),
+    }
+}
+
+fn parse_csv_strings(opt: Option<&String>) -> Vec<String> {
+    opt.map(|s| {
+        s.split(',')
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+fn parse_csv_i64(opt: Option<&String>) -> Result<Vec<i64>> {
+    let mut out = Vec::new();
+    for item in parse_csv_strings(opt) {
+        let val: i64 = item
+            .parse()
+            .with_context(|| format!("invalid event id: {item}"))?;
+        out.push(val);
+    }
+    Ok(out)
+}
+
+fn cmd_sync(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Result<()> {
+    let db = MemoryDb::open_home(home)?;
+    let cfg = home.load_config()?;
+    let roots = AdapterRoots::default_local();
+
+    if let Some(src_name) = sub.get_one::<String>("source") {
+        let kind = SourceKind::parse(src_name)
+            .with_context(|| format!("unknown source: {src_name}"))?;
+        let stats = sync_source(&db, &roots, kind, &cfg)?;
+        if json_mode {
+            output::print_json(&stats)?;
+        } else {
+            println!(
+                "Synced {}: scanned={} skipped={} +{} ignored={}",
+                stats.source,
+                stats.files_scanned,
+                stats.files_skipped,
+                stats.events_inserted,
+                stats.events_ignored
+            );
+            for w in &stats.warnings {
+                println!("  warn: {w}");
+            }
+        }
+        return Ok(());
+    }
+
+    let report = sync_all(&db, &roots, &cfg)?;
+    if json_mode {
+        output::print_json(&report)?;
+    } else {
+        output::print_sync_report(&report);
+    }
+    Ok(())
+}
+
+fn cmd_watch(home: &MemoryHome, sub: &ArgMatches) -> Result<()> {
+    let debounce_ms = *sub.get_one::<u64>("debounce-ms").unwrap_or(&800);
+    let roots = AdapterRoots::default_local();
+    let mut dirs = roots.watch_dirs();
+
+    let db = MemoryDb::open_home(home)?;
+    if let Ok(reg) = db.list_registered_sources() {
+        for r in reg {
+            let p = PathBuf::from(&r.path);
+            let dir = if p.is_file() {
+                p.parent().map(Path::to_path_buf).unwrap_or(p)
+            } else {
+                p
+            };
+            dirs.push(dir);
+        }
+    }
+    drop(db);
+
+    let home_clone = home.clone();
+    let roots_clone = roots.clone();
+    let watcher = MemoryWatcher::start(dirs, Duration::from_millis(debounce_ms), move |paths| {
+        if let (Ok(db), Ok(cfg)) = (MemoryDb::open_home(&home_clone), home_clone.load_config()) {
+            match sync_all(&db, &roots_clone, &cfg) {
+                Ok(report) => {
+                    println!(
+                        "[watch] {} path(s) changed -> +{} inserted, {} ignored",
+                        paths.len(),
+                        report.total_inserted,
+                        report.total_ignored
+                    );
+                }
+                Err(e) => eprintln!("[watch] sync error: {e}"),
+            }
+        }
+    })?;
+
+    println!(
+        "Watching {} directorie(s) (debounce={}ms). Press Ctrl-C to stop.",
+        watcher.watched_dirs().len(),
+        debounce_ms
+    );
+    for d in watcher.watched_dirs() {
+        println!("  - {}", d.display());
+    }
+    loop {
+        std::thread::park();
+    }
+}
+
+fn cmd_discover(json_mode: bool) -> Result<()> {
+    let roots = AdapterRoots::default_local();
+    let home_paths = HomePaths::default_local();
+    let agents = detect_agents(&home_paths);
+    let entries = vec![
+        ("claude", &roots.claude_projects_dir),
+        ("codex", &roots.codex_sessions_dir),
+        ("dsh", &roots.dsh_sessions_dir),
+        ("opencode", &roots.opencode_db_path),
+        ("antigravity", &roots.antigravity_sessions_dir),
+        ("zcode", &roots.zcode_sessions_dir),
+    ];
+
+    let roots_info: Vec<Value> = entries
+        .into_iter()
+        .map(|(name, path)| {
+            json!({
+                "source": name,
+                "path": path.to_string_lossy(),
+                "exists": path.exists(),
+            })
+        })
+        .collect();
+
+    if json_mode {
+        output::print_json(&json!({ "roots": roots_info, "agents": agents }))?;
+    } else {
+        println!("Session Roots:");
+        for r in &roots_info {
+            println!(
+                "  {:<12} exists={:<5} {}",
+                r["source"].as_str().unwrap_or(""),
+                r["exists"].as_bool().unwrap_or(false),
+                r["path"].as_str().unwrap_or("")
+            );
+        }
+        println!("\nAgent Connect Status:");
+        output::print_agents(&agents);
+    }
+    Ok(())
+}
+
+fn cmd_register(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Result<()> {
+    let name = sub.get_one::<String>("name").unwrap();
+    let path = sub.get_one::<String>("path").unwrap();
+    let format = sub.get_one::<String>("format").unwrap();
+    let db = MemoryDb::open_home(home)?;
+    let rec = db.register_source(name, path, format)?;
+
+    let sync_stats = if sub.get_flag("sync") {
+        let st = sync_generic_path(&db, &rec.name, Path::new(&rec.path))?;
+        let _ = db.mark_registered_source_synced(&rec.id, st.events_inserted);
+        Some(st)
+    } else {
+        None
+    };
+
+    if json_mode {
+        output::print_json(&json!({ "registered": rec, "sync": sync_stats }))?;
+    } else {
+        println!("Registered source `{}` ({}) -> {}", rec.name, rec.format, rec.path);
+        if let Some(st) = sync_stats {
+            println!("  Synced: +{} inserted, {} ignored", st.events_inserted, st.events_ignored);
+        }
+    }
+    Ok(())
+}
+
+fn cmd_import(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Result<()> {
+    let path_str = sub.get_one::<String>("path").unwrap();
+    let source = sub.get_one::<String>("source").unwrap();
+    let path = Path::new(path_str);
+    let db = MemoryDb::open_home(home)?;
+
+    if path.is_file() {
+        let (inserted, ignored) = import_generic_file(&db, path, source)?;
+        if json_mode {
+            output::print_json(&json!({
+                "source": source,
+                "path": path_str,
+                "events_inserted": inserted,
+                "events_ignored": ignored,
+            }))?;
+        } else {
+            println!("Imported {path_str} as `{source}`: +{inserted} inserted, {ignored} ignored");
+        }
+    } else {
+        let stats = sync_generic_path(&db, source, path)?;
+        if json_mode {
+            output::print_json(&stats)?;
+        } else {
+            println!(
+                "Imported dir {path_str} as `{source}`: scanned={} +{} inserted, {} ignored",
+                stats.files_scanned, stats.events_inserted, stats.events_ignored
+            );
+            for w in &stats.warnings {
+                println!("  warn: {w}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cmd_save(
+    home: &MemoryHome,
+    global_project: Option<&str>,
+    sub: &ArgMatches,
+    json_mode: bool,
+) -> Result<()> {
+    let content = read_text_or_stdin(sub.get_one::<String>("content").map(String::as_str))?;
+    let role = sub.get_one::<String>("role").unwrap();
+    let source = sub.get_one::<String>("source").unwrap();
+    let session_id = sub.get_one::<String>("session-id").map(String::as_str).unwrap_or("");
+    let title = sub.get_one::<String>("title").map(String::as_str).unwrap_or("");
+    let project_path = global_project
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|d| d.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+    let project = resolve_project_name(global_project);
+
+    let db = MemoryDb::open_home(home)?;
+    let uid = save_turn(&db, source, session_id, &project, &project_path, title, role, &content)?;
+    if json_mode {
+        output::print_json(&json!({ "event_uid": uid, "project": project, "role": role }))?;
+    } else {
+        println!("Saved turn {uid} (project={project}, role={role})");
+    }
+    Ok(())
+}
+
+fn cmd_search(
+    home: &MemoryHome,
+    global_project: Option<&str>,
+    sub: &ArgMatches,
+    json_mode: bool,
+) -> Result<()> {
+    let query_text = sub.get_one::<String>("query").unwrap();
+    let q = SearchQuery {
+        text: query_text.to_string(),
+        source: sub.get_one::<String>("source").cloned(),
+        project: resolve_optional_project_name(global_project),
+        role: sub.get_one::<String>("role").cloned(),
+        include_private: sub.get_flag("include-private"),
+        limit: sub.get_one::<usize>("limit").copied(),
+        ..Default::default()
+    };
+    let db = MemoryDb::open_home(home)?;
+    let hits = db.search_events(&q)?;
+    if json_mode {
+        output::print_json(&hits)?;
+    } else {
+        output::print_search_hits(&hits);
+    }
+    Ok(())
+}
+
+fn cmd_overview(home: &MemoryHome, json_mode: bool) -> Result<()> {
+    let db = MemoryDb::open_home(home)?;
+    let stats = db.overview_stats()?;
+    let mut projects = db.list_projects()?;
+    projects.truncate(10);
+    let recent = db.list_sessions(&SessionFilter {
+        include_private: false,
+        limit: Some(10),
+        ..Default::default()
+    })?;
+    if json_mode {
+        output::print_json(&json!({
+            "stats": stats,
+            "top_projects": projects,
+            "recent_sessions": recent,
+        }))?;
+    } else {
+        output::print_overview(&stats, &projects, &recent);
+    }
+    Ok(())
+}
+
+fn cmd_session(
+    home: &MemoryHome,
+    global_project: Option<&str>,
+    sub: &ArgMatches,
+    json_mode: bool,
+) -> Result<()> {
+    let db = MemoryDb::open_home(home)?;
+    if let Some(("list", list_sub)) = sub.subcommand() {
+        let sessions = db.list_sessions(&SessionFilter {
+            source: list_sub.get_one::<String>("source").cloned(),
+            project: resolve_optional_project_name(global_project),
+            starred_only: list_sub.get_flag("starred"),
+            include_private: list_sub.get_flag("include-private"),
+            query: list_sub.get_one::<String>("query").cloned(),
+            limit: list_sub.get_one::<usize>("limit").copied(),
+            ..Default::default()
+        })?;
+        if json_mode {
+            output::print_json(&sessions)?;
+        } else {
+            output::print_session_list(&sessions);
+        }
+        return Ok(());
+    }
+
+    let Some(sid) = sub.get_one::<String>("session_id") else {
+        let sessions = db.list_sessions(&SessionFilter {
+            project: resolve_optional_project_name(global_project),
+            limit: Some(20),
+            ..Default::default()
+        })?;
+        if json_mode {
+            output::print_json(&sessions)?;
+        } else {
+            output::print_session_list(&sessions);
+        }
+        return Ok(());
+    };
+
+    let mut mutated = false;
+    if sub.get_flag("star") {
+        db.set_session_starred(sid, true)?;
+        mutated = true;
+    } else if sub.get_flag("unstar") {
+        db.set_session_starred(sid, false)?;
+        mutated = true;
+    }
+    if sub.get_flag("private") {
+        db.set_session_private(sid, true)?;
+        mutated = true;
+    } else if sub.get_flag("public") {
+        db.set_session_private(sid, false)?;
+        mutated = true;
+    }
+    if let Some(tags_raw) = sub.get_one::<String>("tags") {
+        let tags = parse_csv_strings(Some(tags_raw));
+        db.set_session_tags(sid, &tags)?;
+        mutated = true;
+    }
+
+    let mut detail = db
+        .get_session_detail(sid, 5000)?
+        .with_context(|| format!("session not found: {sid}"))?;
+    if let Some(q) = sub.get_one::<String>("query").map(|s| s.to_lowercase()) {
+        detail
+            .events
+            .retain(|e| e.content.to_lowercase().contains(&q) || e.raw_tool_summary.to_lowercase().contains(&q));
+    }
+    let total_matching = detail.events.len();
+    let offset = *sub.get_one::<usize>("offset").unwrap_or(&0);
+    let limit = *sub.get_one::<usize>("limit").unwrap_or(&100);
+    detail.events = detail.events.into_iter().skip(offset).take(limit).collect();
+
+    if json_mode {
+        output::print_json(&json!({
+            "mutated": mutated,
+            "total_matching": total_matching,
+            "offset": offset,
+            "detail": detail,
+        }))?;
+    } else {
+        output::print_session_detail(&detail, total_matching, offset);
+    }
+    Ok(())
+}
+
+fn cmd_handoff(
+    home: &MemoryHome,
+    global_project: Option<&str>,
+    sub: &ArgMatches,
+    json_mode: bool,
+) -> Result<()> {
+    let db = MemoryDb::open_home(home)?;
+    if let Some(("list", _)) = sub.subcommand() {
+        let proj = resolve_optional_project_name(global_project);
+        let handoffs = list_handoffs(&db, proj.as_deref())?;
+        if json_mode {
+            output::print_json(&handoffs)?;
+        } else {
+            output::print_handoffs(&handoffs);
+        }
+        return Ok(());
+    }
+
+    let target = sub
+        .get_one::<String>("target")
+        .context("--target <agent> is required (or use `mrecall handoff list`)")?;
+    let project = resolve_project_name(global_project);
+    let req = HandoffDraftRequest {
+        project,
+        title: sub.get_one::<String>("title").cloned(),
+        target_agent: target.to_string(),
+        session_ids: parse_csv_strings(sub.get_one::<String>("sessions")),
+        event_ids: parse_csv_i64(sub.get_one::<String>("events"))?,
+        memory_ids: parse_csv_strings(sub.get_one::<String>("memories")),
+        next_steps: sub.get_one::<String>("next-steps").cloned(),
+        include_open_questions: sub.get_flag("open-questions"),
+    };
+    let draft = build_handoff_draft(&db, &req)?;
+
+    if sub.get_flag("save") || sub.get_flag("active") || sub.get_one::<String>("write-repo").is_some() {
+        let saved = save_handoff(
+            &db,
+            home,
+            &SaveHandoffRequest {
+                draft,
+                set_active_next: sub.get_flag("active"),
+                write_repo_file: sub.get_one::<String>("write-repo").cloned(),
+            },
+        )?;
+        if json_mode {
+            output::print_json(&saved)?;
+        } else {
+            println!("Saved handoff {} (active={})", saved.id, saved.is_active_next);
+            if let Some(ref bp) = saved.backup_path {
+                println!("  Backup: {bp}");
+            }
+            println!("\n{}", saved.content_md);
+        }
+    } else if json_mode {
+        output::print_json(&draft)?;
+    } else {
+        println!(
+            "# Draft (not saved — pass --save to persist) [tokens ~{}, redacted={}]\n",
+            draft.token_estimate, draft.redacted_count
+        );
+        println!("{}", draft.content_md);
+    }
+    Ok(())
+}
+
+fn cmd_transfer(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Result<()> {
+    let session_id = sub.get_one::<String>("session_id").unwrap();
+    let target_agent = sub.get_one::<String>("to").unwrap();
+    let event_ids_vec = parse_csv_i64(sub.get_one::<String>("events"))?;
+    let selected_event_ids = if event_ids_vec.is_empty() {
+        None
+    } else {
+        Some(event_ids_vec)
+    };
+    let execute = sub.get_flag("execute");
+    let db = MemoryDb::open_home(home)?;
+    let targets = TargetRoots::default_local();
+
+    if !execute {
+        let detail = db
+            .get_session_detail(session_id, 5000)?
+            .with_context(|| format!("session not found: {session_id}"))?;
+        let mut events_to_write = 0usize;
+        let mut secrets_redacted = 0usize;
+        for ev in &detail.events {
+            if let Some(ref ids) = selected_event_ids {
+                if !ids.contains(&ev.id) {
+                    continue;
+                }
+            }
+            if !matches!(ev.role.as_str(), "user" | "assistant" | "summary") {
+                continue;
+            }
+            let (_, cnt) = redact_with_count(&ev.content);
+            secrets_redacted += cnt;
+            events_to_write += 1;
+        }
+        let target_norm = target_agent.to_ascii_lowercase();
+        let support = match target_norm.as_str() {
+            "claude" | "claude-code" | "codex" | "codex-cli" | "dsh" | "opencode" | "open-code" => {
+                MigrationSupport::Native
+            }
+            "antigravity" | "agy" | "orca" => MigrationSupport::Experimental,
+            "zcode" if targets.zcode_root.exists() => MigrationSupport::Experimental,
+            _ => MigrationSupport::Unavailable,
+        };
+        let preview = json!({
+            "dry_run": true,
+            "source_session_id": session_id,
+            "target_agent": target_norm,
+            "support": support,
+            "events_to_write": events_to_write,
+            "secrets_redacted": secrets_redacted,
+            "note": "Pass --execute to back up target and write the redacted native session.",
+        });
+        if json_mode {
+            output::print_json(&preview)?;
+        } else {
+            println!("Transfer dry-run: {session_id} -> {target_norm} ({support:?})");
+            println!("  Events to write: {events_to_write}  Secrets redacted: {secrets_redacted}");
+            println!("  Pass --execute to perform backup + native migration.");
+        }
+        return Ok(());
+    }
+
+    let res = migrate_session_native(
+        &db,
+        home,
+        &targets,
+        &MigrationRequest {
+            session_id: session_id.to_string(),
+            target_agent: target_agent.to_string(),
+            selected_event_ids,
+            force_new: sub.get_flag("force-new"),
+            allow_experimental: sub.get_flag("allow-experimental"),
+        },
+    )?;
+    if json_mode {
+        output::print_json(&res)?;
+    } else {
+        println!(
+            "Migrated {} -> {} (reused={}, events={}, redacted={})",
+            res.source_session_id,
+            res.target_agent,
+            res.reused,
+            res.events_written,
+            res.secrets_redacted
+        );
+        println!("  Target: {}", res.target_path);
+        println!("  Resume: {}", res.resume_command);
+        if let Some(ref bp) = res.backup_path {
+            println!("  Backup: {bp}");
+        }
+        for w in &res.warnings {
+            println!("  warn: {w}");
+        }
+    }
+    Ok(())
+}
+
+fn cmd_context(
+    home: &MemoryHome,
+    global_project: Option<&str>,
+    sub: &ArgMatches,
+    json_mode: bool,
+) -> Result<()> {
+    let project = resolve_project_name(global_project);
+    let default_budget = home
+        .load_config()
+        .map(|c| c.ui.context_token_budget)
+        .unwrap_or(4000);
+    let budget = sub.get_one::<usize>("budget").copied().unwrap_or(default_budget);
+    let db = MemoryDb::open_home(home)?;
+    let ctx = get_project_context(&db, &project, budget)?;
+    if json_mode {
+        output::print_json(&ctx)?;
+    } else {
+        output::print_context(&ctx);
+    }
+    Ok(())
+}
+
+fn cmd_memory(
+    home: &MemoryHome,
+    global_project: Option<&str>,
+    sub: &ArgMatches,
+    json_mode: bool,
+) -> Result<()> {
+    let db = MemoryDb::open_home(home)?;
+    match sub.subcommand() {
+        Some(("list", s)) => {
+            let scope = s.get_one::<String>("scope").map(String::as_str);
+            let proj = if scope == Some("global") {
+                None
+            } else {
+                resolve_optional_project_name(global_project)
+            };
+            let cards = list_memories(
+                &db,
+                scope,
+                proj.as_deref(),
+                s.get_one::<String>("tier").map(String::as_str),
+                s.get_one::<String>("status").map(String::as_str),
+            )?;
+            if json_mode {
+                output::print_json(&cards)?;
+            } else {
+                output::print_memories(&cards);
+            }
+        }
+        Some(("add", s)) => {
+            let scope = s.get_one::<String>("scope").unwrap();
+            let project = if scope == "global" {
+                String::new()
+            } else {
+                resolve_project_name(global_project)
+            };
+            let rec = upsert_memory(
+                &db,
+                &MemoryInput {
+                    id: s.get_one::<String>("id").cloned(),
+                    scope: scope.to_string(),
+                    project,
+                    tier: s.get_one::<String>("tier").unwrap().to_string(),
+                    kind: s.get_one::<String>("kind").unwrap().to_string(),
+                    title: s.get_one::<String>("title").unwrap().to_string(),
+                    summary: s.get_one::<String>("summary").unwrap().to_string(),
+                    body: read_text_or_stdin(s.get_one::<String>("body").map(String::as_str))?,
+                    status: s.get_one::<String>("status").cloned(),
+                    auto_load: s.get_flag("auto-load"),
+                    source_session_id: s.get_one::<String>("source-session").cloned(),
+                    source_event_id: s.get_one::<i64>("source-event").copied(),
+                    source_agent: s.get_one::<String>("source-agent").cloned(),
+                },
+            )?;
+            if json_mode {
+                output::print_json(&rec)?;
+            } else {
+                println!("Saved memory {} [{}|{}] {}", rec.id, rec.tier, rec.status, rec.title);
+            }
+        }
+        Some(("propose", s)) => {
+            let scope = s.get_one::<String>("scope").unwrap();
+            let project = if scope == "global" {
+                String::new()
+            } else {
+                resolve_project_name(global_project)
+            };
+            let rec = propose_memory(
+                &db,
+                &MemoryInput {
+                    id: None,
+                    scope: scope.to_string(),
+                    project,
+                    tier: s.get_one::<String>("tier").unwrap().to_string(),
+                    kind: s.get_one::<String>("kind").unwrap().to_string(),
+                    title: s.get_one::<String>("title").unwrap().to_string(),
+                    summary: s.get_one::<String>("summary").unwrap().to_string(),
+                    body: read_text_or_stdin(s.get_one::<String>("body").map(String::as_str))?,
+                    status: None,
+                    auto_load: s.get_flag("auto-load"),
+                    source_session_id: s.get_one::<String>("source-session").cloned(),
+                    source_event_id: s.get_one::<i64>("source-event").copied(),
+                    source_agent: s.get_one::<String>("source-agent").cloned(),
+                },
+            )?;
+            if json_mode {
+                output::print_json(&rec)?;
+            } else {
+                println!("Proposed memory {} status={} {}", rec.id, rec.status, rec.title);
+                if let Some(ref cid) = rec.conflict_with_id {
+                    println!("  Conflict with existing memory: {cid}");
+                }
+            }
+        }
+        Some(("approve", s)) => {
+            let rec = approve_memory(&db, s.get_one::<String>("id").unwrap())?;
+            if json_mode {
+                output::print_json(&rec)?;
+            } else {
+                println!("Approved {} -> status={}", rec.id, rec.status);
+            }
+        }
+        Some(("resolve", s)) => {
+            let id = s.get_one::<String>("id").unwrap();
+            let action = match s.get_one::<String>("action").unwrap().as_str() {
+                "keep_existing" => ConflictResolution::KeepExisting,
+                "replace" => ConflictResolution::Replace,
+                "merge" => ConflictResolution::Merge,
+                other => bail!("unsupported resolution action: {other}"),
+            };
+            let rec = resolve_conflict(
+                &db,
+                id,
+                action,
+                s.get_one::<String>("merged-body").map(String::as_str),
+            )?;
+            if json_mode {
+                output::print_json(&rec)?;
+            } else {
+                println!("Resolved conflict -> {} status={}", rec.id, rec.status);
+            }
+        }
+        Some(("invalidate", s)) => {
+            let rec = invalidate_memory(&db, s.get_one::<String>("id").unwrap())?;
+            if json_mode {
+                output::print_json(&rec)?;
+            } else {
+                println!("Invalidated {} -> status={}", rec.id, rec.status);
+            }
+        }
+        Some(("archive", s)) => {
+            let rec = archive_memory(&db, s.get_one::<String>("id").unwrap())?;
+            if json_mode {
+                output::print_json(&rec)?;
+            } else {
+                println!("Archived {} -> status={}", rec.id, rec.status);
+            }
+        }
+        Some(("delete", s)) => {
+            let id = s.get_one::<String>("id").unwrap();
+            let deleted = delete_memory(&db, id)?;
+            if json_mode {
+                output::print_json(&json!({ "id": id, "deleted": deleted }))?;
+            } else {
+                println!("Deleted {id}: {deleted}");
+            }
+        }
+        Some(("l0-read", _)) => {
+            let project = resolve_project_name(global_project);
+            let rec = read_l0(&db, &project)?;
+            if json_mode {
+                output::print_json(&json!({ "project": project, "l0": rec }))?;
+            } else if let Some(m) = rec {
+                println!("# {} (L0, {})\n\n{}", m.title, m.id, m.body);
+            } else {
+                println!("No active L0 brief for project `{project}`.");
+            }
+        }
+        Some(("l0-write", s)) => {
+            let project = resolve_project_name(global_project);
+            let body = read_text_or_stdin(s.get_one::<String>("body").map(String::as_str))?;
+            let rec = write_l0(
+                &db,
+                &project,
+                &body,
+                s.get_one::<String>("source-agent").map(String::as_str),
+            )?;
+            if json_mode {
+                output::print_json(&rec)?;
+            } else {
+                println!("Updated L0 brief for `{project}` ({}, ~{} tokens)", rec.id, rec.token_estimate);
+            }
+        }
+        Some(("l1-read", s)) => {
+            if let Some(id) = s.get_one::<String>("id") {
+                let rec = get_memory(&db, id)?;
+                if json_mode {
+                    output::print_json(&rec)?;
+                } else if let Some(m) = rec {
+                    println!("# {} [{}|{}]\n\n{}", m.title, m.status, m.kind, m.body);
+                } else {
+                    println!("Memory `{id}` not found.");
+                }
+            } else {
+                let scope = s.get_one::<String>("scope").map(String::as_str);
+                let proj = if scope == Some("global") {
+                    None
+                } else {
+                    resolve_optional_project_name(global_project)
+                };
+                let cards = list_memories(
+                    &db,
+                    scope,
+                    proj.as_deref(),
+                    Some("l1"),
+                    s.get_one::<String>("status").map(String::as_str),
+                )?;
+                if json_mode {
+                    output::print_json(&cards)?;
+                } else {
+                    output::print_memories(&cards);
+                }
+            }
+        }
+        Some(("l1-write", s)) => {
+            let scope = s.get_one::<String>("scope").unwrap();
+            let project = if scope == "global" {
+                String::new()
+            } else {
+                resolve_project_name(global_project)
+            };
+            let rec = upsert_memory(
+                &db,
+                &MemoryInput {
+                    id: s.get_one::<String>("id").cloned(),
+                    scope: scope.to_string(),
+                    project,
+                    tier: "l1".to_string(),
+                    kind: s.get_one::<String>("kind").unwrap().to_string(),
+                    title: s.get_one::<String>("title").unwrap().to_string(),
+                    summary: s.get_one::<String>("summary").unwrap().to_string(),
+                    body: read_text_or_stdin(s.get_one::<String>("body").map(String::as_str))?,
+                    status: s.get_one::<String>("status").cloned(),
+                    auto_load: s.get_flag("auto-load"),
+                    source_session_id: s.get_one::<String>("source-session").cloned(),
+                    source_event_id: s.get_one::<i64>("source-event").copied(),
+                    source_agent: s.get_one::<String>("source-agent").cloned(),
+                },
+            )?;
+            if json_mode {
+                output::print_json(&rec)?;
+            } else {
+                println!("Saved L1 card {} [{}] {}", rec.id, rec.status, rec.title);
+            }
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+fn cmd_describe(home: &MemoryHome, json_mode: bool) -> Result<()> {
+    let db = MemoryDb::open_home(home)?;
+    let stats = db.overview_stats()?;
+    let schema = match db.path() {
+        Some(p) => describe_schema(p)?,
+        None => Vec::new(),
+    };
+    if json_mode {
+        output::print_json(&json!({ "overview": stats, "schema": schema }))?;
+    } else {
+        println!(
+            "Database: {}  Sessions: {}  Events: {}  Memories: {}  Handoffs: {}\n",
+            home.db_path().display(),
+            stats.total_sessions,
+            stats.total_events,
+            stats.total_memories,
+            stats.total_handoffs
+        );
+        output::print_schema(&schema);
+    }
+    Ok(())
+}
+
+fn cmd_sql(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Result<()> {
+    let db = MemoryDb::open_home(home)?;
+    let db_path = db
+        .path()
+        .context("SQL command requires a file-backed database")?;
+    let query = sub.get_one::<String>("query").unwrap();
+    let limit = sub.get_one::<usize>("limit").copied();
+    let res = execute_readonly_sql(db_path, query, limit, None)?;
+    if json_mode {
+        output::print_json(&res)?;
+    } else {
+        output::print_sql_result(&res);
+    }
+    Ok(())
+}
+
+fn cmd_sync_md(
+    home: &MemoryHome,
+    global_project: Option<&str>,
+    sub: &ArgMatches,
+    json_mode: bool,
+) -> Result<()> {
+    let repo_dir = match sub.get_one::<String>("repo") {
+        Some(r) => PathBuf::from(r),
+        None => std::env::current_dir()?,
+    };
+    let project = resolve_project_name(global_project.or_else(|| repo_dir.to_str()));
+    let db = MemoryDb::open_home(home)?;
+    let report = sync_project_markdown(&db, &project, &repo_dir, &home.backups_dir())?;
+    if json_mode {
+        output::print_json(&report)?;
+    } else {
+        println!(
+            "Synced {} card(s) to {}/.ai-memory/ ({} file(s), {} backup(s))",
+            report.card_count,
+            report.repo_dir,
+            report.files_written.len(),
+            report.backups_created.len()
+        );
+        for f in &report.files_written {
+            println!("  wrote: {f}");
+        }
+    }
+    Ok(())
+}
+
+fn cmd_connect(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Result<()> {
+    let paths = HomePaths::default_local();
+    match sub.subcommand() {
+        Some(("detect", _)) => {
+            let agents = detect_agents(&paths);
+            if json_mode {
+                output::print_json(&agents)?;
+            } else {
+                output::print_agents(&agents);
+            }
+        }
+        Some(("diff", s)) => {
+            let agent = s.get_one::<String>("agent").unwrap();
+            let scope = match s.get_one::<String>("scope").unwrap().as_str() {
+                "project" => ConnectScope::ProjectScoped,
+                _ => ConnectScope::FullArchive,
+            };
+            let project_dir = s.get_one::<String>("project-dir").map(String::as_str);
+            let bin = s
+                .get_one::<String>("binary")
+                .cloned()
+                .unwrap_or_else(current_binary_path);
+            let preview = preview_mcp_patch(&paths, agent, scope, project_dir, &bin)?;
+            if json_mode {
+                output::print_json(&preview)?;
+            } else {
+                println!("Config: {} (exists={})", preview.config_path, preview.original_exists);
+                println!("{}", preview.unified_diff);
+            }
+        }
+        Some(("apply", s)) => {
+            let agent = s.get_one::<String>("agent").unwrap();
+            let scope = match s.get_one::<String>("scope").unwrap().as_str() {
+                "project" => ConnectScope::ProjectScoped,
+                _ => ConnectScope::FullArchive,
+            };
+            let project_dir = s.get_one::<String>("project-dir").map(String::as_str);
+            let bin = s
+                .get_one::<String>("binary")
+                .cloned()
+                .unwrap_or_else(current_binary_path);
+            let preview = preview_mcp_patch(&paths, agent, scope, project_dir, &bin)?;
+            let res = apply_mcp_patch(&home.backups_dir(), &preview)?;
+            if json_mode {
+                output::print_json(&res)?;
+            } else {
+                println!("Updated {} ({} bytes)", res.config_path, res.bytes_written);
+                if let Some(ref bp) = res.backup_path {
+                    println!("  Backup: {bp}");
+                }
+            }
+        }
+        Some(("test-mcp", s)) => {
+            let bin = s
+                .get_one::<String>("binary")
+                .cloned()
+                .unwrap_or_else(current_binary_path);
+            let timeout = Duration::from_millis(*s.get_one::<u64>("timeout-ms").unwrap_or(&3000));
+            let res = test_mcp_binary(&bin, timeout)?;
+            if json_mode {
+                output::print_json(&res)?;
+            } else {
+                output::print_ping(&res);
+            }
+            if !res.ok {
+                std::process::exit(1);
+            }
+        }
+        Some(("install-skill", s)) => {
+            let agent = s.get_one::<String>("agent").unwrap();
+            let skill_path = match s.get_one::<String>("skill") {
+                Some(p) => PathBuf::from(p),
+                None => locate_default_skill()?,
+            };
+            let dst = install_skill(&paths, &skill_path, agent, &home.backups_dir())?;
+            if json_mode {
+                output::print_json(&json!({ "agent": agent, "installed_path": dst }))?;
+            } else {
+                println!("Installed skill for {agent} -> {}", dst.display());
+            }
+        }
+        Some(("hooks", s)) => match s.subcommand() {
+            Some(("enable", e)) => {
+                let agent = e.get_one::<String>("agent").unwrap();
+                let st = set_hook_enabled(&paths, &home.backups_dir(), agent, true)?;
+                if json_mode {
+                    output::print_json(&st)?;
+                } else {
+                    println!("Enabled hook for {} -> {}", st.display_name, st.config_path);
+                }
+            }
+            Some(("disable", d)) => {
+                let agent = d.get_one::<String>("agent").unwrap();
+                let st = set_hook_enabled(&paths, &home.backups_dir(), agent, false)?;
+                if json_mode {
+                    output::print_json(&st)?;
+                } else {
+                    println!("Disabled hook for {} -> {}", st.display_name, st.config_path);
+                }
+            }
+            _ => {
+                let hooks = list_hooks(&paths);
+                if json_mode {
+                    output::print_json(&hooks)?;
+                } else {
+                    output::print_hooks(&hooks);
+                }
+            }
+        },
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+fn locate_default_skill() -> Result<PathBuf> {
+    let candidates = [
+        PathBuf::from("skills/memory-recall/SKILL.md"),
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("../../skills/memory-recall/SKILL.md")))
+            .unwrap_or_default(),
+    ];
+    for c in candidates {
+        if !c.as_os_str().is_empty() && c.exists() {
+            return Ok(c);
+        }
+    }
+    bail!("could not locate skills/memory-recall/SKILL.md; pass --skill <path>")
+}
+
+fn read_hook_stdin_json() -> Value {
+    let mut buf = String::new();
+    // Never fail hook invocation on empty or malformed stdin.
+    let _ = io::stdin().read_to_string(&mut buf);
+    serde_json::from_str(buf.trim()).unwrap_or(Value::Null)
+}
+
+fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -> Result<()> {
+    let payload = read_hook_stdin_json();
+    let cwd_hint = payload
+        .get("cwd")
+        .or_else(|| payload.get("workspace"))
+        .or_else(|| payload.get("project_dir"))
+        .and_then(Value::as_str);
+    let project = resolve_project_name(global_project.or(cwd_hint));
+    let db = MemoryDb::open_home(home)?;
+
+    match sub.subcommand() {
+        Some(("session-start", _)) => {
+            let ctx = get_project_context(&db, &project, 2000)?;
+            let mut summary = String::new();
+            if let Some(ref l0) = ctx.l0_summary {
+                summary.push_str(&format!("Project brief ({project}): {}\n", l0.summary));
+            }
+            if let Some(ref ho) = ctx.active_handoff {
+                summary.push_str(&format!("Active handoff: {}\n", ho.title));
+            }
+            if ctx.pending_count > 0 || ctx.conflict_count > 0 {
+                summary.push_str(&format!(
+                    "Pending proposals: {}, conflicts: {}\n",
+                    ctx.pending_count, ctx.conflict_count
+                ));
+            }
+            output::print_json(&json!({
+                "hook": "session-start",
+                "project": project,
+                "tokens": ctx.total_tokens,
+                "summary": summary.trim(),
+                "has_active_handoff": ctx.active_handoff.is_some(),
+                "pending_count": ctx.pending_count,
+                "conflict_count": ctx.conflict_count,
+            }))?;
+        }
+        Some(("stop", _)) => {
+            let cfg = home.load_config().unwrap_or_default();
+            let report = sync_all(&db, &AdapterRoots::default_local(), &cfg).ok();
+            output::print_json(&json!({
+                "hook": "stop",
+                "project": project,
+                "paused": cfg.privacy_paused,
+                "inserted": report.as_ref().map(|r| r.total_inserted).unwrap_or(0),
+            }))?;
+        }
+        Some(("compact", _)) => {
+            let ctx = get_project_context(&db, &project, 1200)?;
+            let mut reminder = format!("[memory-recall] Project `{project}`");
+            if let Some(ref l0) = ctx.l0_summary {
+                reminder.push_str(&format!(" | Brief: {}", l0.summary));
+            }
+            if let Some(ref ho) = ctx.active_handoff {
+                reminder.push_str(&format!(" | Active handoff: {}", ho.title));
+            }
+            if !ctx.l1_cards.is_empty() {
+                let titles: Vec<&str> = ctx.l1_cards.iter().take(5).map(|c| c.title.as_str()).collect();
+                reminder.push_str(&format!(" | Key cards: {}", titles.join("; ")));
+            }
+            output::print_json(&json!({
+                "hook": "compact",
+                "project": project,
+                "reminder": reminder,
+            }))?;
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+fn cmd_install_hooks(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Result<()> {
+    let paths = HomePaths::default_local();
+    let enabled = !sub.get_flag("disable");
+    let target = sub.get_one::<String>("agent").unwrap();
+    let agents: Vec<&str> = if target.eq_ignore_ascii_case("all") {
+        vec!["claude", "codex", "zcode"]
+    } else {
+        vec![target.as_str()]
+    };
+    let mut results = Vec::new();
+    for a in agents {
+        results.push(set_hook_enabled(&paths, &home.backups_dir(), a, enabled)?);
+    }
+    if json_mode {
+        output::print_json(&results)?;
+    } else {
+        output::print_hooks(&results);
+    }
+    Ok(())
 }

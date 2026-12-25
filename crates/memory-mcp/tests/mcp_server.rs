@@ -1,0 +1,433 @@
+use std::io::{BufReader, Cursor};
+
+use memory_core::{MemoryDb, MemoryHome, NewEvent, TargetRoots};
+use memory_mcp::{serve_io, McpScope, McpServer};
+use serde_json::{json, Value};
+use tempfile::TempDir;
+
+fn setup_server(scope: McpScope) -> (TempDir, McpServer, i64) {
+    let dir = TempDir::new().expect("tempdir");
+    let home = MemoryHome::from_path(dir.path().join("mhome"));
+    let db = MemoryDb::open_home(&home).expect("open db");
+    let targets = TargetRoots::under_root(dir.path().join("targets"));
+
+    let events = vec![
+        NewEvent {
+            event_uid: "ev-1".into(),
+            source: "claude".into(),
+            session_id: "sess-alpha".into(),
+            project: "alpha".into(),
+            project_path: "/work/alpha".into(),
+            title: "Rust 搜索优化".into(),
+            role: "user".into(),
+            content: "请帮我优化中文全文检索 BM25 排序，token=sk-1234567890abcdefghijklmnop".into(),
+            raw_tool_summary: "read_file".into(),
+            ts: "2026-12-01T10:00:00Z".into(),
+            ts_epoch: 1796119200,
+            origin_path: "/fake/alpha.jsonl".into(),
+            meta_json: "{}".into(),
+        },
+        NewEvent {
+            event_uid: "ev-2".into(),
+            source: "claude".into(),
+            session_id: "sess-alpha".into(),
+            project: "alpha".into(),
+            project_path: "/work/alpha".into(),
+            title: "Rust 搜索优化".into(),
+            role: "assistant".into(),
+            content: "已改用 overlapping bigram 分词并调整 bm25 权重。".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-01T10:01:00Z".into(),
+            ts_epoch: 1796119260,
+            origin_path: "/fake/alpha.jsonl".into(),
+            meta_json: "{}".into(),
+        },
+        NewEvent {
+            event_uid: "ev-3".into(),
+            source: "codex".into(),
+            session_id: "sess-beta".into(),
+            project: "beta".into(),
+            project_path: "/work/beta".into(),
+            title: "Beta API".into(),
+            role: "user".into(),
+            content: "Implement rate limiting middleware for beta service".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-02T10:00:00Z".into(),
+            ts_epoch: 1796205600,
+            origin_path: "/fake/beta.jsonl".into(),
+            meta_json: "{}".into(),
+        },
+        NewEvent {
+            event_uid: "ev-4".into(),
+            source: "claude".into(),
+            session_id: "sess-priv".into(),
+            project: "alpha".into(),
+            project_path: "/work/alpha".into(),
+            title: "Private Note".into(),
+            role: "user".into(),
+            content: "Sensitive secret note should stay private".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-03T10:00:00Z".into(),
+            ts_epoch: 1796292000,
+            origin_path: "/fake/priv.jsonl".into(),
+            meta_json: "{}".into(),
+        },
+    ];
+    db.insert_events_batch(&events).expect("seed events");
+    db.set_session_private("sess-priv", true).expect("set private");
+
+    let first_ev_id = db
+        .get_session_detail("sess-alpha", 10)
+        .unwrap()
+        .unwrap()
+        .events[0]
+        .id;
+
+    let server = McpServer::new(db, home, scope).with_targets(targets);
+    (dir, server, first_ev_id)
+}
+
+fn call_tool(server: &McpServer, id: i64, name: &str, args: Value) -> (bool, Value) {
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": { "name": name, "arguments": args }
+    });
+    let resp = server.handle_message(&req).expect("response");
+    let result = resp.get("result").expect("result");
+    let is_error = result.get("isError").and_then(Value::as_bool).unwrap_or(false);
+    let text = result["content"][0]["text"].as_str().unwrap_or("{}");
+    let parsed: Value = serde_json::from_str(text).expect("tool json payload");
+    (is_error, parsed)
+}
+
+#[test]
+fn stdio_newline_and_protocol_basics() {
+    let (_dir, server, _) = setup_server(McpScope::Archive);
+    let input = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}).to_string(),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string(),
+        json!({"jsonrpc":"2.0","id":2,"method":"ping"}).to_string(),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}).to_string(),
+        json!({"jsonrpc":"2.0","id":4,"method":"no/such"}).to_string(),
+        "{broken json".to_string(),
+    ]
+    .join("\n")
+        + "\n";
+
+    let mut out = Vec::new();
+    serve_io(&server, BufReader::new(Cursor::new(input.as_bytes())), &mut out).expect("serve");
+    let lines: Vec<&str> = std::str::from_utf8(&out).unwrap().lines().collect();
+    // notification emits no line: expect 5 responses (init, ping, tools/list, method_not_found, parse_error)
+    assert_eq!(lines.len(), 5);
+
+    let init: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(init["result"]["serverInfo"]["name"], "memory-recall");
+
+    let ping: Value = serde_json::from_str(lines[1]).unwrap();
+    assert_eq!(ping["result"], json!({}));
+
+    let tools: Value = serde_json::from_str(lines[2]).unwrap();
+    let names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for expected in [
+        "memory_describe",
+        "memory_search",
+        "memory_sql_query",
+        "memory_overview",
+        "memory_session_read",
+        "memory_handoff",
+        "get_project_context",
+        "propose_project_memory",
+        "memory_l0_read",
+        "memory_l0_write",
+        "memory_l0_invalidate",
+        "memory_l1_read",
+        "memory_l1_write",
+        "memory_transfer_native",
+    ] {
+        assert!(names.contains(&expected), "missing tool {expected}");
+    }
+
+    let missing: Value = serde_json::from_str(lines[3]).unwrap();
+    assert_eq!(missing["error"]["code"], -32601);
+
+    let parse_err: Value = serde_json::from_str(lines[4]).unwrap();
+    assert_eq!(parse_err["error"]["code"], -32700);
+}
+
+#[test]
+fn stdio_content_length_framing() {
+    let (_dir, server, _) = setup_server(McpScope::Archive);
+    let body = json!({"jsonrpc":"2.0","id":7,"method":"ping"}).to_string();
+    let frame = format!("Content-Length: {}\r\n\r\n{}", body.len(), body);
+    let mut out = Vec::new();
+    serve_io(&server, BufReader::new(Cursor::new(frame.as_bytes())), &mut out).unwrap();
+    let resp_str = String::from_utf8(out).unwrap();
+    assert!(resp_str.starts_with("Content-Length: "));
+    let json_part = resp_str.split("\r\n\r\n").nth(1).unwrap();
+    let parsed: Value = serde_json::from_str(json_part).unwrap();
+    assert_eq!(parsed["id"], 7);
+    assert_eq!(parsed["result"], json!({}));
+}
+
+#[test]
+fn tools_sql_guard_traces_and_workflows() {
+    let (dir, server, first_ev_id) = setup_server(McpScope::Archive);
+
+    // describe
+    let (err, desc) = call_tool(&server, 1, "memory_describe", json!({}));
+    assert!(!err);
+    assert_eq!(desc["overview"]["total_sessions"], 3);
+    assert!(!desc["schema"].as_array().unwrap().is_empty());
+
+    // search (CJK + private excluded)
+    let (err, search) = call_tool(&server, 2, "memory_search", json!({"query": "全文检索"}));
+    assert!(!err);
+    assert_eq!(search["count"], 1);
+    assert_eq!(search["hits"][0]["session_id"], "sess-alpha");
+
+    // overview
+    let (err, ov) = call_tool(&server, 3, "memory_overview", json!({}));
+    assert!(!err);
+    assert_eq!(ov["stats"]["total_events"], 4);
+
+    // sql read succeeds
+    let (err, sql_ok) = call_tool(
+        &server,
+        4,
+        "memory_sql_query",
+        json!({"sql": "SELECT session_id, project FROM sessions ORDER BY session_id"}),
+    );
+    assert!(!err);
+    assert_eq!(sql_ok["row_count"], 3);
+
+    // sql write rejected & traced
+    let (err, sql_bad) = call_tool(
+        &server,
+        5,
+        "memory_sql_query",
+        json!({"sql": "DELETE FROM sessions"}),
+    );
+    assert!(err);
+    assert!(sql_bad["error"].as_str().unwrap().contains("SELECT"));
+
+    // session read pagination & private rejection
+    let (err, sr) = call_tool(
+        &server,
+        6,
+        "memory_session_read",
+        json!({"session_id": "sess-alpha", "offset": 1, "limit": 1}),
+    );
+    assert!(!err);
+    assert_eq!(sr["returned"], 1);
+    assert_eq!(sr["total_matching_events"], 2);
+
+    let (err, priv_sr) = call_tool(
+        &server,
+        7,
+        "memory_session_read",
+        json!({"session_id": "sess-priv"}),
+    );
+    assert!(err);
+    assert!(priv_sr["error"].as_str().unwrap().contains("private"));
+
+    // L0 write / read / invalidate
+    let (err, l0w) = call_tool(
+        &server,
+        8,
+        "memory_l0_write",
+        json!({"project": "alpha", "body": "Alpha uses Rust FTS5 bigram search.", "source_agent": "claude"}),
+    );
+    assert!(!err);
+    assert_eq!(l0w["tier"], "l0");
+
+    let (err, l0r) = call_tool(&server, 9, "memory_l0_read", json!({"project": "alpha"}));
+    assert!(!err);
+    assert!(l0r["l0"]["body"].as_str().unwrap().contains("FTS5"));
+
+    let (err, l0i) = call_tool(&server, 10, "memory_l0_invalidate", json!({"project": "alpha"}));
+    assert!(!err);
+    assert_eq!(l0i["status"], "stale");
+
+    // Re-write L0 for context & resource read
+    let (err, _) = call_tool(
+        &server,
+        11,
+        "memory_l0_write",
+        json!({"project": "alpha", "body": "Alpha active brief"}),
+    );
+    assert!(!err);
+
+    // L1 write + propose conflict detection + redaction in trace args
+    let (err, l1w) = call_tool(
+        &server,
+        12,
+        "memory_l1_write",
+        json!({
+            "project": "alpha",
+            "title": "FTS5 Tokenizer Strategy",
+            "body": "Use overlapping CJK bigrams and preserve ASCII tokens."
+        }),
+    );
+    assert!(!err);
+    assert_eq!(l1w["status"], "active");
+
+    let (err, l1r) = call_tool(&server, 13, "memory_l1_read", json!({"project": "alpha"}));
+    assert!(!err);
+    assert_eq!(l1r["count"], 1);
+
+    let (err, prop) = call_tool(
+        &server,
+        14,
+        "propose_project_memory",
+        json!({
+            "project": "alpha",
+            "title": "FTS5 Tokenizer Strategy",
+            "body": "Switch to trigram tokenizer, api_key=sk-99999999999999999999999999"
+        }),
+    );
+    assert!(!err);
+    assert_eq!(prop["status"], "conflict");
+    assert!(!prop["body"].as_str().unwrap().contains("sk-99999999999999999999999999"));
+
+    // Handoff save + active next + repo file
+    let repo_dir = dir.path().join("alpha-repo");
+    let (err, ho) = call_tool(
+        &server,
+        15,
+        "memory_handoff",
+        json!({
+            "project": "alpha",
+            "target_agent": "codex",
+            "session_ids": ["sess-alpha"],
+            "event_ids": [first_ev_id],
+            "next_steps": "Verify bigram recall on mixed CJK queries",
+            "save": true,
+            "set_active_next": true,
+            "write_repo_file": repo_dir.to_string_lossy()
+        }),
+    );
+    assert!(!err);
+    assert_eq!(ho["saved"], true);
+    assert_eq!(ho["handoff"]["is_active_next"], true);
+    assert!(repo_dir.join(".ai-memory/HANDOFF.md").exists());
+
+    // Project context
+    let (err, ctx) = call_tool(
+        &server,
+        16,
+        "get_project_context",
+        json!({"project": "alpha", "budget_tokens": 2000}),
+    );
+    assert!(!err);
+    assert_eq!(ctx["conflict_count"], 1);
+    assert!(ctx["active_handoff"].is_object());
+    assert!(ctx["l0_summary"].is_object());
+
+    // Transfer native dry-run (default) -> no files created
+    let (err, dry) = call_tool(
+        &server,
+        17,
+        "memory_transfer_native",
+        json!({"session_id": "sess-alpha", "target_agent": "claude"}),
+    );
+    assert!(!err);
+    assert_eq!(dry["dry_run"], true);
+    assert!(dry["secrets_redacted"].as_u64().unwrap() >= 1);
+    assert!(!dir.path().join("targets/claude/projects").exists());
+
+    // Transfer native execute -> writes redacted target file
+    let (err, exec) = call_tool(
+        &server,
+        18,
+        "memory_transfer_native",
+        json!({"session_id": "sess-alpha", "target_agent": "claude", "dry_run": false}),
+    );
+    assert!(!err);
+    assert_eq!(exec["reused"], false);
+    assert!(exec["secrets_redacted"].as_u64().unwrap() >= 1);
+    let target_path = exec["target_path"].as_str().unwrap();
+    let written = std::fs::read_to_string(target_path).unwrap();
+    assert!(!written.contains("sk-1234567890abcdefghijklmnop"));
+
+    // Verify traces recorded all calls & redacted secret in args_json
+    let traces = server.db.list_mcp_traces(50).expect("traces");
+    assert_eq!(traces.len(), 18);
+    assert!(traces.iter().any(|t| t.tool_name == "memory_sql_query" && t.is_error));
+    let prop_trace = traces
+        .iter()
+        .find(|t| t.tool_name == "propose_project_memory")
+        .unwrap();
+    assert!(!prop_trace.args_json.contains("sk-99999999999999999999999999"));
+
+    // Verify resources
+    let res_list = server
+        .handle_message(&json!({"jsonrpc":"2.0","id":20,"method":"resources/list"}))
+        .unwrap();
+    let uris: Vec<&str> = res_list["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["uri"].as_str().unwrap())
+        .collect();
+    assert!(uris.contains(&"memory://projects"));
+    assert!(uris.contains(&"memory://l0/hot"));
+    assert!(uris.contains(&"memory://project/alpha/context"));
+    assert!(uris.contains(&"memory://project/alpha/handoff"));
+
+    for uri in [
+        "memory://projects",
+        "memory://l0/hot",
+        "memory://project/alpha/context",
+        "memory://project/alpha/handoff",
+    ] {
+        let r = server
+            .handle_message(&json!({"jsonrpc":"2.0","id":21,"method":"resources/read","params":{"uri": uri}}))
+            .unwrap();
+        assert!(r["result"]["contents"][0]["text"].is_string(), "failed uri {uri}");
+    }
+
+    let missing_res = server
+        .handle_message(&json!({"jsonrpc":"2.0","id":22,"method":"resources/read","params":{"uri": "memory://nope"}}))
+        .unwrap();
+    assert_eq!(missing_res["error"]["code"], -32002);
+}
+
+#[test]
+fn project_scope_isolation() {
+    let (_dir, server, _) = setup_server(McpScope::from_project_arg("/work/alpha"));
+    assert_eq!(server.scope.project(), Some("alpha"));
+
+    // Search pinned to alpha cannot query beta
+    let (err, res) = call_tool(&server, 1, "memory_search", json!({"query": "rate", "project": "beta"}));
+    assert!(err);
+    assert!(res["error"].as_str().unwrap().contains("pinned"));
+
+    // Default search only finds alpha
+    let (err, res) = call_tool(&server, 2, "memory_search", json!({"query": "rate"}));
+    assert!(!err);
+    assert_eq!(res["count"], 0);
+
+    // Reading beta session denied
+    let (err, res) = call_tool(&server, 3, "memory_session_read", json!({"session_id": "sess-beta"}));
+    assert!(err);
+    assert!(res["error"].as_str().unwrap().contains("outside scoped project"));
+
+    // Reading beta context resource denied
+    let resp = server
+        .handle_message(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "resources/read",
+            "params": { "uri": "memory://project/beta/context" }
+        }))
+        .unwrap();
+    assert_eq!(resp["error"]["code"], -32602);
+}
