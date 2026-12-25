@@ -1,8 +1,8 @@
 use memory_core::{
-    truncate_chars, AgentConnectStatus, HandoffRecord, HookStatus, McpPingResult, MemoryRecord,
-    NativeMemoryRecord, NeedleMatch, OrganizePreview, OrganizeResult, OverviewStats,
-    ProjectContext, ProjectSummary, SearchHit, SessionDetail, SessionRecord, SqlQueryResult,
-    SyncReport, TableSchema, UninstallPlan, UninstallReport,
+    truncate_chars, AgentConnectStatus, AutoOrganizeTickReport, HandoffRecord, HookStatus,
+    McpPingResult, MemoryRecord, NativeMemoryRecord, NeedleMatch, OrganizePreview, OrganizeResult,
+    OrganizeRunRecord, OverviewStats, ProjectContext, ProjectSummary, SearchHit, SessionDetail,
+    SessionRecord, SqlQueryResult, SyncReport, TableSchema, UninstallPlan, UninstallReport,
 };
 use serde::Serialize;
 
@@ -407,6 +407,89 @@ pub fn print_organize_result(r: &OrganizeResult) {
     }
     if let Some(ref warn) = r.raw_warning {
         println!("  warn: {warn}");
+    }
+}
+
+pub fn print_auto_organize_report(r: &AutoOrganizeTickReport) {
+    println!(
+        "Auto-Organize ({:?}): runs_today={}/{} tokens_today={}/{}",
+        r.mode,
+        r.usage.runs_today,
+        r.usage.runs_limit,
+        r.usage.input_tokens_today,
+        r.usage.tokens_limit
+    );
+    if let Some(ref reason) = r.skipped_reason {
+        println!("  Skipped: {reason}");
+    }
+    if let Some(ref qp) = r.quota_paused {
+        println!("  Quota/Auth Paused: {qp}");
+    }
+    if let Some(ref run) = r.executed_run {
+        println!(
+            "  Run {} [{}|{}]: project={} events={} native={} in={} cards={} conflicts={} stale={} brief_updated={}",
+            run.id,
+            run.trigger,
+            run.status,
+            run.project,
+            run.events_consumed,
+            run.native_memories_consumed,
+            run.input_tokens,
+            run.cards_applied,
+            run.cards_conflicted,
+            run.obsolete_marked,
+            run.brief_updated
+        );
+        if !run.error_message.is_empty() {
+            println!("    error: {}", run.error_message);
+        }
+    }
+    if r.candidates.is_empty() {
+        println!("  Candidates: none");
+    } else {
+        println!("  Candidates ({}):", r.candidates.len());
+        for c in &r.candidates {
+            let verdict = if c.eligible {
+                "eligible".to_string()
+            } else {
+                format!("skip: {}", c.skip_reason.as_deref().unwrap_or("unknown"))
+            };
+            println!(
+                "    - {} (ev={} sess={} native={} idle={}s cd={}s) [{verdict}]",
+                c.project,
+                c.new_events,
+                c.new_sessions,
+                c.new_native_memories,
+                c.idle_secs,
+                c.cooldown_remaining_secs
+            );
+        }
+    }
+}
+
+pub fn print_organize_history(runs: &[OrganizeRunRecord]) {
+    if runs.is_empty() {
+        println!("No organize runs recorded.");
+        return;
+    }
+    for r in runs {
+        println!(
+            "{} | {} | {} | {} | {} | ev={} in={} cards={} conflict={} stale={} brief={}",
+            r.created_at,
+            r.id,
+            r.project,
+            r.trigger,
+            r.status,
+            r.events_consumed,
+            r.input_tokens,
+            r.cards_applied,
+            r.cards_conflicted,
+            r.obsolete_marked,
+            r.brief_updated
+        );
+        if !r.error_message.is_empty() {
+            println!("    error: {}", r.error_message);
+        }
     }
 }
 

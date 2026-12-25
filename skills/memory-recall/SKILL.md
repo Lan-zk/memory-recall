@@ -108,6 +108,8 @@ mrecall overview --include-subagents --limit 20 --json
   mrecall --project . organize --dry-run --json
   mrecall --project . organize --agent claude --days 30
   mrecall --project . organize --agent codex --apply --no-native-memories
+  mrecall organize --auto --dry-run --json  # 预览增量自动整理候选项目与每日预算
+  mrecall organize --rollback <run_id>      # 将某次整理前的 L0 项目简报一键回滚
   ```
 - **手动记录要点 / 同步**：
   ```bash

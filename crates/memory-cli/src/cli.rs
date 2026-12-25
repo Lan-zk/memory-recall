@@ -620,6 +620,24 @@ pub fn build_cli() -> Command {
                         .long("no-native-memories")
                         .action(ArgAction::SetTrue)
                         .help("Exclude indexed cross-agent native memories from the organize digest"),
+                )
+                .arg(
+                    Arg::new("auto")
+                        .long("auto")
+                        .action(ArgAction::SetTrue)
+                        .help("Run one autonomous incremental organize tick (combine with --dry-run to inspect candidates)"),
+                )
+                .arg(
+                    Arg::new("history")
+                        .long("history")
+                        .action(ArgAction::SetTrue)
+                        .help("List recent organize run audit records"),
+                )
+                .arg(
+                    Arg::new("rollback")
+                        .long("rollback")
+                        .value_name("RUN_ID")
+                        .help("Restore the project L0 brief saved prior to RUN_ID"),
                 ),
         )
         .subcommand(

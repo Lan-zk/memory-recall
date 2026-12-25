@@ -179,6 +179,8 @@ impl AdapterRoots {
             self.dsh_sessions_dir.clone(),
             self.antigravity_sessions_dir.clone(),
             self.zcode_sessions_dir.clone(),
+            self.native_memories.zcode_memories_dir.clone(),
+            self.native_memories.codex_dir.join("memories"),
         ];
         if let Some(parent) = self.opencode_db_path.parent() {
             dirs.push(parent.to_path_buf());

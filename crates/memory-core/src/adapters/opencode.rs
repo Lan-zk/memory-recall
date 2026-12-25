@@ -27,10 +27,16 @@ pub fn sync_opencode(db: &MemoryDb, opencode_db_path: &Path) -> Result<AdapterSy
     let Some((mtime, size)) = file_mtime_and_size(opencode_db_path) else {
         return Ok(stats);
     };
+    let mut wal_os = opencode_db_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let wal_path = std::path::PathBuf::from(wal_os);
+    let (wal_mtime, wal_size) = file_mtime_and_size(&wal_path).unwrap_or((0, 0));
+    let combined_mtime = mtime.max(wal_mtime);
+    let combined_size = size + wal_size;
     let source_key = format!("opencode:{}", opencode_db_path.display());
     let prev_wm = db.get_watermark(&source_key)?;
     if let Some(ref wm) = prev_wm {
-        if wm.mtime == mtime && wm.size == size {
+        if wm.mtime == combined_mtime && wm.size == combined_size {
             stats.files_skipped += 1;
             return Ok(stats);
         }
@@ -67,8 +73,8 @@ pub fn sync_opencode(db: &MemoryDb, opencode_db_path: &Path) -> Result<AdapterSy
         &source_key,
         "opencode",
         opencode_db_path,
-        mtime,
-        size,
+        combined_mtime,
+        combined_size,
         0,
         new_last_rowid,
     )?;

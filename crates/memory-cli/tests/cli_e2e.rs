@@ -575,3 +575,65 @@ fn cli_parity_and_uninstall_e2e() {
     assert!(!mem_home_dir.exists());
     assert!(orig_session.exists());
 }
+
+#[test]
+fn cli_organize_auto_dry_run_history_and_rollback() {
+    let fake_home = TempDir::new().unwrap();
+    let mem_home_dir = fake_home.path().join("mem-home");
+    let run = |args: &[&str]| -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_mrecall"))
+            .env("HOME", fake_home.path())
+            .env("USERPROFILE", fake_home.path())
+            .env("MEMORY_RECALL_HOME", &mem_home_dir)
+            .args(["--home", mem_home_dir.to_str().unwrap(), "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "args={args:?} failed\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    // Seed archive DB via CLI save + direct DB setup inside isolated tempdir
+    run(&["--project", "cli-auto-app", "save", "--content", "First event for auto dry-run"]);
+    let db = memory_core::MemoryDb::open_home(&memory_core::MemoryHome::from_path(&mem_home_dir)).unwrap();
+    memory_core::write_l0(&db, "cli-auto-app", "New applied brief replacing original brief after organize run.", Some("claude")).unwrap();
+    let prev_text = "Original brief saved before the autonomous organize run executed.";
+    db.conn()
+        .execute(
+            &format!(
+                "INSERT INTO organize_runs (
+                    id, project, trigger, agent_id, model, effort,
+                    events_consumed, native_memories_consumed, input_tokens, output_tokens,
+                    cards_applied, cards_conflicted, obsolete_marked, brief_updated,
+                    previous_brief, applied_brief, status, error_message, created_at, created_epoch
+                ) VALUES ('run-1', 'cli-auto-app', 'auto', 'claude', 'default', 'medium',
+                          12, 0, 1000, 200, 1, 0, 0, 1,
+                          '{prev_text}', 'New applied brief replacing original brief after organize run.',
+                          'ok', '', '2026-12-25T00:00:00Z', 1798156800)"
+            ),
+            [],
+        )
+        .unwrap();
+    drop(db);
+
+    let dry = run(&["organize", "--auto", "--dry-run"]);
+    assert_eq!(dry["mode"], "auto");
+    assert!(dry["usage"]["runs_limit"].as_u64().unwrap() >= 1);
+    assert!(dry["candidates"].is_array());
+    assert!(dry["executed_run"].is_null());
+
+    let hist = run(&["--project", "cli-auto-app", "organize", "--history"]);
+    assert_eq!(hist.as_array().unwrap().len(), 1);
+    assert_eq!(hist[0]["id"], "run-1");
+
+    let rb = run(&["organize", "--rollback", "run-1"]);
+    assert_eq!(rb["run_id"], "run-1");
+    assert_eq!(rb["restored_brief"], prev_text);
+    let l0 = run(&["--project", "cli-auto-app", "memory", "l0-read"]);
+    assert_eq!(l0["l0"]["body"], prev_text);
+}

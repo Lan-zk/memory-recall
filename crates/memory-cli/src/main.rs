@@ -14,16 +14,19 @@ use memory_core::adapters::generic::{import_generic_file, save_turn, sync_generi
 use memory_core::{
     adopt_native_memory, apply_mcp_patch, approve_memory, archive_memory, build_handoff_draft,
     delete_memory, describe_schema, detect_agents, discover_by_needle, distill_project_memories,
-    execute_readonly_sql, execute_uninstall, get_memory, get_project_context,
-    inspect_uninstall_plan, install_skill, invalidate_memory, list_handoffs, list_hooks,
-    list_memories, list_native_memories, migrate_session_native, parse_date_bound,
-    preview_mcp_patch, preview_organize_scope, project_name_from_path, propose_memory, read_l0,
-    redact_with_count, resolve_conflict, run_agent_organize, save_handoff, set_hook_enabled,
+    evaluate_auto_organize_candidates, execute_readonly_sql, execute_uninstall,
+    get_daily_organize_usage, get_memory, get_project_context, inspect_uninstall_plan,
+    install_skill, invalidate_memory, list_handoffs, list_hooks, list_memories,
+    list_native_memories, list_organize_runs, migrate_session_native, now_iso_and_epoch,
+    parse_date_bound, preview_mcp_patch, preview_organize_scope, project_name_from_path,
+    propose_memory, read_l0, redact_with_count, resolve_conflict, rollback_organize_run_brief,
+    run_agent_organize, run_auto_organize_tick, save_handoff, set_hook_enabled,
     set_hook_enabled_with_options, sync_all, sync_native_memories, sync_project_markdown,
-    sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots, ConflictResolution,
-    ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome, MemoryInput, MemoryWatcher,
-    MigrationRequest, MigrationSupport, OrganizeRequest, OrganizeWriteMode, SaveHandoffRequest,
-    SearchQuery, SessionFilter, SourceKind, TargetRoots, UninstallOptions,
+    sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots, AutoOrganizeTickReport,
+    ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome,
+    MemoryInput, MemoryWatcher, MigrationRequest, MigrationSupport, OrganizeRequest,
+    OrganizeWriteMode, SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind, TargetRoots,
+    UninstallOptions,
 };
 use memory_mcp::{run_stdio, McpScope};
 use serde_json::{json, Value};
@@ -1568,6 +1571,89 @@ fn cmd_organize(
     sub: &ArgMatches,
     json_mode: bool,
 ) -> Result<()> {
+    let db = MemoryDb::open_home(home)?;
+
+    if let Some(run_id) = sub.get_one::<String>("rollback") {
+        let restored = rollback_organize_run_brief(&db, run_id)?;
+        if json_mode {
+            output::print_json(&json!({
+                "run_id": run_id,
+                "restored_brief": restored,
+            }))?;
+        } else if let Some(ref text) = restored {
+            println!("Rolled back L0 brief from run {run_id}:\n{text}");
+        } else {
+            println!("Rolled back L0 brief from run {run_id} (no previous brief; active L0 invalidated).");
+        }
+        return Ok(());
+    }
+
+    if sub.get_flag("history") {
+        let proj = resolve_optional_project_name(global_project);
+        let runs = list_organize_runs(&db, proj.as_deref(), 20)?;
+        if json_mode {
+            output::print_json(&runs)?;
+        } else {
+            output::print_organize_history(&runs);
+        }
+        return Ok(());
+    }
+
+    if sub.get_flag("auto") {
+        let cfg = home.load_config()?;
+        if sub.get_flag("dry-run") {
+            let (_, now_epoch) = now_iso_and_epoch();
+            let usage = get_daily_organize_usage(&db, &cfg.auto_organize, now_epoch)?;
+            let candidates = evaluate_auto_organize_candidates(&db, &cfg, now_epoch)?;
+            let skipped_reason = if cfg.privacy_paused {
+                Some("privacy_paused".to_string())
+            } else if let Some(reason) = cfg
+                .auto_organize
+                .paused_reason
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(format!("paused: {reason}"))
+            } else if usage.runs_today >= usage.runs_limit {
+                Some("daily run budget exhausted".to_string())
+            } else if usage.input_tokens_today >= usage.tokens_limit {
+                Some("daily input token budget exhausted".to_string())
+            } else if !candidates.iter().any(|c| c.eligible) {
+                Some("no eligible projects".to_string())
+            } else {
+                Some("dry-run".to_string())
+            };
+            let report = AutoOrganizeTickReport {
+                mode: cfg.auto_organize.mode,
+                skipped_reason,
+                usage,
+                candidates,
+                executed_run: None,
+                quota_paused: cfg.auto_organize.paused_reason.clone(),
+            };
+            if json_mode {
+                output::print_json(&report)?;
+            } else {
+                output::print_auto_organize_report(&report);
+            }
+            return Ok(());
+        }
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let report = run_auto_organize_tick(&db, home, &cfg, cancel, |p| {
+            if !json_mode {
+                eprintln!("[{:>3}%] {:?}: {}", p.percent, p.stage, p.message);
+            }
+        })?;
+        if json_mode {
+            output::print_json(&report)?;
+        } else {
+            output::print_auto_organize_report(&report);
+        }
+        return Ok(());
+    }
+
     let project_key = resolve_project_name(global_project);
     let agent_id = sub.get_one::<String>("agent").unwrap().to_string();
     let model = sub.get_one::<String>("model").cloned();
@@ -1599,9 +1685,10 @@ fn cmd_organize(
         check_obsolete: true,
         write_mode,
         include_native_memories: !sub.get_flag("no-native-memories"),
+        since_event_id: None,
+        since_native_mtime: None,
     };
 
-    let db = MemoryDb::open_home(home)?;
     if sub.get_flag("dry-run") {
         let preview = preview_organize_scope(&db, &req)?;
         if json_mode {

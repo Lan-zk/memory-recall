@@ -2,6 +2,7 @@
 //! read-only SQL console, markdown sync, and agent connect engine for `memory-recall`.
 
 pub mod adapters;
+pub mod auto_organize;
 pub mod config;
 pub mod connect;
 pub mod db;
@@ -23,8 +24,16 @@ pub mod watcher;
 
 pub use adapters::generic::{discover_by_needle, NeedleMatch};
 pub use adapters::{AdapterRoots, NativeMemoryRoots};
+pub use auto_organize::{
+    evaluate_auto_organize_candidates, get_daily_organize_usage, get_organize_watermark,
+    is_quota_or_auth_error, list_organize_runs, rollback_organize_run_brief,
+    run_auto_organize_tick, run_auto_organize_tick_with_runner, try_acquire_organize_lock,
+    AutoOrganizeTickReport, DailyOrganizeUsage, OrganizeLockGuard, OrganizeRunRecord,
+    OrganizeWatermarkRecord, ProjectDeltaCandidate,
+};
 pub use config::{
-    atomic_write, backup_file, AppConfig, CustomProjectConfig, CustomSourceConfig, MemoryHome,
+    atomic_write, backup_file, configure_background_command, AppConfig, AutoOrganizeConfig,
+    AutoOrganizeMode, AutoOrganizeScope, CustomProjectConfig, CustomSourceConfig, MemoryHome,
     OrganizePreferences, UiPreferences,
 };
 pub use connect::{

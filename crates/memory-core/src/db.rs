@@ -235,6 +235,46 @@ impl MemoryDb {
                 ON native_memories(scope, project, source_agent, updated_at DESC);
             CREATE INDEX IF NOT EXISTS idx_native_memories_origin
                 ON native_memories(origin_path);
+
+            CREATE TABLE IF NOT EXISTS organize_watermarks (
+                project TEXT PRIMARY KEY,
+                last_event_id INTEGER NOT NULL DEFAULT 0,
+                last_event_epoch INTEGER NOT NULL DEFAULT 0,
+                last_native_mtime INTEGER NOT NULL DEFAULT 0,
+                last_run_at TEXT NOT NULL DEFAULT '',
+                last_run_epoch INTEGER NOT NULL DEFAULT 0,
+                last_status TEXT NOT NULL DEFAULT '',
+                consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                next_retry_epoch INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS organize_runs (
+                id TEXT PRIMARY KEY,
+                project TEXT NOT NULL,
+                trigger TEXT NOT NULL DEFAULT 'manual',
+                agent_id TEXT NOT NULL,
+                model TEXT NOT NULL DEFAULT '',
+                effort TEXT NOT NULL DEFAULT '',
+                events_consumed INTEGER NOT NULL DEFAULT 0,
+                native_memories_consumed INTEGER NOT NULL DEFAULT 0,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cards_applied INTEGER NOT NULL DEFAULT 0,
+                cards_conflicted INTEGER NOT NULL DEFAULT 0,
+                obsolete_marked INTEGER NOT NULL DEFAULT 0,
+                brief_updated INTEGER NOT NULL DEFAULT 0,
+                previous_brief TEXT,
+                applied_brief TEXT,
+                status TEXT NOT NULL DEFAULT 'ok',
+                error_message TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                created_epoch INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_organize_runs_created
+                ON organize_runs(created_epoch DESC);
+            CREATE INDEX IF NOT EXISTS idx_organize_runs_project
+                ON organize_runs(project, created_epoch DESC);
             ",
         )?;
         Ok(())

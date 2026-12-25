@@ -104,6 +104,122 @@ impl Default for OrganizePreferences {
     }
 }
 
+/// Controls whether autonomous incremental organize runs silently, reminds only, or is disabled.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoOrganizeMode {
+    Off,
+    Remind,
+    #[default]
+    Auto,
+}
+
+/// Controls which projects are eligible for autonomous incremental organize runs.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoOrganizeScope {
+    #[default]
+    Curated,
+    PinnedOnly,
+}
+
+fn default_auto_organize_effort() -> Option<String> {
+    Some("medium".to_string())
+}
+
+fn default_min_new_events() -> usize {
+    12
+}
+
+fn default_min_new_sessions() -> usize {
+    2
+}
+
+fn default_min_new_native_memories() -> usize {
+    2
+}
+
+fn default_idle_minutes() -> u64 {
+    15
+}
+
+fn default_cooldown_hours() -> u64 {
+    6
+}
+
+fn default_recent_active_days() -> u32 {
+    7
+}
+
+fn default_max_runs_per_day() -> usize {
+    6
+}
+
+fn default_max_daily_input_tokens() -> usize {
+    80_000
+}
+
+fn default_per_run_token_cap() -> usize {
+    20_000
+}
+
+/// Policy and budget configuration for autonomous incremental AI organize runs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AutoOrganizeConfig {
+    #[serde(default)]
+    pub mode: AutoOrganizeMode,
+    #[serde(default)]
+    pub scope: AutoOrganizeScope,
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default = "default_auto_organize_effort")]
+    pub effort: Option<String>,
+    #[serde(default = "default_min_new_events")]
+    pub min_new_events: usize,
+    #[serde(default = "default_min_new_sessions")]
+    pub min_new_sessions: usize,
+    #[serde(default = "default_min_new_native_memories")]
+    pub min_new_native_memories: usize,
+    #[serde(default = "default_idle_minutes")]
+    pub idle_minutes: u64,
+    #[serde(default = "default_cooldown_hours")]
+    pub cooldown_hours: u64,
+    #[serde(default = "default_recent_active_days")]
+    pub recent_active_days: u32,
+    #[serde(default = "default_max_runs_per_day")]
+    pub max_runs_per_day: usize,
+    #[serde(default = "default_max_daily_input_tokens")]
+    pub max_daily_input_tokens: usize,
+    #[serde(default = "default_per_run_token_cap")]
+    pub per_run_token_cap: usize,
+    #[serde(default)]
+    pub paused_reason: Option<String>,
+}
+
+impl Default for AutoOrganizeConfig {
+    fn default() -> Self {
+        Self {
+            mode: AutoOrganizeMode::default(),
+            scope: AutoOrganizeScope::default(),
+            agent_id: None,
+            model: None,
+            effort: default_auto_organize_effort(),
+            min_new_events: default_min_new_events(),
+            min_new_sessions: default_min_new_sessions(),
+            min_new_native_memories: default_min_new_native_memories(),
+            idle_minutes: default_idle_minutes(),
+            cooldown_hours: default_cooldown_hours(),
+            recent_active_days: default_recent_active_days(),
+            max_runs_per_day: default_max_runs_per_day(),
+            max_daily_input_tokens: default_max_daily_input_tokens(),
+            per_run_token_cap: default_per_run_token_cap(),
+            paused_reason: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiPreferences {
     #[serde(default = "default_theme_mode")]
@@ -154,6 +270,8 @@ pub struct AppConfig {
     pub hook_enabled_agents: Vec<String>,
     #[serde(default)]
     pub organize: OrganizePreferences,
+    #[serde(default)]
+    pub auto_organize: AutoOrganizeConfig,
 }
 
 impl Default for AppConfig {
@@ -170,6 +288,7 @@ impl Default for AppConfig {
             custom_projects: Vec::new(),
             hook_enabled_agents: Vec::new(),
             organize: OrganizePreferences::default(),
+            auto_organize: AutoOrganizeConfig::default(),
         }
     }
 }
@@ -268,6 +387,20 @@ impl MemoryHome {
         self.ensure_dirs()?;
         let json = serde_json::to_string_pretty(cfg)?;
         atomic_write(&self.config_path(), json.as_bytes())
+    }
+}
+
+/// Hide console windows on Windows when spawning background helper subprocesses.
+pub fn configure_background_command(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
     }
 }
 

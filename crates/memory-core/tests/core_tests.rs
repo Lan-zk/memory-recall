@@ -10,20 +10,24 @@ use memory_core::{
     adapters::{generic, AdapterRoots},
     adopt_native_memory, apply_mcp_patch, build_cli_command_spec, build_fts_query,
     build_handoff_draft, build_organize_prompt, describe_schema, detect_agents, discover_by_needle,
-    dismiss_native_memory, execute_readonly_sql, execute_uninstall, format_hook_command,
-    format_hook_command_for, get_native_memory, get_project_context, inspect_uninstall_plan,
-    install_skill, invalidate_memory, list_handoffs, list_hooks, list_memories,
-    list_native_memories, migrate_session_native, parse_agent_organize_output, parse_date_bound,
+    dismiss_native_memory, evaluate_auto_organize_candidates, execute_readonly_sql,
+    format_hook_command, format_hook_command_for, get_daily_organize_usage, get_native_memory,
+    get_organize_watermark, get_project_context, install_skill, invalidate_memory,
+    is_quota_or_auth_error, list_handoffs, list_hooks, list_memories, list_native_memories,
+    list_organize_runs, migrate_session_native, parse_agent_organize_output, parse_date_bound,
     preview_mcp_patch, preview_organize_scope, propose_memory, redact_secrets, remove_mcp_config,
-    remove_skill, resolve_conflict, run_agent_organize_with_runner, save_handoff, set_hook_enabled,
-    set_hook_enabled_with_bin, set_hook_enabled_with_options, slice_chars, snippet_around,
-    sync_all, sync_native_memories, sync_project_markdown, tokenize_for_fts, truncate_chars,
-    write_l0, AppConfig, CliAgentInfo, CliLaunchKind, CliRunnerOutput, ConflictResolution,
-    ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome, MemoryInput,
-    MigrationRequest, MigrationSupport, NativeMemoryRoots, OrganizePreferences, OrganizeRequest,
-    OrganizeStage, OrganizeWriteMode, SaveHandoffRequest, SearchQuery, SessionFilter, TargetRoots,
-    UninstallOptions,
+    remove_skill, resolve_conflict, rollback_organize_run_brief, run_agent_organize_with_runner,
+    run_auto_organize_tick_with_runner, save_handoff, set_hook_enabled, set_hook_enabled_with_bin,
+    set_hook_enabled_with_options, slice_chars, snippet_around, sync_all, sync_native_memories,
+    sync_project_markdown, tokenize_for_fts, truncate_chars, try_acquire_organize_lock, write_l0,
+    AppConfig, AutoOrganizeMode, AutoOrganizeScope, CliAgentInfo,
+    CliLaunchKind, CliRunnerOutput, ConflictResolution, ConnectScope, HandoffDraftRequest,
+    HomePaths, MemoryDb, MemoryHome, MemoryInput, MigrationRequest, MigrationSupport,
+    NativeMemoryRoots, OrganizePreferences, OrganizeRequest, OrganizeStage, OrganizeWriteMode,
+    SaveHandoffRequest, SearchQuery, SessionFilter, TargetRoots,
 };
+#[cfg(unix)]
+use memory_core::{execute_uninstall, inspect_uninstall_plan, UninstallOptions};
 
 #[test]
 fn text_utf8_cjk_safe() {
@@ -2310,7 +2314,7 @@ fn organize_runner_modes_conflicts_obsolete_cancel_and_config_defaults() {
             Ok(CliRunnerOutput {
                 stdout: json!({
                     "result": json!({
-                        "brief": "Direct L0 Brief",
+                        "brief": "Direct L0 Brief covering Rust architecture, SQLite WAL storage, CLI workflow, and safety rules.",
                         "cards": [
                             { "kind": "decision", "title": "Caching Strategy", "content": "Switch cache to SQLite mmap.", "confidence": 0.8, "evidence_event_ids": [2] },
                             { "kind": "pitfall", "title": "Token Limit Guard", "content": "Cap digest tokens before spawn.", "confidence": 0.95, "evidence_event_ids": [3] }
@@ -2327,7 +2331,10 @@ fn organize_runner_modes_conflicts_obsolete_cancel_and_config_defaults() {
     )
     .unwrap();
     assert!(apply_res.brief_applied);
-    assert_eq!(memory_core::read_l0(&db, "orgtest").unwrap().unwrap().body, "Direct L0 Brief");
+    assert_eq!(
+        memory_core::read_l0(&db, "orgtest").unwrap().unwrap().body,
+        "Direct L0 Brief covering Rust architecture, SQLite WAL storage, CLI workflow, and safety rules."
+    );
     assert_eq!(apply_res.cards.len(), 2);
     let conflict_card = apply_res.cards.iter().find(|c| c.title == "Caching Strategy").unwrap();
     let active_card = apply_res.cards.iter().find(|c| c.title == "Token Limit Guard").unwrap();
@@ -2591,4 +2598,779 @@ fn native_memories_sync_all_agents_idempotency_adopt_prune_and_organizer_fusion(
     assert_eq!(stats3.removed, 1);
     assert!(get_native_memory(&db, &claude_rule.id).unwrap().is_none());
     assert!(memory_core::get_memory(&db, &adopted1.id).unwrap().is_some());
+}
+
+fn make_test_organize_agent() -> CliAgentInfo {
+    CliAgentInfo {
+        id: "claude".into(),
+        label: "Claude Code".into(),
+        available: true,
+        executable_path: Some(PathBuf::from("/usr/local/bin/claude")),
+        launch_kind: CliLaunchKind::Direct,
+        models: vec!["default".into()],
+        efforts: vec!["medium".into()],
+        supports_effort: true,
+        default_model: "default".into(),
+        default_effort: "medium".into(),
+    }
+}
+
+fn seed_event(
+    db: &MemoryDb,
+    uid: &str,
+    session_id: &str,
+    project: &str,
+    project_path: &str,
+    role: &str,
+    content: &str,
+    ts_epoch: i64,
+) {
+    let ts = chrono::DateTime::from_timestamp(ts_epoch, 0)
+        .unwrap()
+        .to_rfc3339();
+    db.insert_events_batch(&[memory_core::NewEvent {
+        event_uid: uid.into(),
+        source: "claude".into(),
+        session_id: session_id.into(),
+        project: project.into(),
+        project_path: project_path.into(),
+        title: format!("Session {session_id}"),
+        role: role.into(),
+        content: content.into(),
+        raw_tool_summary: String::new(),
+        ts,
+        ts_epoch,
+        origin_path: format!("/fake/{session_id}.jsonl"),
+        meta_json: "{}".into(),
+    }])
+    .unwrap();
+}
+
+fn seed_native_memory(db: &MemoryDb, id: &str, project: &str, title: &str, body: &str, mtime: i64) {
+    db.conn()
+        .execute(
+            "INSERT INTO native_memories (
+                id, source_agent, scope, project, project_path, kind, title, summary, body,
+                origin_path, section_key, origin_session_id, file_mtime, token_estimate,
+                adopted_memory_id, dismissed, updated_at
+            ) VALUES (?1, 'claude', 'project', ?2, '/work/p', 'decision', ?3, ?3, ?4,
+                      '/fake/nm.md', '', NULL, ?5, 20, NULL, 0, '2026-12-01T00:00:00Z')",
+            rusqlite::params![id, project, title, body, mtime],
+        )
+        .unwrap();
+}
+
+#[test]
+fn auto_organize_config_defaults_and_backwards_compat() {
+    let cfg: AppConfig = serde_json::from_str(r#"{"privacy_paused": false}"#).unwrap();
+    assert_eq!(cfg.auto_organize.mode, AutoOrganizeMode::Auto);
+    assert_eq!(cfg.auto_organize.scope, AutoOrganizeScope::Curated);
+    assert_eq!(cfg.auto_organize.agent_id, None);
+    assert_eq!(cfg.auto_organize.model, None);
+    assert_eq!(cfg.auto_organize.effort.as_deref(), Some("medium"));
+    assert_eq!(cfg.auto_organize.min_new_events, 12);
+    assert_eq!(cfg.auto_organize.min_new_sessions, 2);
+    assert_eq!(cfg.auto_organize.min_new_native_memories, 2);
+    assert_eq!(cfg.auto_organize.idle_minutes, 15);
+    assert_eq!(cfg.auto_organize.cooldown_hours, 6);
+    assert_eq!(cfg.auto_organize.recent_active_days, 7);
+    assert_eq!(cfg.auto_organize.max_runs_per_day, 6);
+    assert_eq!(cfg.auto_organize.max_daily_input_tokens, 80_000);
+    assert_eq!(cfg.auto_organize.per_run_token_cap, 20_000);
+    assert_eq!(cfg.auto_organize.paused_reason, None);
+}
+
+#[test]
+fn evaluate_auto_organize_candidates_filters_thresholds_idle_cooldown_and_scope() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    let tmp = TempDir::new().unwrap();
+    let home = MemoryHome::from_path(tmp.path().join("home"));
+    let db = MemoryDb::open_home(&home).unwrap();
+    let now: i64 = 1_798_000_000;
+
+    // 1. Eligible via events+sessions threshold (newer activity)
+    for i in 0..12 {
+        let sid = if i < 6 { "el-s1" } else { "el-s2" };
+        seed_event(
+            &db,
+            &format!("el-{i}"),
+            sid,
+            "eligible-app",
+            "/work/eligible-app",
+            "user",
+            &format!("Substantive architecture decision number {i} for eligible app."),
+            now - 1_200,
+        );
+    }
+
+    // 2. Eligible via native memories threshold (older than eligible-app -> sorts second)
+    seed_event(
+        &db,
+        "nm-ev-1",
+        "nm-s1",
+        "native-app",
+        "/work/native-app",
+        "user",
+        "Small session that references native memory updates.",
+        now - 3_600,
+    );
+    seed_native_memory(&db, "nm-1", "native-app", "Rule A", "Always use WAL mode for writes.", now - 2_000);
+    seed_native_memory(&db, "nm-2", "native-app", "Rule B", "Never mutate raw session logs.", now - 1_800);
+
+    // 3. Below threshold
+    seed_event(
+        &db,
+        "low-1",
+        "low-s1",
+        "low-app",
+        "/work/low-app",
+        "user",
+        "Only one event in one session so far.",
+        now - 2_000,
+    );
+
+    // 4. Too recently active (idle debounce)
+    for i in 0..12 {
+        let sid = if i < 6 { "hot-s1" } else { "hot-s2" };
+        seed_event(
+            &db,
+            &format!("hot-{i}"),
+            sid,
+            "active-now",
+            "/work/active-now",
+            "user",
+            &format!("Very fresh event {i} still being worked on right now."),
+            now - 60,
+        );
+    }
+
+    // 5. Unwatermarked old project (> recent_active_days=7)
+    for i in 0..12 {
+        let sid = if i < 6 { "old-s1" } else { "old-s2" };
+        seed_event(
+            &db,
+            &format!("old-{i}"),
+            sid,
+            "ancient-app",
+            "/work/ancient-app",
+            "user",
+            &format!("Historical event {i} from twenty days ago."),
+            now - 20 * 86_400,
+        );
+    }
+
+    // 6. Hidden project & noise temp path
+    for i in 0..12 {
+        seed_event(
+            &db,
+            &format!("hid-{i}"),
+            if i < 6 { "h1" } else { "h2" },
+            "hidden-app",
+            "/work/hidden-app",
+            "user",
+            &format!("Hidden project message {i} should never appear."),
+            now - 1_500,
+        );
+        seed_event(
+            &db,
+            &format!("tmp-{i}"),
+            if i < 6 { "t1" } else { "t2" },
+            "scratch-tmp",
+            "/tmp/scratch-tmp",
+            "user",
+            &format!("Temp scratch message {i} should never appear."),
+            now - 1_500,
+        );
+    }
+
+    // 7. Cooldown project (watermarked and run 1h ago while cooldown=6h)
+    for i in 0..12 {
+        seed_event(
+            &db,
+            &format!("cd-{i}"),
+            if i < 6 { "c1" } else { "c2" },
+            "cool-app",
+            "/work/cool-app",
+            "user",
+            &format!("Cooldown project decision {i} waiting for next window."),
+            now - 1_500,
+        );
+    }
+    db.conn()
+        .execute(
+            "INSERT INTO organize_watermarks
+             (project, last_event_id, last_event_epoch, last_native_mtime, last_run_at, last_run_epoch, last_status, consecutive_failures, next_retry_epoch)
+             VALUES ('cool-app', 0, 0, 0, '2026-12-01T00:00:00Z', ?1, 'ok', 0, 0)",
+            rusqlite::params![now - 3_600],
+        )
+        .unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.hidden_projects = vec!["hidden-app".into()];
+    let cands = evaluate_auto_organize_candidates(&db, &cfg, now).unwrap();
+
+    assert!(!cands.iter().any(|c| c.project == "hidden-app"));
+    assert!(!cands.iter().any(|c| c.project == "scratch-tmp"));
+
+    let eligible: Vec<&str> = cands
+        .iter()
+        .filter(|c| c.eligible)
+        .map(|c| c.project.as_str())
+        .collect();
+    assert_eq!(eligible, vec!["eligible-app", "native-app"]);
+
+    let low = cands.iter().find(|c| c.project == "low-app").unwrap();
+    assert!(low.skip_reason.as_deref().unwrap().contains("below threshold"));
+    let hot = cands.iter().find(|c| c.project == "active-now").unwrap();
+    assert!(hot.skip_reason.as_deref().unwrap().contains("active recently"));
+    let old = cands.iter().find(|c| c.project == "ancient-app").unwrap();
+    assert!(old.skip_reason.as_deref().unwrap().contains("first-run guard"));
+    let cool = cands.iter().find(|c| c.project == "cool-app").unwrap();
+    assert!(cool.cooldown_remaining_secs > 0);
+    assert!(cool.skip_reason.as_deref().unwrap().contains("cooldown"));
+
+    // PinnedOnly scope restricts strictly to pinned_projects
+    cfg.auto_organize.scope = AutoOrganizeScope::PinnedOnly;
+    cfg.pinned_projects = vec!["native-app".into()];
+    let pinned_cands = evaluate_auto_organize_candidates(&db, &cfg, now).unwrap();
+    assert_eq!(pinned_cands.len(), 1);
+    assert_eq!(pinned_cands[0].project, "native-app");
+    assert!(pinned_cands[0].eligible);
+
+    // Remind mode returns candidates without invoking runner
+    cfg.auto_organize.mode = AutoOrganizeMode::Remind;
+    let remind_rep = run_auto_organize_tick_with_runner(
+        &db,
+        &home,
+        &cfg,
+        &make_test_organize_agent(),
+        now,
+        Arc::new(AtomicBool::new(false)),
+        |_spec, _c, _cb| panic!("remind mode must not invoke runner"),
+        |_p| {},
+    )
+    .unwrap();
+    assert!(remind_rep.executed_run.is_none());
+    assert!(remind_rep.skipped_reason.as_deref().unwrap().contains("remind"));
+    assert_eq!(remind_rep.candidates.len(), 1);
+}
+
+#[test]
+fn auto_organize_tick_incremental_quality_gates_and_noop() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    let tmp = TempDir::new().unwrap();
+    let home = MemoryHome::from_path(tmp.path().join("home"));
+    let db = MemoryDb::open_home(&home).unwrap();
+    let now: i64 = memory_core::now_iso_and_epoch().1;
+    let agent = make_test_organize_agent();
+
+    let prev_brief = "Previous solid brief describing the initial architecture and test commands for delta-app.";
+    write_l0(&db, "delta-app", prev_brief, Some("manual")).unwrap();
+
+    // Seed existing active card to test supersede AND existing auto-load card for near-dup + cap
+    let old_decision = memory_core::upsert_memory(
+        &db,
+        &MemoryInput {
+            id: None,
+            scope: "project".into(),
+            project: "delta-app".into(),
+            tier: "l1".into(),
+            kind: "decision".into(),
+            title: "Legacy Queue Backend".into(),
+            summary: "Use in-memory channel".into(),
+            body: "Store background jobs in an unbounded in-memory channel.".into(),
+            status: Some("active".into()),
+            auto_load: true,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: Some("claude".into()),
+        },
+    )
+    .unwrap();
+    let dup_target = memory_core::upsert_memory(
+        &db,
+        &MemoryInput {
+            id: None,
+            scope: "project".into(),
+            project: "delta-app".into(),
+            tier: "l1".into(),
+            kind: "rule".into(),
+            title: "WAL Mode Required".into(),
+            summary: "Enable SQLite WAL mode".into(),
+            body: "Always configure SQLite journal_mode=WAL and busy_timeout=5000 on startup.".into(),
+            status: Some("active".into()),
+            auto_load: true,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: Some("claude".into()),
+        },
+    )
+    .unwrap();
+    // Add 10 more auto-loaded cards -> total active auto_load = 12 (after superseding 1 -> 11!)
+    for idx in 0..10 {
+        memory_core::upsert_memory(
+            &db,
+            &MemoryInput {
+                id: None,
+                scope: "project".into(),
+                project: "delta-app".into(),
+                tier: "l1".into(),
+                kind: "fact".into(),
+                title: format!("Baseline Convention {idx}"),
+                summary: format!("Baseline note {idx}"),
+                body: format!("Keep module boundary {idx} explicit and covered by integration tests."),
+                status: Some("active".into()),
+                auto_load: true,
+                source_session_id: None,
+                source_event_id: None,
+                source_agent: Some("claude".into()),
+            },
+        )
+        .unwrap();
+    }
+
+    for i in 0..12 {
+        seed_event(
+            &db,
+            &format!("d-old-{i}"),
+            if i < 6 { "ds1" } else { "ds2" },
+            "delta-app",
+            "/work/delta-app",
+            "user",
+            &format!("Initial round marker ALPHA_{i} describing durable queue migration."),
+            now - 3_600,
+        );
+    }
+
+    let mut cfg = AppConfig::default();
+    cfg.auto_organize.min_new_events = 2;
+    cfg.auto_organize.min_new_sessions = 1;
+    cfg.auto_organize.idle_minutes = 5;
+    cfg.auto_organize.cooldown_hours = 0;
+
+    let new_brief = "Updated L0 brief for delta-app covering persistent SQLite queue, WAL mode, and incremental AI organizer.";
+    let rep1 = run_auto_organize_tick_with_runner(
+        &db,
+        &home,
+        &cfg,
+        &agent,
+        now,
+        Arc::new(AtomicBool::new(false)),
+        |spec, _c, _cb| {
+            let prompt = spec.stdin_text.as_deref().unwrap();
+            assert!(prompt.contains("supersedes_memory_id"));
+            Ok(CliRunnerOutput {
+                stdout: json!({
+                    "result": json!({
+                        "brief": new_brief,
+                        "cards": [
+                            // Dropped: low confidence (< 0.55)
+                            { "kind": "fact", "title": "Low Conf Card", "content": "Speculative guess that should be dropped completely.", "confidence": 0.40, "evidence_event_ids": [1] },
+                            // Dropped: too short (< 12 chars)
+                            { "kind": "rule", "title": "Too Short", "content": "Use fmt.", "confidence": 0.95, "evidence_event_ids": [1] },
+                            // Pending: confidence 0.55..0.70
+                            { "kind": "pitfall", "title": "Medium Conf Pitfall", "content": "Watch out for long JSONL lines when streaming session files.", "confidence": 0.62, "evidence_event_ids": [2] },
+                            // Dropped: near duplicate of WAL Mode Required
+                            { "kind": "rule", "title": "WAL Mode Required", "content": "Always configure SQLite journal_mode=WAL and busy_timeout=5000 on startup!", "confidence": 0.95, "evidence_event_ids": [2] },
+                            // Activated + supersedes old_decision (frees slot 11 -> auto_load = true!)
+                            { "kind": "decision", "title": "Persistent SQLite Queue", "content": "Replace in-memory channel with durable SQLite-backed job queue.", "confidence": 0.92, "evidence_event_ids": [3], "supersedes_memory_id": old_decision.id },
+                            // Activated beyond auto-load cap (12/12 already) -> active with auto_load = false!
+                            { "kind": "decision", "title": "Retry Backoff Policy", "content": "Use exponential retry backoff of 1h, 6h, and 24h on transient CLI errors.", "confidence": 0.90, "evidence_event_ids": [4] }
+                        ],
+                        "obsolete_memory_ids": []
+                    }).to_string(),
+                    "usage": { "input_tokens": 1200, "output_tokens": 250 }
+                })
+                .to_string(),
+                exit_code: Some(0),
+                ..Default::default()
+            })
+        },
+        |_p| {},
+    )
+    .unwrap();
+
+    let run1 = rep1.executed_run.expect("first run must execute");
+    assert_eq!(run1.status, "ok");
+    assert_eq!(run1.trigger, "auto");
+    assert_eq!(run1.previous_brief.as_deref(), Some(prev_brief));
+    assert_eq!(run1.applied_brief.as_deref(), Some(new_brief));
+    assert!(run1.brief_updated);
+    assert_eq!(run1.cards_applied, 2);
+    assert_eq!(run1.cards_conflicted, 0);
+    assert_eq!(run1.obsolete_marked, 1);
+    assert_eq!(run1.input_tokens, 1200);
+    assert_eq!(memory_core::read_l0(&db, "delta-app").unwrap().unwrap().body, new_brief);
+
+    // Old decision superseded cleanly -> stale; dup target untouched; new cards respect gates
+    assert_eq!(memory_core::get_memory(&db, &old_decision.id).unwrap().unwrap().status, "stale");
+    assert_eq!(memory_core::get_memory(&db, &dup_target.id).unwrap().unwrap().status, "active");
+
+    let all_mems = list_memories(&db, Some("project"), Some("delta-app"), Some("l1"), None).unwrap();
+    assert!(!all_mems.iter().any(|m| m.title == "Low Conf Card"));
+    assert!(!all_mems.iter().any(|m| m.title == "Too Short"));
+    let med = all_mems.iter().find(|m| m.title == "Medium Conf Pitfall").unwrap();
+    assert_eq!(med.status, "pending");
+    assert!(!med.auto_load);
+    let sup = all_mems.iter().find(|m| m.title == "Persistent SQLite Queue").unwrap();
+    assert_eq!(sup.status, "active");
+    assert!(sup.auto_load);
+    let overflow = all_mems.iter().find(|m| m.title == "Retry Backoff Policy").unwrap();
+    assert_eq!(overflow.status, "active");
+    assert!(!overflow.auto_load);
+    assert_eq!(
+        all_mems
+            .iter()
+            .filter(|m| m.status == "active" && m.title == "WAL Mode Required")
+            .count(),
+        1
+    );
+
+    let wm1 = get_organize_watermark(&db, "delta-app").unwrap().unwrap();
+    assert!(wm1.last_event_id > 0);
+    assert_eq!(wm1.last_status, "ok");
+
+    // Seed ONLY new delta events and verify second run is incremental + rejects refusal brief -> noop
+    for i in 0..3 {
+        seed_event(
+            &db,
+            &format!("d-new-{i}"),
+            "ds3",
+            "delta-app",
+            "/work/delta-app",
+            "user",
+            &format!("Second round marker BETA_{i} routine status chatter."),
+            now - 600,
+        );
+    }
+    let rep2 = run_auto_organize_tick_with_runner(
+        &db,
+        &home,
+        &cfg,
+        &agent,
+        now + 10,
+        Arc::new(AtomicBool::new(false)),
+        |spec, _c, _cb| {
+            let prompt = spec.stdin_text.as_deref().unwrap();
+            assert!(!prompt.contains("ALPHA_0"), "old events must not be re-fed");
+            assert!(prompt.contains("BETA_0"), "new delta events must be included");
+            assert!(prompt.contains("本次为增量整理"));
+            Ok(CliRunnerOutput {
+                stdout: json!({
+                    "result": json!({
+                        "brief": "抱歉，本次增量内容没有足够信息更新简报，我也无法判断现有约定是否变化。",
+                        "cards": [],
+                        "obsolete_memory_ids": []
+                    }).to_string(),
+                    "usage": { "input_tokens": 300, "output_tokens": 20 }
+                })
+                .to_string(),
+                exit_code: Some(0),
+                ..Default::default()
+            })
+        },
+        |_p| {},
+    )
+    .unwrap();
+    let run2 = rep2.executed_run.expect("second run must execute");
+    assert_eq!(run2.status, "noop");
+    assert!(!run2.brief_updated);
+    // Refusal brief rejected -> existing valid L0 preserved!
+    assert_eq!(memory_core::read_l0(&db, "delta-app").unwrap().unwrap().body, new_brief);
+
+    let wm2 = get_organize_watermark(&db, "delta-app").unwrap().unwrap();
+    assert!(wm2.last_event_id > wm1.last_event_id);
+
+    // Rollback run1 restores prev_brief
+    let restored = rollback_organize_run_brief(&db, &run1.id).unwrap();
+    assert_eq!(restored.as_deref(), Some(prev_brief));
+    assert_eq!(memory_core::read_l0(&db, "delta-app").unwrap().unwrap().body, prev_brief);
+}
+
+#[test]
+fn auto_organize_rollback_none_budget_lock_backoff_and_quota_pause() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
+
+    let tmp = TempDir::new().unwrap();
+    let home = MemoryHome::from_path(tmp.path().join("home"));
+    let db = MemoryDb::open_home(&home).unwrap();
+    let now: i64 = memory_core::now_iso_and_epoch().1;
+    let agent = make_test_organize_agent();
+
+    assert!(is_quota_or_auth_error("HTTP 429 Too Many Requests"));
+    assert!(is_quota_or_auth_error("Error: rate limit exceeded"));
+    assert!(is_quota_or_auth_error("401 Unauthorized: not logged in"));
+    assert!(is_quota_or_auth_error("insufficient credit balance / billing"));
+    assert!(is_quota_or_auth_error("quota exhausted"));
+    assert!(!is_quota_or_auth_error("syntax error on line 14290"));
+    assert!(!is_quota_or_auth_error("connection timeout after 180s"));
+
+    // Cross-process lock contention + stale lock recovery
+    let guard = try_acquire_organize_lock(&home).unwrap().expect("should acquire lock");
+    assert!(try_acquire_organize_lock(&home).unwrap().is_none());
+    drop(guard);
+    let lock_path = home.root().join("organize.lock");
+    fs::write(&lock_path, "99999 0\n").unwrap();
+    let old_time = SystemTime::now() - Duration::from_secs(900);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&lock_path)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    let recovered = try_acquire_organize_lock(&home)
+        .unwrap()
+        .expect("stale lock (>10m) must be recovered");
+    drop(recovered);
+    assert!(!lock_path.exists());
+
+    for i in 0..4 {
+        seed_event(
+            &db,
+            &format!("q-{i}"),
+            "qs1",
+            "guard-app",
+            "/work/guard-app",
+            "user",
+            &format!("Guard test event {i} covering retries, rollback, and quota."),
+            now - 1_800,
+        );
+    }
+
+    let mut cfg = AppConfig::default();
+    cfg.auto_organize.min_new_events = 2;
+    cfg.auto_organize.min_new_sessions = 1;
+    cfg.auto_organize.idle_minutes = 5;
+    cfg.auto_organize.cooldown_hours = 0;
+
+    // Rollback when previous_brief was None invalidates active L0
+    let first_brief = "Brand new initial brief for guard-app created during first autonomous organize run.";
+    let ok_rep = run_auto_organize_tick_with_runner(
+        &db,
+        &home,
+        &cfg,
+        &agent,
+        now,
+        Arc::new(AtomicBool::new(false)),
+        |_spec, _c, _cb| {
+            Ok(CliRunnerOutput {
+                stdout: json!({
+                    "result": json!({ "brief": first_brief, "cards": [], "obsolete_memory_ids": [] }).to_string(),
+                    "usage": { "input_tokens": 500, "output_tokens": 50 }
+                })
+                .to_string(),
+                exit_code: Some(0),
+                ..Default::default()
+            })
+        },
+        |_p| {},
+    )
+    .unwrap();
+    let ok_run = ok_rep.executed_run.unwrap();
+    assert!(ok_run.previous_brief.is_none());
+    assert!(memory_core::read_l0(&db, "guard-app").unwrap().is_some());
+    assert_eq!(rollback_organize_run_brief(&db, &ok_run.id).unwrap(), None);
+    assert!(memory_core::read_l0(&db, "guard-app").unwrap().is_none());
+
+    // Daily budget exhaustion skips without invoking runner
+    let mut capped_cfg = cfg.clone();
+    capped_cfg.auto_organize.max_runs_per_day = 1;
+    let usage = get_daily_organize_usage(&db, &capped_cfg.auto_organize, now).unwrap();
+    assert_eq!(usage.runs_today, 1);
+    assert_eq!(usage.input_tokens_today, 500);
+    let budget_rep = run_auto_organize_tick_with_runner(
+        &db,
+        &home,
+        &capped_cfg,
+        &agent,
+        now + 10,
+        Arc::new(AtomicBool::new(false)),
+        |_spec, _c, _cb| panic!("budget exhausted must skip runner"),
+        |_p| {},
+    )
+    .unwrap();
+    assert!(budget_rep.skipped_reason.as_deref().unwrap().contains("run budget"));
+
+    // Lock contention skips cleanly
+    for i in 0..3 {
+        seed_event(
+            &db,
+            &format!("q-new-{i}"),
+            "qs2",
+            "guard-app",
+            "/work/guard-app",
+            "user",
+            &format!("New event {i} for backoff and lock contention checks."),
+            now - 1_000,
+        );
+    }
+    let _held = try_acquire_organize_lock(&home).unwrap().unwrap();
+    let lock_rep = run_auto_organize_tick_with_runner(
+        &db,
+        &home,
+        &cfg,
+        &agent,
+        now + 20,
+        Arc::new(AtomicBool::new(false)),
+        |_spec, _c, _cb| panic!("held lock must skip runner"),
+        |_p| {},
+    )
+    .unwrap();
+    assert_eq!(lock_rep.skipped_reason.as_deref(), Some("organize lock busy"));
+    drop(_held);
+
+    // Exponential failure backoff: 1h -> 6h -> 24h without advancing watermark
+    let wm_before = get_organize_watermark(&db, "guard-app").unwrap().unwrap();
+    let fail_delays = [(0i64, 3_600i64), (3_601, 21_600), (3_601 + 21_601, 86_400)];
+    for (idx, (offset, expected_backoff)) in fail_delays.iter().enumerate() {
+        let t = now + 100 + offset;
+        let rep = run_auto_organize_tick_with_runner(
+            &db,
+            &home,
+            &cfg,
+            &agent,
+            t,
+            Arc::new(AtomicBool::new(false)),
+            |_spec, _c, _cb| {
+                Ok(CliRunnerOutput {
+                    stderr: "transient internal error".into(),
+                    exit_code: Some(1),
+                    ..Default::default()
+                })
+            },
+            |_p| {},
+        )
+        .unwrap();
+        let run = rep.executed_run.unwrap();
+        assert_eq!(run.status, "failed");
+        let wm = get_organize_watermark(&db, "guard-app").unwrap().unwrap();
+        assert_eq!(wm.consecutive_failures, (idx + 1) as i64);
+        assert_eq!(wm.next_retry_epoch, t + expected_backoff);
+        assert_eq!(wm.last_event_id, wm_before.last_event_id);
+    }
+
+    // Quota error triggers quota_paused and persists paused_reason in config.json
+    let qt = now + 100 + 3_601 + 21_601 + 86_401;
+    let q_rep = run_auto_organize_tick_with_runner(
+        &db,
+        &home,
+        &cfg,
+        &agent,
+        qt,
+        Arc::new(AtomicBool::new(false)),
+        |_spec, _c, _cb| {
+            Ok(CliRunnerOutput {
+                stderr: "HTTP 429 rate limit exceeded".into(),
+                exit_code: Some(1),
+                ..Default::default()
+            })
+        },
+        |_p| {},
+    )
+    .unwrap();
+    assert!(q_rep.quota_paused.is_some());
+    assert_eq!(q_rep.executed_run.unwrap().status, "quota_paused");
+    let saved_cfg = home.load_config().unwrap();
+    assert!(saved_cfg.auto_organize.paused_reason.is_some());
+    assert!(list_organize_runs(&db, Some("guard-app"), 10).unwrap().len() >= 5);
+
+    // Next tick immediately skips due to paused_reason
+    let paused_rep = run_auto_organize_tick_with_runner(
+        &db,
+        &home,
+        &saved_cfg,
+        &agent,
+        qt + 200_000,
+        Arc::new(AtomicBool::new(false)),
+        |_spec, _c, _cb| panic!("quota paused must skip runner"),
+        |_p| {},
+    )
+    .unwrap();
+    assert!(paused_rep.quota_paused.is_some());
+    assert!(paused_rep.skipped_reason.as_deref().unwrap().contains("paused"));
+}
+
+#[test]
+fn windows_claude_dir_fallback_and_opencode_wal_and_watch_dirs() {
+    let tmp = TempDir::new().unwrap();
+
+    // 1. AdapterRoots::watch_dirs includes native memory roots
+    let roots = AdapterRoots::under_root(tmp.path());
+    let watch = roots.watch_dirs();
+    assert!(watch.contains(&roots.native_memories.zcode_memories_dir));
+    assert!(watch.contains(&roots.native_memories.codex_dir.join("memories")));
+
+    // 2. Orphan Windows Claude encoded dirs (D--demo, D--WorkLocal-Code-foo, D--WorkLocal-Code-my-app)
+    let db = MemoryDb::open_in_memory().unwrap();
+    let nm_roots = NativeMemoryRoots::under_root(tmp.path().join("nm"));
+    for (enc_dir, title) in [
+        ("D--demo", "Win Demo Card"),
+        ("D--WorkLocal-Code-foo", "Win Foo Card"),
+        ("D--WorkLocal-Code-my-app", "Win Hyphen App Card"),
+    ] {
+        let p = nm_roots
+            .claude_projects_dir
+            .join(enc_dir)
+            .join("memory/rule.md");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(
+            &p,
+            format!("---\nname: {title}\ntype: project\n---\nDurable Windows project note.\n"),
+        )
+        .unwrap();
+    }
+    sync_native_memories(&db, &nm_roots).unwrap();
+    let items = list_native_memories(&db, Some("project"), None, Some("claude"), false).unwrap();
+    assert_eq!(
+        items.iter().find(|m| m.title == "Win Demo Card").unwrap().project,
+        "demo"
+    );
+    assert_eq!(
+        items.iter().find(|m| m.title == "Win Foo Card").unwrap().project,
+        "foo"
+    );
+    assert_eq!(
+        items.iter().find(|m| m.title == "Win Hyphen App Card").unwrap().project,
+        "my-app"
+    );
+
+    // 3. OpenCode WAL mtime/size check picks up new WAL rows without main DB file size change
+    let oc_dir = tmp.path().join("oc");
+    fs::create_dir_all(&oc_dir).unwrap();
+    let oc_db = oc_dir.join("opencode.db");
+    let writer = Connection::open(&oc_db).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, title TEXT);
+             CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+             INSERT INTO session_v2 VALUES ('oc-s1', '/work/ocproj', 'OC WAL Demo');
+             INSERT INTO session_message VALUES ('m1', 'oc-s1', 'user', 1798000000, '{\"text\":\"first wal message\"}');
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .unwrap();
+    let oc_roots = AdapterRoots {
+        opencode_db_path: oc_db.clone(),
+        ..AdapterRoots::under_root(tmp.path().join("empty"))
+    };
+    let s1 = sync_all(&db, &oc_roots, &AppConfig::default()).unwrap();
+    assert_eq!(s1.total_inserted, 1);
+
+    // Append a second message strictly inside WAL (no checkpoint)
+    writer
+        .execute(
+            "INSERT INTO session_message VALUES ('m2', 'oc-s1', 'user', 1798000010, '{\"text\":\"second wal message\"}')",
+            [],
+        )
+        .unwrap();
+    let wal_path = oc_dir.join("opencode.db-wal");
+    assert!(wal_path.exists());
+    let s2 = sync_all(&db, &oc_roots, &AppConfig::default()).unwrap();
+    assert_eq!(s2.total_inserted, 1);
 }

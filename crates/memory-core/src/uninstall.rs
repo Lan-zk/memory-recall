@@ -250,6 +250,7 @@ fn is_cargo_target_path(path: &Path) -> bool {
     lower.contains("/target/debug") || lower.contains("/target/release") || lower.ends_with("/target")
 }
 
+#[cfg(not(windows))]
 fn is_real_user_home(paths: &HomePaths) -> bool {
     let Some(real_home) = crate::config::resolve_user_home_dir() else {
         return false;
@@ -300,14 +301,18 @@ fn is_removable_unix_symlink(path: &Path) -> bool {
 
 #[cfg(windows)]
 fn detect_windows_cli_path_entries() -> Vec<String> {
-    let output = std::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "[Environment]::GetEnvironmentVariable('Path','User')",
-        ])
-        .output();
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        "[Environment]::GetEnvironmentVariable('Path','User')",
+    ])
+    .stdin(std::process::Stdio::null());
+    crate::config::configure_background_command(&mut cmd);
+    let output = cmd.output();
     let Ok(out) = output else {
         return Vec::new();
     };
@@ -348,17 +353,21 @@ fn remove_cli_entries(cli_paths: &[String], report: &mut UninstallReport) {
                     .push(format!("skipped unsafe Windows PATH entry: {entry}"));
                 continue;
             }
-            let status = std::process::Command::new("powershell.exe")
-                .env("MRECALL_TARGET_DIR", entry)
+            let mut cmd = std::process::Command::new("powershell.exe");
+            cmd.env("MRECALL_TARGET_DIR", entry)
                 .args([
                     "-NoProfile",
                     "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
                     "-ExecutionPolicy",
                     "Bypass",
                     "-Command",
                     "$target = [Environment]::GetEnvironmentVariable('MRECALL_TARGET_DIR','Process').Trim().TrimEnd('\\'); $raw = [Environment]::GetEnvironmentVariable('Path','User'); if ($null -eq $raw) { exit 0 }; $parts = @($raw -split ';' | Where-Object { $t = $_.Trim(); $t -ne '' -and -not $t.TrimEnd('\\').Equals($target, [StringComparison]::OrdinalIgnoreCase) }); [Environment]::SetEnvironmentVariable('Path', ($parts -join ';'), 'User')",
                 ])
-                .status();
+                .stdin(std::process::Stdio::null());
+            crate::config::configure_background_command(&mut cmd);
+            let status = cmd.status();
             match status {
                 Ok(st) if st.success() => report.cli_links_removed.push(entry.clone()),
                 Ok(st) => report.warnings.push(format!(

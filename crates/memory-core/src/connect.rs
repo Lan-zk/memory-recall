@@ -221,12 +221,13 @@ pub fn apply_mcp_patch(
 /// Spawn `<binary_path> mcp` and send a JSON-RPC `initialize` ping to verify connectivity.
 pub fn test_mcp_binary(binary_path: &str, timeout: Duration) -> Result<McpPingResult> {
     let start = Instant::now();
-    let mut child = match Command::new(binary_path)
-        .arg("mcp")
+    let mut cmd = Command::new(binary_path);
+    cmd.arg("mcp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+        .stderr(Stdio::null());
+    crate::config::configure_background_command(&mut cmd);
+    let mut child = match cmd.spawn()
     {
         Ok(c) => c,
         Err(e) => {

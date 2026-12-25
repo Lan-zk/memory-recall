@@ -15,21 +15,32 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::resolve_user_home_dir;
+use crate::auto_organize::{
+    epoch_to_iso_rfc3339, get_organize_watermark, insert_organize_run, is_quota_or_auth_error,
+    upsert_organize_watermark, OrganizeRunRecord, OrganizeWatermarkRecord,
+};
+use crate::config::{configure_background_command, resolve_user_home_dir};
 use crate::db::MemoryDb;
 use crate::distill::{is_candidate_noise, is_xml_noise};
 use crate::error::{MemoryError, Result};
 use crate::memory_mgr::{invalidate_memory, list_memories, propose_memory, read_l0, write_l0};
-use crate::models::{MemoryInput, MemoryRecord, SessionFilter};
+use crate::models::{EventRecord, MemoryInput, MemoryRecord, SessionFilter};
 use crate::native_memories::list_native_memories;
 use crate::redact::redact_secrets;
 use crate::text::{compact_whitespace, estimate_tokens, now_iso_and_epoch, truncate_chars};
+use crate::tokenizer::tokenize_for_fts;
 
 const DEFAULT_AGENT_TIMEOUT_SECS: u64 = 180;
 const CANCEL_POLL_MS: u64 = 150;
 const PROGRESS_TICK_MS: u64 = 400;
 const DIGEST_PREVIEW_CHARS: usize = 1200;
 const MAX_EVENTS_PER_SESSION: usize = 80;
+const AUTO_APPLY_DROP_CONFIDENCE: f32 = 0.55;
+const AUTO_APPLY_ACTIVE_CONFIDENCE: f32 = 0.70;
+const AUTO_APPLY_MIN_CONTENT_CHARS: usize = 12;
+const AUTO_LOAD_MAX_CARDS: usize = 12;
+const AUTO_LOAD_MAX_TOKENS: usize = 2_800;
+const MIN_L0_BRIEF_CHARS: usize = 40;
 
 /// How a detected CLI executable should be launched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +96,10 @@ pub struct OrganizeRequest {
     pub write_mode: OrganizeWriteMode,
     #[serde(default = "default_true")]
     pub include_native_memories: bool,
+    #[serde(default)]
+    pub since_event_id: Option<i64>,
+    #[serde(default)]
+    pub since_native_mtime: Option<i64>,
 }
 
 impl Default for OrganizeRequest {
@@ -103,6 +118,8 @@ impl Default for OrganizeRequest {
             check_obsolete: true,
             write_mode: OrganizeWriteMode::PendingReview,
             include_native_memories: true,
+            since_event_id: None,
+            since_native_mtime: None,
         }
     }
 }
@@ -123,6 +140,8 @@ pub struct OrganizePreview {
     pub existing_memory_count: usize,
     pub native_memory_count: usize,
     pub global_native_memory_count: usize,
+    pub max_event_id: i64,
+    pub max_native_mtime: i64,
     pub digest_preview: String,
     pub digest: String,
 }
@@ -169,6 +188,8 @@ pub struct ParsedOrganizeCard {
     pub content: String,
     pub confidence: f32,
     pub evidence_event_ids: Vec<i64>,
+    #[serde(default)]
+    pub supersedes_memory_id: Option<String>,
 }
 
 /// Structured result extracted from raw agent CLI output.
@@ -198,6 +219,8 @@ pub struct OrganizeResult {
     pub obsolete_memory_ids: Vec<String>,
     pub obsolete_marked_count: usize,
     pub raw_warning: Option<String>,
+    #[serde(default)]
+    pub run_id: Option<String>,
 }
 
 /// Concrete OS command specification built for a CLI agent invocation.
@@ -377,6 +400,55 @@ fn is_executable_unix(path: &Path) -> bool {
 
 /// Build a redacted, token-capped conversation digest preview without launching any agent.
 pub fn preview_organize_scope(db: &MemoryDb, req: &OrganizeRequest) -> Result<OrganizePreview> {
+    let (preview, _max_event_epoch) = preview_organize_scope_inner(db, req)?;
+    Ok(preview)
+}
+
+fn fetch_session_events_since(
+    db: &MemoryDb,
+    session_id: &str,
+    since_event_id: i64,
+    limit: usize,
+) -> Result<Vec<EventRecord>> {
+    let mut stmt = db.conn().prepare(
+        "SELECT id, event_uid, source, session_id, project, project_path, title, role,
+                content, raw_tool_summary, ts, ts_epoch, meta_json
+         FROM events
+         WHERE session_id = ?1 AND id > ?2
+         ORDER BY ts_epoch ASC, id ASC
+         LIMIT ?3",
+    )?;
+    let rows = stmt.query_map(
+        rusqlite::params![session_id, since_event_id, limit as i64],
+        |row| {
+            Ok(EventRecord {
+                id: row.get(0)?,
+                event_uid: row.get(1)?,
+                source: row.get(2)?,
+                session_id: row.get(3)?,
+                project: row.get(4)?,
+                project_path: row.get(5)?,
+                title: row.get(6)?,
+                role: row.get(7)?,
+                content: row.get(8)?,
+                raw_tool_summary: row.get(9)?,
+                ts: row.get(10)?,
+                ts_epoch: row.get(11)?,
+                meta_json: row.get(12)?,
+            })
+        },
+    )?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+fn preview_organize_scope_inner(
+    db: &MemoryDb,
+    req: &OrganizeRequest,
+) -> Result<(OrganizePreview, i64)> {
     let project_key = req.project_key.trim().to_string();
     let max_sessions = req.max_sessions.clamp(1, 200);
     let token_cap = req.token_cap.max(128);
@@ -392,7 +464,7 @@ pub fn preview_organize_scope(db: &MemoryDb, req: &OrganizeRequest) -> Result<Or
         .filter(|s| !s.is_empty())
         .collect();
 
-    let fetch_limit = if source_filter.is_empty() {
+    let fetch_limit = if source_filter.is_empty() && req.since_event_id.is_none() {
         max_sessions
     } else {
         (max_sessions * 4).clamp(100, 1000)
@@ -412,6 +484,19 @@ pub fn preview_organize_scope(db: &MemoryDb, req: &OrganizeRequest) -> Result<Or
 
     if !source_filter.is_empty() {
         sessions.retain(|s| source_filter.contains(&s.source.to_ascii_lowercase()));
+    }
+    if let Some(since_id) = req.since_event_id {
+        let mut stmt = db.conn().prepare(
+            "SELECT DISTINCT session_id FROM events WHERE project = ?1 AND id > ?2",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![project_key, since_id], |r| {
+            r.get::<_, String>(0)
+        })?;
+        let mut delta_sids = HashSet::new();
+        for r in rows {
+            delta_sids.insert(r?);
+        }
+        sessions.retain(|s| delta_sids.contains(&s.session_id));
     }
     sessions.truncate(max_sessions);
 
@@ -433,6 +518,9 @@ pub fn preview_organize_scope(db: &MemoryDb, req: &OrganizeRequest) -> Result<Or
     let mut will_truncate = false;
     let mut native_memory_count = 0usize;
     let mut global_native_memory_count = 0usize;
+    let mut max_event_id = req.since_event_id.unwrap_or(0);
+    let mut max_native_mtime = req.since_native_mtime.unwrap_or(0);
+    let mut max_event_epoch = 0i64;
 
     if req.include_native_memories {
         let mut proj_native = if project_key.is_empty() {
@@ -441,6 +529,10 @@ pub fn preview_organize_scope(db: &MemoryDb, req: &OrganizeRequest) -> Result<Or
             list_native_memories(db, Some("project"), Some(&project_key), None, false)?
         };
         let mut global_native = list_native_memories(db, Some("global"), None, None, false)?;
+        if let Some(since_mtime) = req.since_native_mtime {
+            proj_native.retain(|m| m.file_mtime > since_mtime);
+            global_native.retain(|m| m.file_mtime > since_mtime);
+        }
         if !source_filter.is_empty() {
             proj_native.retain(|m| source_filter.contains(&m.source_agent.to_ascii_lowercase()));
             global_native.retain(|m| source_filter.contains(&m.source_agent.to_ascii_lowercase()));
@@ -468,6 +560,9 @@ pub fn preview_organize_scope(db: &MemoryDb, req: &OrganizeRequest) -> Result<Or
                     native_lines.push(line);
                     used_tokens += lt;
                     native_memory_count += 1;
+                    if m.file_mtime > max_native_mtime {
+                        max_native_mtime = m.file_mtime;
+                    }
                 }
                 if !will_truncate {
                     for m in global_native.iter().take(10) {
@@ -498,9 +593,17 @@ pub fn preview_organize_scope(db: &MemoryDb, req: &OrganizeRequest) -> Result<Or
     }
 
     'outer: for sess in &sessions {
-        let Some(detail) = db.get_session_detail(&sess.session_id, MAX_EVENTS_PER_SESSION)? else {
-            continue;
+        let events = if let Some(since_id) = req.since_event_id {
+            fetch_session_events_since(db, &sess.session_id, since_id, MAX_EVENTS_PER_SESSION)?
+        } else {
+            let Some(detail) = db.get_session_detail(&sess.session_id, MAX_EVENTS_PER_SESSION)? else {
+                continue;
+            };
+            detail.events
         };
+        if events.is_empty() {
+            continue;
+        }
         let title_clean = compact_whitespace(&redact_secrets(&sess.title));
         let header = format!(
             "\n### Session {} [source={} title={}]",
@@ -515,18 +618,24 @@ pub fn preview_organize_scope(db: &MemoryDb, req: &OrganizeRequest) -> Result<Or
         }
         let mut added_session_header = false;
 
-        for ev in &detail.events {
+        for ev in &events {
             if ev.role.eq_ignore_ascii_case("tool") {
                 excluded_noise_count += 1;
+                max_event_id = max_event_id.max(ev.id);
+                max_event_epoch = max_event_epoch.max(ev.ts_epoch);
                 continue;
             }
             let raw = ev.content.trim();
             if raw.is_empty() {
                 excluded_noise_count += 1;
+                max_event_id = max_event_id.max(ev.id);
+                max_event_epoch = max_event_epoch.max(ev.ts_epoch);
                 continue;
             }
             if is_xml_noise(raw) || is_candidate_noise(raw) {
                 excluded_noise_count += 1;
+                max_event_id = max_event_id.max(ev.id);
+                max_event_epoch = max_event_epoch.max(ev.ts_epoch);
                 continue;
             }
 
@@ -561,6 +670,8 @@ pub fn preview_organize_scope(db: &MemoryDb, req: &OrganizeRequest) -> Result<Or
                     );
                     digest_parts.push(short_line);
                     event_count += 1;
+                    max_event_id = max_event_id.max(ev.id);
+                    max_event_epoch = max_event_epoch.max(ev.ts_epoch);
                 }
                 will_truncate = true;
                 break 'outer;
@@ -575,6 +686,8 @@ pub fn preview_organize_scope(db: &MemoryDb, req: &OrganizeRequest) -> Result<Or
             digest_parts.push(line);
             used_tokens += line_tokens;
             event_count += 1;
+            max_event_id = max_event_id.max(ev.id);
+            max_event_epoch = max_event_epoch.max(ev.ts_epoch);
         }
     }
 
@@ -590,26 +703,36 @@ pub fn preview_organize_scope(db: &MemoryDb, req: &OrganizeRequest) -> Result<Or
     if req.check_obsolete {
         estimated_output_tokens += 140;
     }
+    let session_count = if req.since_event_id.is_some() {
+        sources_map.values().sum()
+    } else {
+        sessions.len()
+    };
     let sources_breakdown: Vec<(String, usize)> = sources_map.into_iter().collect();
     let digest_preview = truncate_chars(&digest, DIGEST_PREVIEW_CHARS);
 
-    Ok(OrganizePreview {
-        project_key: project_key.clone(),
-        project_name: project_key,
-        session_count: sessions.len(),
-        event_count,
-        excluded_noise_count,
-        estimated_input_tokens,
-        estimated_output_tokens,
-        token_cap,
-        will_truncate,
-        sources_breakdown,
-        existing_memory_count,
-        native_memory_count,
-        global_native_memory_count,
-        digest_preview,
-        digest,
-    })
+    Ok((
+        OrganizePreview {
+            project_key: project_key.clone(),
+            project_name: project_key,
+            session_count,
+            event_count,
+            excluded_noise_count,
+            estimated_input_tokens,
+            estimated_output_tokens,
+            token_cap,
+            will_truncate,
+            sources_breakdown,
+            existing_memory_count,
+            native_memory_count,
+            global_native_memory_count,
+            max_event_id,
+            max_native_mtime,
+            digest_preview,
+            digest,
+        },
+        max_event_epoch,
+    ))
 }
 
 /// Construct the exact OS command specification for invoking a supported CLI agent headlessly.
@@ -763,12 +886,16 @@ pub fn build_organize_prompt(
     ));
     out.push_str("## 输出格式（严格 JSON，使用中文）\n");
     out.push_str(
-        "```json\n{\n  \"brief\": \"<= 6 行项目速览（技术栈、关键目录/命令、核心约定、当前主线）；若 generate_brief=false 或信息不足则返回 null\",\n  \"cards\": [\n    {\n      \"kind\": \"decision | rule | pitfall\",\n      \"title\": \"简短标题（6-28字）\",\n      \"content\": \"可复用结论与依据（禁止密钥、禁止 skill 注入或复述套话）\",\n      \"confidence\": 0.85,\n      \"evidence_event_ids\": [123]\n    }\n  ],\n  \"obsolete_memory_ids\": [\"已过时或被新决策替代的现有记忆 ID\"]\n}\n```\n\n",
+        "```json\n{\n  \"brief\": \"<= 6 行项目速览（技术栈、关键目录/命令、核心约定、当前主线）；若 generate_brief=false 或信息不足则返回 null\",\n  \"cards\": [\n    {\n      \"kind\": \"decision | rule | pitfall\",\n      \"title\": \"简短标题（6-28字）\",\n      \"content\": \"可复用结论与依据（禁止密钥、禁止 skill 注入或复述套话）\",\n      \"confidence\": 0.85,\n      \"evidence_event_ids\": [123],\n      \"supersedes_memory_id\": \"可选：若本条决策明确替代某条现有 L1 记忆，填入其 ID，否则为 null\"\n    }\n  ],\n  \"obsolete_memory_ids\": [\"已过时或被新决策替代的现有记忆 ID\"]\n}\n```\n\n",
     );
     out.push_str("约束：\n");
     out.push_str("- 只能引用摘要中真实出现的 `event:<id>`。\n");
     out.push_str("- 忽略 skill 注入提示、Agent 复述确认话术、临时 git/build 状态日志。\n");
     out.push_str("- 若 `extract_memories=false` 返回 `\"cards\": []`；若 `check_obsolete=false` 返回 `\"obsolete_memory_ids\": []`。\n");
+    if req.since_event_id.is_some() || req.since_native_mtime.is_some() {
+        out.push_str("- 本次为增量整理：若新增内容没有值得长期保留的架构决策、规则、避坑点或简报更新，请直接返回 `\"brief\": null` 与 `\"cards\": []`（no-op），不要硬凑填充内容。\n");
+    }
+    out.push_str("- 若新决策明确替代某条现有 L1 记忆，请在卡片中设置 `\"supersedes_memory_id\"` 为旧记忆 ID。\n");
     if req.include_native_memories {
         out.push_str("- 若摘要包含 `## 各 Agent 原生记忆（跨 Agent 去重整合）`，请融合不同 Agent 的原生记忆与近期会话：去重合并相同规则/偏好、识别并消解冲突（以最新有证据的结论为准）。\n");
     }
@@ -783,8 +910,18 @@ pub fn build_organize_prompt(
     }
 
     if (req.check_obsolete || req.extract_memories) && !existing_memories.is_empty() {
+        let mut sorted_mems: Vec<&MemoryRecord> = existing_memories.iter().collect();
+        sorted_mems.sort_by_key(|m| {
+            if m.tier == "l1" && m.status == "active" {
+                0
+            } else if m.status == "active" {
+                1
+            } else {
+                2
+            }
+        });
         out.push_str("## 现有项目记忆（避免重复；仅将明确过时的 ID 放入 obsolete_memory_ids）\n");
-        for m in existing_memories.iter().take(40) {
+        for m in sorted_mems.into_iter().take(40) {
             out.push_str(&format!(
                 "- `{}` | {} | {} | {}\n",
                 m.id,
@@ -913,6 +1050,12 @@ pub fn parse_agent_organize_output(
                 .and_then(Value::as_array)
                 .map(|ids| ids.iter().filter_map(Value::as_i64).collect())
                 .unwrap_or_default();
+            let supersedes_memory_id = item
+                .get("supersedes_memory_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
 
             cards.push(ParsedOrganizeCard {
                 kind,
@@ -920,6 +1063,7 @@ pub fn parse_agent_organize_output(
                 content,
                 confidence,
                 evidence_event_ids,
+                supersedes_memory_id,
             });
         }
     }
@@ -1062,6 +1206,123 @@ impl Drop for TempFileGuard {
     }
 }
 
+pub(crate) struct OrganizeFailure {
+    pub error: MemoryError,
+    pub run: OrganizeRunRecord,
+}
+
+fn is_valid_l0_brief(brief: &str) -> bool {
+    let trimmed = brief.trim();
+    if trimmed.chars().count() < MIN_L0_BRIEF_CHARS {
+        return false;
+    }
+    if trimmed.starts_with('{') || trimmed.starts_with('[') || trimmed.starts_with("```") {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const REFUSAL_PREFIXES_RAW: &[&str] = &[
+        "抱歉",
+        "对不起",
+        "无法",
+        "我无法",
+        "我不能",
+    ];
+    if REFUSAL_PREFIXES_RAW.iter().any(|p| trimmed.starts_with(p)) {
+        return false;
+    }
+    const REFUSAL_PREFIXES_LOWER: &[&str] = &[
+        "i cannot",
+        "i can't",
+        "i am unable",
+        "i'm unable",
+        "sorry",
+        "as an ai",
+        "error:",
+    ];
+    if REFUSAL_PREFIXES_LOWER.iter().any(|p| lower.starts_with(p)) {
+        return false;
+    }
+    true
+}
+
+fn normalize_for_dup(s: &str) -> String {
+    let cleaned: String = s
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || crate::text::is_cjk(c) {
+                c.to_ascii_lowercase()
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    compact_whitespace(&cleaned)
+}
+
+fn token_jaccard(a: &str, b: &str) -> f64 {
+    let ta: HashSet<String> = tokenize_for_fts(a)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let tb: HashSet<String> = tokenize_for_fts(b)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    if ta.is_empty() || tb.is_empty() {
+        return 0.0;
+    }
+    let inter = ta.intersection(&tb).count() as f64;
+    let union = ta.union(&tb).count() as f64;
+    if union == 0.0 {
+        0.0
+    } else {
+        inter / union
+    }
+}
+
+fn is_near_duplicate_card(
+    title: &str,
+    content: &str,
+    active_l1: &[MemoryRecord],
+    exclude_id: Option<&str>,
+) -> bool {
+    let norm_title = normalize_for_dup(title);
+    let norm_body = normalize_for_dup(content);
+    let combined_in = format!("{title} {content}");
+
+    for existing in active_l1 {
+        if exclude_id.is_some_and(|ex| existing.id == ex) {
+            continue;
+        }
+        let ex_title = normalize_for_dup(&existing.title);
+        let ex_body = normalize_for_dup(&existing.body);
+        if norm_title == ex_title && norm_body == ex_body {
+            return true;
+        }
+        let combined_ex = format!("{} {}", existing.title, existing.body);
+        if token_jaccard(&combined_in, &combined_ex) >= 0.80 {
+            return true;
+        }
+        if (norm_title == ex_title || token_jaccard(title, &existing.title) >= 0.85)
+            && !norm_body.is_empty()
+            && !ex_body.is_empty()
+        {
+            if token_jaccard(content, &existing.body) >= 0.60 {
+                return true;
+            }
+            let (shorter, longer) = if norm_body.len() <= ex_body.len() {
+                (norm_body.as_str(), ex_body.as_str())
+            } else {
+                (ex_body.as_str(), norm_body.as_str())
+            };
+            if longer.contains(shorter) && (shorter.len() as f64 / longer.len() as f64) >= 0.65 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Run the organizer pipeline using an injectable command runner (enables deterministic tests
 /// without spawning external CLI binaries).
 pub fn run_agent_organize_with_runner<R, F>(
@@ -1070,8 +1331,34 @@ pub fn run_agent_organize_with_runner<R, F>(
     agent: &CliAgentInfo,
     cancel: Arc<AtomicBool>,
     runner: R,
-    mut on_progress: F,
+    on_progress: F,
 ) -> Result<OrganizeResult>
+where
+    R: FnOnce(
+        &CliCommandSpec,
+        &Arc<AtomicBool>,
+        &mut dyn FnMut(OrganizeProgress),
+    ) -> Result<CliRunnerOutput>,
+    F: FnMut(OrganizeProgress),
+{
+    let (_, now_epoch) = now_iso_and_epoch();
+    match run_agent_organize_inner(db, req, agent, "manual", now_epoch, cancel, runner, on_progress)? {
+        Ok((res, _run)) => Ok(res),
+        Err(failure) => Err(failure.error),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_agent_organize_inner<R, F>(
+    db: &MemoryDb,
+    req: &OrganizeRequest,
+    agent: &CliAgentInfo,
+    trigger: &str,
+    now_epoch: i64,
+    cancel: Arc<AtomicBool>,
+    runner: R,
+    mut on_progress: F,
+) -> Result<std::result::Result<(OrganizeResult, OrganizeRunRecord), OrganizeFailure>>
 where
     R: FnOnce(
         &CliCommandSpec,
@@ -1090,6 +1377,22 @@ where
         });
     };
 
+    let model_used = req
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("default"))
+        .map(str::to_string);
+    let effort_used = if agent.supports_effort {
+        req.effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(str::to_string)
+    } else {
+        None
+    };
+
     if cancel.load(Ordering::Relaxed) {
         emit(&mut on_progress, OrganizeStage::Cancelled, 0, "cancelled");
         return Err(MemoryError::Other("organize cancelled".into()));
@@ -1101,8 +1404,9 @@ where
         8,
         "Preparing redacted project digest",
     );
-    let preview = preview_organize_scope(db, req)?;
+    let (preview, max_event_epoch) = preview_organize_scope_inner(db, req)?;
     let existing_brief = read_l0(db, &preview.project_key)?.map(|m| m.body);
+    let previous_brief = existing_brief.clone();
     let existing_memories = list_memories(db, Some("project"), Some(&preview.project_key), None, None)?
         .into_iter()
         .filter(|m| m.status != "archived")
@@ -1122,9 +1426,42 @@ where
     let _tmp_guard = TempFileGuard(tmp_out_path.clone());
     let spec = build_cli_command_spec(agent, req, &prompt, tmp_out_path.as_deref())?;
 
+    let now_iso = epoch_to_iso_rfc3339(now_epoch);
+    let record_failure = |status: &str, err_msg: String, error: MemoryError| -> OrganizeFailure {
+        let run = OrganizeRunRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            project: preview.project_key.clone(),
+            trigger: trigger.to_string(),
+            agent_id: agent.id.clone(),
+            model: model_used.clone().unwrap_or_default(),
+            effort: effort_used.clone().unwrap_or_default(),
+            events_consumed: preview.event_count as i64,
+            native_memories_consumed: preview.native_memory_count as i64,
+            input_tokens: preview.estimated_input_tokens as i64,
+            output_tokens: 0,
+            cards_applied: 0,
+            cards_conflicted: 0,
+            obsolete_marked: 0,
+            brief_updated: false,
+            previous_brief: previous_brief.clone(),
+            applied_brief: None,
+            status: status.to_string(),
+            error_message: err_msg,
+            created_at: now_iso.clone(),
+            created_epoch: now_epoch,
+        };
+        let _ = insert_organize_run(db, &run);
+        OrganizeFailure { error, run }
+    };
+
     if cancel.load(Ordering::Relaxed) {
         emit(&mut on_progress, OrganizeStage::Cancelled, 10, "cancelled");
-        return Err(MemoryError::Other("organize cancelled".into()));
+        let err = MemoryError::Other("organize cancelled".into());
+        return Ok(Err(record_failure(
+            "cancelled",
+            "organize cancelled".to_string(),
+            err,
+        )));
     }
 
     emit(
@@ -1133,7 +1470,19 @@ where
         18,
         &format!("Running {}", agent.label),
     );
-    let raw = runner(&spec, &cancel, &mut on_progress)?;
+    let raw = match runner(&spec, &cancel, &mut on_progress) {
+        Ok(out) => out,
+        Err(e) => {
+            let msg = e.to_string();
+            let status = if is_quota_or_auth_error(&msg) {
+                "quota_paused"
+            } else {
+                "failed"
+            };
+            emit(&mut on_progress, OrganizeStage::Failed, 0, "Agent failed");
+            return Ok(Err(record_failure(status, msg, e)));
+        }
+    };
 
     if raw.cancelled || cancel.load(Ordering::Relaxed) {
         emit(
@@ -1142,7 +1491,11 @@ where
             0,
             "Organize cancelled",
         );
-        return Err(MemoryError::Other("organize cancelled".into()));
+        return Ok(Err(record_failure(
+            "cancelled",
+            "organize cancelled".to_string(),
+            MemoryError::Other("organize cancelled".into()),
+        )));
     }
     if raw.timed_out {
         emit(
@@ -1151,18 +1504,30 @@ where
             0,
             "Agent timed out",
         );
-        return Err(MemoryError::Other(format!(
+        let msg = format!(
             "{} timed out after {}s",
             agent.label, DEFAULT_AGENT_TIMEOUT_SECS
+        );
+        return Ok(Err(record_failure(
+            "failed",
+            msg.clone(),
+            MemoryError::Other(msg),
         )));
     }
     if let Some(code) = raw.exit_code {
         if code != 0 {
             let err_snippet = truncate_chars(&compact_whitespace(&raw.stderr), 220);
+            let msg = format!("{} exited with status {code}: {err_snippet}", agent.label);
+            let status = if is_quota_or_auth_error(&msg) || is_quota_or_auth_error(&raw.stderr) {
+                "quota_paused"
+            } else {
+                "failed"
+            };
             emit(&mut on_progress, OrganizeStage::Failed, 0, "Agent failed");
-            return Err(MemoryError::Other(format!(
-                "{} exited with status {code}: {err_snippet}",
-                agent.label
+            return Ok(Err(record_failure(
+                status,
+                msg.clone(),
+                MemoryError::Other(msg),
             )));
         }
     }
@@ -1180,8 +1545,14 @@ where
     ) {
         Ok(p) => p,
         Err(e) => {
+            let msg = e.to_string();
+            let status = if is_quota_or_auth_error(&msg) {
+                "quota_paused"
+            } else {
+                "failed"
+            };
             emit(&mut on_progress, OrganizeStage::Failed, 0, "Parse failed");
-            return Err(e);
+            return Ok(Err(record_failure(status, msg, e)));
         }
     };
 
@@ -1198,57 +1569,188 @@ where
         None
     };
     let mut brief_applied = false;
+    let mut raw_warning = parsed.raw_warning.clone();
     if req.write_mode == OrganizeWriteMode::DirectApply {
         if let Some(ref brief_text) = proposed_brief {
-            let _ = write_l0(db, &preview.project_key, brief_text, Some(&agent.id))?;
-            brief_applied = true;
+            let unchanged = existing_brief
+                .as_deref()
+                .is_some_and(|prev| compact_whitespace(prev) == compact_whitespace(brief_text));
+            if !unchanged {
+                if is_valid_l0_brief(brief_text) {
+                    let _ = write_l0(db, &preview.project_key, brief_text, Some(&agent.id))?;
+                    brief_applied = true;
+                } else {
+                    raw_warning = Some(
+                        raw_warning
+                            .map(|w| format!("{w}; rejected low-quality or refusal L0 brief"))
+                            .unwrap_or_else(|| "rejected low-quality or refusal L0 brief".to_string()),
+                    );
+                }
+            }
         }
     }
 
     let mut applied_cards = Vec::new();
+    let mut cards_applied = 0i64;
+    let mut cards_conflicted = 0i64;
+    let mut obsolete_marked_count = 0usize;
+    let mut obsolete_applied = Vec::new();
+    let mut seen_obsolete = HashSet::new();
+
     if req.extract_memories {
-        let target_status = match req.write_mode {
-            OrganizeWriteMode::PendingReview => "pending",
-            OrganizeWriteMode::DirectApply => "active",
-        };
-        let auto_load = req.write_mode == OrganizeWriteMode::DirectApply;
-        for card in &parsed.cards {
-            let summary = truncate_chars(&compact_whitespace(&card.content), 110);
-            let first_ev = card.evidence_event_ids.first().copied();
-            let rec = propose_memory(
-                db,
-                &MemoryInput {
-                    id: None,
-                    scope: "project".to_string(),
-                    project: preview.project_key.clone(),
-                    tier: "l1".to_string(),
-                    kind: card.kind.clone(),
-                    title: card.title.clone(),
-                    summary,
-                    body: card.content.clone(),
-                    status: Some(target_status.to_string()),
-                    auto_load,
-                    source_session_id: None,
-                    source_event_id: first_ev,
-                    source_agent: Some(agent.id.clone()),
-                },
-            )?;
-            applied_cards.push(OrganizedCardPreview {
-                memory_id: Some(rec.id),
-                kind: rec.kind,
-                title: rec.title,
-                content: rec.body,
-                confidence: card.confidence,
-                status: rec.status,
-                evidence_event_ids: card.evidence_event_ids.clone(),
-            });
+        match req.write_mode {
+            OrganizeWriteMode::PendingReview => {
+                for card in &parsed.cards {
+                    let summary = truncate_chars(&compact_whitespace(&card.content), 110);
+                    let first_ev = card.evidence_event_ids.first().copied();
+                    let rec = propose_memory(
+                        db,
+                        &MemoryInput {
+                            id: None,
+                            scope: "project".to_string(),
+                            project: preview.project_key.clone(),
+                            tier: "l1".to_string(),
+                            kind: card.kind.clone(),
+                            title: card.title.clone(),
+                            summary,
+                            body: card.content.clone(),
+                            status: Some("pending".to_string()),
+                            auto_load: false,
+                            source_session_id: None,
+                            source_event_id: first_ev,
+                            source_agent: Some(agent.id.clone()),
+                        },
+                    )?;
+                    if rec.status == "conflict" {
+                        cards_conflicted += 1;
+                    }
+                    applied_cards.push(OrganizedCardPreview {
+                        memory_id: Some(rec.id),
+                        kind: rec.kind,
+                        title: rec.title,
+                        content: rec.body,
+                        confidence: card.confidence,
+                        status: rec.status,
+                        evidence_event_ids: card.evidence_event_ids.clone(),
+                    });
+                }
+            }
+            OrganizeWriteMode::DirectApply => {
+                let mut active_l1: Vec<MemoryRecord> = existing_memories
+                    .iter()
+                    .filter(|m| m.tier == "l1" && m.status == "active")
+                    .cloned()
+                    .collect();
+                let mut auto_load_count = active_l1.iter().filter(|m| m.auto_load).count();
+                let mut auto_load_tokens: usize = active_l1
+                    .iter()
+                    .filter(|m| m.auto_load)
+                    .map(|m| m.token_estimate.max(1) as usize)
+                    .sum();
+
+                for card in &parsed.cards {
+                    // Gate 1: confidence & noise/length gate.
+                    if card.confidence < AUTO_APPLY_DROP_CONFIDENCE
+                        || card.content.chars().count() < AUTO_APPLY_MIN_CONTENT_CHARS
+                        || is_candidate_noise(&card.content)
+                    {
+                        continue;
+                    }
+
+                    let should_activate = card.confidence >= AUTO_APPLY_ACTIVE_CONFIDENCE;
+                    let supersede_target = if should_activate {
+                        card.supersedes_memory_id.as_deref().filter(|old_id| {
+                            active_l1.iter().any(|m| {
+                                m.id == *old_id
+                                    && m.scope == "project"
+                                    && m.project == preview.project_key
+                                    && m.status == "active"
+                            })
+                        })
+                    } else {
+                        None
+                    };
+
+                    // Gate 2: near-duplicate suppression against existing active L1 cards.
+                    if is_near_duplicate_card(
+                        &card.title,
+                        &card.content,
+                        &active_l1,
+                        supersede_target,
+                    ) {
+                        continue;
+                    }
+
+                    // Gate 3: automatic supersede of an active same-project L1 card.
+                    if let Some(old_id) = supersede_target {
+                        if invalidate_memory(db, old_id).is_ok() {
+                            if let Some(pos) = active_l1.iter().position(|m| m.id == old_id) {
+                                let removed = active_l1.remove(pos);
+                                if removed.auto_load {
+                                    auto_load_count = auto_load_count.saturating_sub(1);
+                                    auto_load_tokens = auto_load_tokens
+                                        .saturating_sub(removed.token_estimate.max(1) as usize);
+                                }
+                            }
+                            if seen_obsolete.insert(old_id.to_string()) {
+                                obsolete_marked_count += 1;
+                                obsolete_applied.push(old_id.to_string());
+                            }
+                        }
+                    }
+
+                    // Gate 4: auto-load budget cap (< 12 auto-loaded L1 cards AND < 2800 tokens).
+                    let summary = truncate_chars(&compact_whitespace(&card.content), 110);
+                    let est_tok = estimate_tokens(&format!("{}\n{}\n{}", card.title, summary, card.content));
+                    let target_status = if should_activate { "active" } else { "pending" };
+                    let auto_load = should_activate
+                        && auto_load_count < AUTO_LOAD_MAX_CARDS
+                        && auto_load_tokens + est_tok < AUTO_LOAD_MAX_TOKENS;
+
+                    let first_ev = card.evidence_event_ids.first().copied();
+                    let rec = propose_memory(
+                        db,
+                        &MemoryInput {
+                            id: None,
+                            scope: "project".to_string(),
+                            project: preview.project_key.clone(),
+                            tier: "l1".to_string(),
+                            kind: card.kind.clone(),
+                            title: card.title.clone(),
+                            summary,
+                            body: card.content.clone(),
+                            status: Some(target_status.to_string()),
+                            auto_load,
+                            source_session_id: None,
+                            source_event_id: first_ev,
+                            source_agent: Some(agent.id.clone()),
+                        },
+                    )?;
+                    if rec.status == "active" {
+                        cards_applied += 1;
+                        if rec.auto_load {
+                            auto_load_count += 1;
+                            auto_load_tokens += rec.token_estimate.max(1) as usize;
+                        }
+                        active_l1.push(rec.clone());
+                    } else if rec.status == "conflict" {
+                        cards_conflicted += 1;
+                    }
+                    applied_cards.push(OrganizedCardPreview {
+                        memory_id: Some(rec.id),
+                        kind: rec.kind,
+                        title: rec.title,
+                        content: rec.body,
+                        confidence: card.confidence,
+                        status: rec.status,
+                        evidence_event_ids: card.evidence_event_ids.clone(),
+                    });
+                }
+            }
         }
     }
 
-    let mut obsolete_marked_count = 0usize;
-    let mut obsolete_applied = Vec::new();
     if req.check_obsolete {
-        let mut seen_obsolete = HashSet::new();
         for id in &parsed.obsolete_memory_ids {
             if !seen_obsolete.insert(id.clone()) {
                 continue;
@@ -1263,39 +1765,86 @@ where
         }
     }
 
-    let model_used = req
-        .model
-        .as_deref()
-        .map(str::trim)
-        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("default"))
-        .map(str::to_string);
-    let effort_used = if agent.supports_effort {
-        req.effort
-            .as_deref()
-            .map(str::trim)
-            .filter(|e| !e.is_empty())
-            .map(str::to_string)
-    } else {
-        None
+    let is_noop = !brief_applied && applied_cards.is_empty() && obsolete_marked_count == 0;
+    let run_status = if is_noop { "noop" } else { "ok" };
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let run_record = OrganizeRunRecord {
+        id: run_id.clone(),
+        project: preview.project_key.clone(),
+        trigger: trigger.to_string(),
+        agent_id: agent.id.clone(),
+        model: model_used.clone().unwrap_or_default(),
+        effort: effort_used.clone().unwrap_or_default(),
+        events_consumed: preview.event_count as i64,
+        native_memories_consumed: preview.native_memory_count as i64,
+        input_tokens: parsed
+            .actual_input_tokens
+            .unwrap_or(preview.estimated_input_tokens as u64) as i64,
+        output_tokens: parsed.actual_output_tokens.unwrap_or(0) as i64,
+        cards_applied,
+        cards_conflicted,
+        obsolete_marked: obsolete_marked_count as i64,
+        brief_updated: brief_applied,
+        previous_brief,
+        applied_brief: if brief_applied {
+            proposed_brief.clone()
+        } else {
+            None
+        },
+        status: run_status.to_string(),
+        error_message: String::new(),
+        created_at: now_iso.clone(),
+        created_epoch: now_epoch,
     };
+    insert_organize_run(db, &run_record)?;
+
+    let prev_wm = get_organize_watermark(db, &preview.project_key)?;
+    let new_wm = OrganizeWatermarkRecord {
+        project: preview.project_key.clone(),
+        last_event_id: prev_wm
+            .as_ref()
+            .map(|w| w.last_event_id)
+            .unwrap_or(0)
+            .max(preview.max_event_id),
+        last_event_epoch: prev_wm
+            .as_ref()
+            .map(|w| w.last_event_epoch)
+            .unwrap_or(0)
+            .max(max_event_epoch),
+        last_native_mtime: prev_wm
+            .as_ref()
+            .map(|w| w.last_native_mtime)
+            .unwrap_or(0)
+            .max(preview.max_native_mtime),
+        last_run_at: now_iso,
+        last_run_epoch: now_epoch,
+        last_status: "ok".to_string(),
+        consecutive_failures: 0,
+        next_retry_epoch: 0,
+    };
+    upsert_organize_watermark(db, &new_wm)?;
 
     emit(&mut on_progress, OrganizeStage::Done, 100, "Done");
 
-    Ok(OrganizeResult {
-        agent_id: agent.id.clone(),
-        model_used,
-        effort_used,
-        elapsed_ms: start.elapsed().as_millis() as u64,
-        estimated_input_tokens: preview.estimated_input_tokens,
-        actual_input_tokens: parsed.actual_input_tokens,
-        actual_output_tokens: parsed.actual_output_tokens,
-        proposed_brief,
-        brief_applied,
-        cards: applied_cards,
-        obsolete_memory_ids: obsolete_applied,
-        obsolete_marked_count,
-        raw_warning: parsed.raw_warning,
-    })
+    Ok(Ok((
+        OrganizeResult {
+            agent_id: agent.id.clone(),
+            model_used,
+            effort_used,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+            estimated_input_tokens: preview.estimated_input_tokens,
+            actual_input_tokens: parsed.actual_input_tokens,
+            actual_output_tokens: parsed.actual_output_tokens,
+            proposed_brief,
+            brief_applied,
+            cards: applied_cards,
+            obsolete_memory_ids: obsolete_applied,
+            obsolete_marked_count,
+            raw_warning,
+            run_id: Some(run_id),
+        },
+        run_record,
+    )))
 }
 
 /// Detect the requested CLI agent and execute a headless organize run with 180s timeout,
@@ -1334,13 +1883,14 @@ where
     )
 }
 
-fn spawn_cli_runner(
+pub(crate) fn spawn_cli_runner(
     spec: &CliCommandSpec,
     agent_label: &str,
     cancel: &Arc<AtomicBool>,
     on_progress: &mut dyn FnMut(OrganizeProgress),
 ) -> Result<CliRunnerOutput> {
     let mut cmd = Command::new(&spec.program);
+    configure_background_command(&mut cmd);
     cmd.args(&spec.args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

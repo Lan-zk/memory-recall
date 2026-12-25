@@ -1067,7 +1067,10 @@ fn resolve_claude_encoded_dir(
     let mut reconstructed = base.replace("--orca-bots-", "/.orca/bots/");
     reconstructed = reconstructed.replace("-orca-workspaces-", "/orca/workspaces/");
     reconstructed = reconstructed.replace("--worktrees-", "/.worktrees/");
-    if let Some(rest) = reconstructed.strip_prefix('-') {
+    let rb = reconstructed.as_bytes();
+    if rb.len() >= 4 && rb[0].is_ascii_alphabetic() && rb[1] == b'-' && rb[2] == b'-' {
+        reconstructed = format!("{}:/{}", &reconstructed[..1], &reconstructed[3..]);
+    } else if let Some(rest) = reconstructed.strip_prefix('-') {
         reconstructed = format!("/{rest}");
     }
     let decoded = if reconstructed.contains('/') {
@@ -1084,7 +1087,13 @@ fn resolve_claude_encoded_dir(
         s.replace("-Dev-Github-", "/Dev/Github/")
             .replace("-Dev-", "/Dev/")
             .replace("-Projects-", "/Projects/")
+            .replace("-projects-", "/projects/")
             .replace("-repos-", "/repos/")
+            .replace("-Repos-", "/Repos/")
+            .replace("-Code-", "/Code/")
+            .replace("-code-", "/code/")
+            .replace("-Workspace-", "/Workspace/")
+            .replace("-workspace-", "/workspace/")
     } else {
         base.to_string()
     };
