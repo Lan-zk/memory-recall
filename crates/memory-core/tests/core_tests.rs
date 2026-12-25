@@ -8,19 +8,21 @@ use tempfile::TempDir;
 
 use memory_core::{
     adapters::{generic, AdapterRoots},
-    apply_mcp_patch, build_cli_command_spec, build_fts_query, build_handoff_draft,
-    describe_schema, detect_agents, discover_by_needle, execute_readonly_sql, execute_uninstall,
-    format_hook_command, format_hook_command_for, get_project_context, inspect_uninstall_plan,
+    adopt_native_memory, apply_mcp_patch, build_cli_command_spec, build_fts_query,
+    build_handoff_draft, build_organize_prompt, describe_schema, detect_agents, discover_by_needle,
+    dismiss_native_memory, execute_readonly_sql, execute_uninstall, format_hook_command,
+    format_hook_command_for, get_native_memory, get_project_context, inspect_uninstall_plan,
     install_skill, invalidate_memory, list_handoffs, list_hooks, list_memories,
-    migrate_session_native, parse_agent_organize_output, parse_date_bound, preview_mcp_patch,
-    preview_organize_scope, propose_memory, redact_secrets, remove_mcp_config, remove_skill,
-    resolve_conflict, run_agent_organize_with_runner, save_handoff, set_hook_enabled,
+    list_native_memories, migrate_session_native, parse_agent_organize_output, parse_date_bound,
+    preview_mcp_patch, preview_organize_scope, propose_memory, redact_secrets, remove_mcp_config,
+    remove_skill, resolve_conflict, run_agent_organize_with_runner, save_handoff, set_hook_enabled,
     set_hook_enabled_with_bin, set_hook_enabled_with_options, slice_chars, snippet_around,
-    sync_all, sync_project_markdown, tokenize_for_fts, truncate_chars, write_l0, AppConfig,
-    CliAgentInfo, CliLaunchKind, CliRunnerOutput, ConflictResolution, ConnectScope,
-    HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome, MemoryInput, MigrationRequest,
-    MigrationSupport, OrganizePreferences, OrganizeRequest, OrganizeStage, OrganizeWriteMode,
-    SaveHandoffRequest, SearchQuery, SessionFilter, TargetRoots, UninstallOptions,
+    sync_all, sync_native_memories, sync_project_markdown, tokenize_for_fts, truncate_chars,
+    write_l0, AppConfig, CliAgentInfo, CliLaunchKind, CliRunnerOutput, ConflictResolution,
+    ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome, MemoryInput,
+    MigrationRequest, MigrationSupport, NativeMemoryRoots, OrganizePreferences, OrganizeRequest,
+    OrganizeStage, OrganizeWriteMode, SaveHandoffRequest, SearchQuery, SessionFilter, TargetRoots,
+    UninstallOptions,
 };
 
 #[test]
@@ -2351,4 +2353,242 @@ fn organize_runner_modes_conflicts_obsolete_cancel_and_config_defaults() {
     .unwrap_err();
     assert!(err.to_string().contains("cancelled"));
     assert!(cancel_stages.contains(&OrganizeStage::Cancelled));
+}
+
+#[test]
+fn native_memories_sync_all_agents_idempotency_adopt_prune_and_organizer_fusion() {
+    let tmp = TempDir::new().unwrap();
+    let roots = NativeMemoryRoots::under_root(tmp.path().join("nm"));
+    let db = MemoryDb::open_in_memory().unwrap();
+
+    // Seed sessions so originSessionId and origin_path prefix resolution work.
+    db.insert_events_batch(&[
+        memory_core::NewEvent {
+            event_uid: "nm-s1".into(),
+            source: "claude".into(),
+            session_id: "claude-sess-1".into(),
+            project: "my-app".into(),
+            project_path: "/Users/alice/Dev/Github/my-app".into(),
+            title: "Architecture".into(),
+            role: "user".into(),
+            content: "Use Rust workspace crates.".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-20T10:00:00Z".into(),
+            ts_epoch: memory_core::now_iso_and_epoch().1 - 120,
+            origin_path: format!(
+                "{}/-Users-alice-Dev-Github-my-app/claude-sess-1.jsonl",
+                roots.claude_projects_dir.display()
+            ),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "nm-s2".into(),
+            source: "zcode".into(),
+            session_id: "zcode-sess-1".into(),
+            project: "my-app".into(),
+            project_path: "/Users/alice/Dev/Github/my-app".into(),
+            title: "Testing".into(),
+            role: "assistant".into(),
+            content: "Isolate tests via TempDir.".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-20T10:05:00Z".into(),
+            ts_epoch: memory_core::now_iso_and_epoch().1 - 60,
+            origin_path: "/fake/zcode.db".into(),
+            meta_json: "{}".into(),
+        },
+    ])
+    .unwrap();
+
+    // 1. Claude Code: nested metadata.type + originSessionId + dir fallback + skip MEMORY.md & dotfiles + secret redaction + global CLAUDE.md
+    let claude_mem_dir = roots
+        .claude_projects_dir
+        .join("-Users-alice-Dev-Github-my-app--claude-worktrees-feat/memory");
+    fs::create_dir_all(&claude_mem_dir).unwrap();
+    fs::write(claude_mem_dir.join("MEMORY.md"), "# Index\nShould be skipped\n").unwrap();
+    fs::write(claude_mem_dir.join(".consolidate-lock"), "lock").unwrap();
+    let claude_card = claude_mem_dir.join("rule_wal.md");
+    fs::write(
+        &claude_card,
+        "\u{feff}---\nname: SQLite WAL Rule\ndescription: Always enable WAL\nmetadata:\n  type: feedback\n  originSessionId: claude-sess-1\n---\nEnable WAL mode and token=sk-1234567890abcdefghijklmnop.\n",
+    )
+    .unwrap();
+    let claude_fallback = claude_mem_dir.join("dir_fallback.md");
+    fs::write(
+        &claude_fallback,
+        "---\nname: Dir Fallback Decision\ntype: project\n---\nResolved from worktree encoded dir.\n",
+    )
+    .unwrap();
+    fs::create_dir_all(roots.claude_global_md.parent().unwrap()).unwrap();
+    fs::write(
+        &roots.claude_global_md,
+        "## Style\nKeep answers concise.\n\n## Safety\nNever commit secrets.\n",
+    )
+    .unwrap();
+
+    // 2. ZCode: <slug>-<16hex>, originSessionId, draft skip vs global user/feedback rule
+    let zcode_proj = roots
+        .zcode_memories_dir
+        .join("projects/my-app-0123456789abcdef/memory");
+    fs::create_dir_all(&zcode_proj).unwrap();
+    fs::write(zcode_proj.join("MEMORY.md"), "# Skip index\n").unwrap();
+    fs::write(
+        zcode_proj.join("test_rule.md"),
+        "---\nname: ZCode Test Isolation\nmetadata:\n  type: feedback\n  originSessionId: zcode-sess-1\n---\nAlways isolate tests with TempDir.\n",
+    )
+    .unwrap();
+    let zcode_draft = roots
+        .zcode_memories_dir
+        .join("projects/draft-abc-fedcba9876543210/memory");
+    fs::create_dir_all(&zcode_draft).unwrap();
+    fs::write(
+        zcode_draft.join("skip_me.md"),
+        "---\nname: Draft Project Note\nmetadata:\n  type: project\n---\nShould be skipped.\n",
+    )
+    .unwrap();
+    fs::write(
+        zcode_draft.join("global_pref.md"),
+        "---\nname: Global User Pref\nmetadata:\n  type: user\n---\nPrefer Rust over JS wrappers.\n",
+    )
+    .unwrap();
+
+    // 3. Codex CLI: memory_summary.md (global + per-project ### /path/...) + AGENTS.md
+    let codex_mem = roots.codex_dir.join("memories/memory_summary.md");
+    fs::create_dir_all(codex_mem.parent().unwrap()).unwrap();
+    fs::write(
+        &codex_mem,
+        concat!(
+            "## User Profile\nSystems engineer working on Rust CLIs.\n\n",
+            "## General Tips\nRun cargo test before commit.\n\n",
+            "## What's in Memory\n\n",
+            "### /Users/alice/Dev/Github/my-app\nUses SQLite FTS5 with CJK bigrams.\n\n",
+            "### Older Memory Topics\nLegacy migration notes.\n",
+        ),
+    )
+    .unwrap();
+    fs::write(roots.codex_dir.join("AGENTS.md"), "## Conventions\nKeep modules small.\n").unwrap();
+
+    // 4. Antigravity / Gemini: GEMINI.md + knowledge item with metadata.json
+    fs::create_dir_all(roots.antigravity_gemini_md.parent().unwrap()).unwrap();
+    fs::write(&roots.antigravity_gemini_md, "Always verify screenshots visually.\n").unwrap();
+    let agy_item = roots.antigravity_knowledge_dirs[0].join("my-app/artifacts");
+    fs::create_dir_all(&agy_item).unwrap();
+    fs::write(
+        roots.antigravity_knowledge_dirs[0].join("my-app/metadata.json"),
+        json!({ "title": "AGY Knowledge Note" }).to_string(),
+    )
+    .unwrap();
+    fs::write(agy_item.join("summary.md"), "Zero-Node pure Rust architecture.\n").unwrap();
+
+    // 5. DSH & OpenCode AGENTS.md
+    fs::create_dir_all(roots.dsh_agents_md.parent().unwrap()).unwrap();
+    fs::write(&roots.dsh_agents_md, "DSH prefers compact JSON outputs.\n").unwrap();
+    fs::create_dir_all(roots.opencode_agents_md.parent().unwrap()).unwrap();
+    fs::write(&roots.opencode_agents_md, "OpenCode follows workspace lint rules.\n").unwrap();
+
+    let stats1 = sync_native_memories(&db, &roots).unwrap();
+    assert!(stats1.upserted >= 13, "expected >=13 upserted, got {:?}", stats1);
+    assert_eq!(stats1.removed, 0);
+
+    let all_native = list_native_memories(&db, None, None, None, true).unwrap();
+    assert!(all_native.iter().all(|m| !m.origin_path.ends_with("MEMORY.md")));
+    assert!(all_native.iter().all(|m| !m.title.contains("Draft Project Note")));
+    assert!(all_native.iter().all(|m| !m.body.contains("sk-1234567890abcdefghijklmnop")));
+
+    let claude_rule = all_native
+        .iter()
+        .find(|m| m.title == "SQLite WAL Rule")
+        .unwrap();
+    assert_eq!(claude_rule.scope, "project");
+    assert_eq!(claude_rule.project, "my-app");
+    assert_eq!(claude_rule.kind, "convention");
+    assert_eq!(claude_rule.origin_session_id.as_deref(), Some("claude-sess-1"));
+
+    let claude_fb = all_native
+        .iter()
+        .find(|m| m.title == "Dir Fallback Decision")
+        .unwrap();
+    assert_eq!(claude_fb.project, "my-app");
+    assert_eq!(claude_fb.kind, "decision");
+
+    let zcode_global = all_native
+        .iter()
+        .find(|m| m.title == "Global User Pref")
+        .unwrap();
+    assert_eq!(zcode_global.scope, "global");
+    assert_eq!(zcode_global.kind, "preference");
+
+    let codex_proj = all_native
+        .iter()
+        .find(|m| m.title == "Codex 项目记忆 · my-app")
+        .unwrap();
+    assert_eq!(codex_proj.scope, "project");
+    assert_eq!(codex_proj.project, "my-app");
+
+    assert!(all_native.iter().any(|m| m.title == "Codex 用户画像" && m.scope == "global"));
+    assert!(all_native.iter().any(|m| m.title == "Codex 记忆 · Older Memory Topics" && m.scope == "global"));
+    assert!(all_native.iter().any(|m| m.title == "AGY Knowledge Note" && m.project == "my-app"));
+    assert!(all_native.iter().any(|m| m.source_agent == "dsh" && m.scope == "global"));
+    assert!(all_native.iter().any(|m| m.source_agent == "opencode" && m.scope == "global"));
+
+    // Idempotent adoption into L1 memories
+    let adopted1 = adopt_native_memory(&db, &claude_rule.id, true).unwrap();
+    let adopted2 = adopt_native_memory(&db, &claude_rule.id, false).unwrap();
+    assert_eq!(adopted1.id, adopted2.id);
+    assert!(!adopted2.auto_load);
+    assert_eq!(adopted2.source_agent.as_deref(), Some("claude"));
+
+    // Dismiss one native memory
+    dismiss_native_memory(&db, &zcode_global.id, true).unwrap();
+    let visible = list_native_memories(&db, Some("global"), None, None, false).unwrap();
+    assert!(!visible.iter().any(|m| m.id == zcode_global.id));
+
+    // Re-sync after editing content preserves adopted_memory_id and dismissed
+    fs::write(
+        &claude_card,
+        "---\nname: SQLite WAL Rule\nmetadata:\n  type: feedback\n  originSessionId: claude-sess-1\n---\nUpdated WAL guidance.\n",
+    )
+    .unwrap();
+    let _stats2 = sync_native_memories(&db, &roots).unwrap();
+    let claude_after = get_native_memory(&db, &claude_rule.id).unwrap().unwrap();
+    assert_eq!(claude_after.adopted_memory_id.as_deref(), Some(adopted1.id.as_str()));
+    assert!(claude_after.body.contains("Updated WAL guidance."));
+    assert!(get_native_memory(&db, &zcode_global.id).unwrap().unwrap().dismissed);
+
+    // Organizer fusion includes non-dismissed project + global native memories in digest & prompt
+    let org_req = OrganizeRequest {
+        project_key: "my-app".into(),
+        include_native_memories: true,
+        token_cap: 8000,
+        ..Default::default()
+    };
+    let preview = preview_organize_scope(&db, &org_req).unwrap();
+    assert!(preview.native_memory_count >= 4);
+    assert!(preview.global_native_memory_count >= 1);
+    assert!(preview.digest.contains("## 各 Agent 原生记忆（跨 Agent 去重整合）"));
+    assert!(preview.digest_preview.contains("原生记忆"));
+    assert!(!preview.digest.contains("Global User Pref")); // dismissed excluded
+    let org_prompt = build_organize_prompt(&org_req, &preview, None, &[]);
+    assert!(org_prompt.contains("去重合并"));
+
+    // Disabling include_native_memories omits the section cleanly
+    let preview_no_nm = preview_organize_scope(
+        &db,
+        &OrganizeRequest {
+            project_key: "my-app".into(),
+            include_native_memories: false,
+            token_cap: 8000,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(preview_no_nm.native_memory_count, 0);
+    assert_eq!(preview_no_nm.global_native_memory_count, 0);
+    assert!(!preview_no_nm.digest.contains("各 Agent 原生记忆"));
+
+    // Deleting origin file prunes native_memories row while preserving adopted L1 memory!
+    fs::remove_file(&claude_card).unwrap();
+    let stats3 = sync_native_memories(&db, &roots).unwrap();
+    assert_eq!(stats3.removed, 1);
+    assert!(get_native_memory(&db, &claude_rule.id).unwrap().is_none());
+    assert!(memory_core::get_memory(&db, &adopted1.id).unwrap().is_some());
 }

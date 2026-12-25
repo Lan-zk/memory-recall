@@ -614,6 +614,46 @@ pub fn build_cli() -> Command {
                         .long("dry-run")
                         .action(ArgAction::SetTrue)
                         .help("Preview scope, token estimate, and redacted digest without spawning any agent"),
+                )
+                .arg(
+                    Arg::new("no-native-memories")
+                        .long("no-native-memories")
+                        .action(ArgAction::SetTrue)
+                        .help("Exclude indexed cross-agent native memories from the organize digest"),
+                ),
+        )
+        .subcommand(
+            Command::new("native-memories")
+                .about("Sync, inspect, or adopt read-only native memories from coding agents")
+                .arg(
+                    Arg::new("global")
+                        .long("global")
+                        .action(ArgAction::SetTrue)
+                        .help("Filter to global-scoped native memories"),
+                )
+                .arg(
+                    Arg::new("agent")
+                        .long("agent")
+                        .value_name("ID")
+                        .help("Filter by source agent (claude, zcode, codex, antigravity, dsh, opencode)"),
+                )
+                .arg(
+                    Arg::new("sync")
+                        .long("sync")
+                        .action(ArgAction::SetTrue)
+                        .help("Re-scan all agents' native memory files read-only before listing"),
+                )
+                .arg(
+                    Arg::new("adopt")
+                        .long("adopt")
+                        .value_name("NATIVE_ID")
+                        .help("Idempotently adopt a native memory into active L1 memories"),
+                )
+                .arg(
+                    Arg::new("auto-load")
+                        .long("auto-load")
+                        .action(ArgAction::SetTrue)
+                        .help("Set auto_load=true when adopting a native memory"),
                 ),
         )
         .subcommand(Command::new("mcp").about("Run the stdio JSON-RPC 2.0 MCP server"))

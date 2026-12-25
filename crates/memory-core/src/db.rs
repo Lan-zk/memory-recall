@@ -210,6 +210,31 @@ impl MemoryDb {
             );
 
             CREATE INDEX IF NOT EXISTS idx_mcp_traces_created ON mcp_traces(id DESC);
+
+            CREATE TABLE IF NOT EXISTS native_memories (
+                id TEXT PRIMARY KEY,
+                source_agent TEXT NOT NULL,
+                scope TEXT NOT NULL DEFAULT 'project',
+                project TEXT NOT NULL DEFAULT '',
+                project_path TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL DEFAULT 'fact',
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL,
+                origin_path TEXT NOT NULL,
+                section_key TEXT NOT NULL DEFAULT '',
+                origin_session_id TEXT,
+                file_mtime INTEGER NOT NULL DEFAULT 0,
+                token_estimate INTEGER NOT NULL DEFAULT 0,
+                adopted_memory_id TEXT,
+                dismissed INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_native_memories_lookup
+                ON native_memories(scope, project, source_agent, updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_native_memories_origin
+                ON native_memories(origin_path);
             ",
         )?;
         Ok(())

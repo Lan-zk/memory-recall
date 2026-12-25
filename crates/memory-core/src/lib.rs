@@ -10,6 +10,7 @@ pub mod error;
 pub mod markdown_sync;
 pub mod memory_mgr;
 pub mod models;
+pub mod native_memories;
 pub mod organizer;
 pub mod redact;
 pub mod sql_exec;
@@ -21,7 +22,7 @@ pub mod uninstall;
 pub mod watcher;
 
 pub use adapters::generic::{discover_by_needle, NeedleMatch};
-pub use adapters::AdapterRoots;
+pub use adapters::{AdapterRoots, NativeMemoryRoots};
 pub use config::{
     atomic_write, backup_file, AppConfig, CustomProjectConfig, CustomSourceConfig, MemoryHome,
     OrganizePreferences, UiPreferences,
@@ -41,6 +42,10 @@ pub use memory_mgr::{
     write_l0,
 };
 pub use models::*;
+pub use native_memories::{
+    adopt_native_memory, dismiss_native_memory, get_native_memory, list_native_memories,
+    sync_native_memories, NativeMemoryRecord, NativeMemorySyncStats,
+};
 pub use organizer::{
     build_cli_command_spec, build_organize_prompt, detect_cli_agents, parse_agent_organize_output,
     preview_organize_scope, run_agent_organize, run_agent_organize_with_runner, CliAgentInfo,

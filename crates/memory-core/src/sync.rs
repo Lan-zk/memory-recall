@@ -50,6 +50,7 @@ pub fn sync_all(db: &MemoryDb, roots: &AdapterRoots, config: &AppConfig) -> Resu
     }
 
     let _ = db.reconcile_session_projects();
+    let _ = crate::native_memories::sync_native_memories(db, &roots.native_memories);
 
     let total_inserted = adapters.iter().map(|a| a.events_inserted).sum();
     let total_ignored = adapters.iter().map(|a| a.events_ignored).sum();

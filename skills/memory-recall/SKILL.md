@@ -97,6 +97,18 @@ mrecall overview --include-subagents --limit 20 --json
   ```bash
   mrecall --project . distill --json
   ```
+- **跨 Agent 原生记忆**（只读索引 Claude Code / ZCode / Codex / Antigravity / DSH / OpenCode 的原生记忆文件，并支持幂等采纳进 L1）：
+  ```bash
+  mrecall --project . native-memories --sync --json
+  mrecall native-memories --global --json
+  mrecall native-memories --adopt <native_id> --auto-load
+  ```
+- **无头 CLI Agent 整理**（默认包含跨 Agent 原生记忆参与去重融合；`--dry-run` 只预览作用域与 token 估算；默认写入待审提议，`--apply` 才直接更新 L0/L1）：
+  ```bash
+  mrecall --project . organize --dry-run --json
+  mrecall --project . organize --agent claude --days 30
+  mrecall --project . organize --agent codex --apply --no-native-memories
+  ```
 - **手动记录要点 / 同步**：
   ```bash
   mrecall --project . save --content "Key finding"

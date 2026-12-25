@@ -1,6 +1,8 @@
 use std::io::{BufReader, Cursor};
 
-use memory_core::{MemoryDb, MemoryHome, NewEvent, TargetRoots};
+use memory_core::{
+    sync_native_memories, MemoryDb, MemoryHome, NativeMemoryRoots, NewEvent, TargetRoots,
+};
 use memory_mcp::{serve_io, McpScope, McpServer};
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -152,10 +154,12 @@ fn stdio_newline_and_protocol_basics() {
         "memory_l1_write",
         "memory_transfer_native",
         "memory_distill_project",
+        "memory_list_native_memories",
+        "memory_adopt_native_memory",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
-    assert_eq!(names.len(), 15);
+    assert_eq!(names.len(), 17);
 
     let missing: Value = serde_json::from_str(lines[3]).unwrap();
     assert_eq!(missing["error"]["code"], -32601);
@@ -404,8 +408,52 @@ fn tools_sql_guard_traces_and_workflows() {
 
 #[test]
 fn project_scope_isolation() {
-    let (_dir, server, _) = setup_server(McpScope::from_project_arg("/work/alpha"));
+    let (dir, server, _) = setup_server(McpScope::from_project_arg("/work/alpha"));
     assert_eq!(server.scope.project(), Some("alpha"));
+
+    // Seed isolated native memories (alpha, beta, global)
+    let nm_roots = NativeMemoryRoots::under_root(dir.path().join("nm"));
+    let alpha_md = nm_roots.claude_projects_dir.join("-work-alpha/memory/rule.md");
+    std::fs::create_dir_all(alpha_md.parent().unwrap()).unwrap();
+    std::fs::write(
+        &alpha_md,
+        "---\nname: Alpha Rule\ntype: feedback\noriginSessionId: sess-alpha\n---\nKeep alpha modular.\n",
+    )
+    .unwrap();
+    let beta_md = nm_roots.claude_projects_dir.join("-work-beta/memory/rule.md");
+    std::fs::create_dir_all(beta_md.parent().unwrap()).unwrap();
+    std::fs::write(
+        &beta_md,
+        "---\nname: Beta Rule\ntype: feedback\noriginSessionId: sess-beta\n---\nKeep beta fast.\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(nm_roots.dsh_agents_md.parent().unwrap()).unwrap();
+    std::fs::write(&nm_roots.dsh_agents_md, "Prefer concise Chinese output.\n").unwrap();
+    sync_native_memories(&server.db, &nm_roots).unwrap();
+
+    // Project-scoped list sees alpha + global, never beta
+    let (err, nm_list) = call_tool(&server, 10, "memory_list_native_memories", json!({"include_global": true}));
+    assert!(!err);
+    assert_eq!(nm_list["count"], 2);
+    let beta_id = memory_core::list_native_memories(&server.db, Some("project"), Some("beta"), None, false)
+        .unwrap()[0]
+        .id
+        .clone();
+    let alpha_id = memory_core::list_native_memories(&server.db, Some("project"), Some("alpha"), None, false)
+        .unwrap()[0]
+        .id
+        .clone();
+
+    // Project-scoped adopt rejects beta, allows alpha (idempotent)
+    let (err, bad_adopt) = call_tool(&server, 11, "memory_adopt_native_memory", json!({"native_id": beta_id}));
+    assert!(err);
+    assert!(bad_adopt["error"].as_str().unwrap().contains("outside scoped project"));
+
+    let (err, ok_adopt1) = call_tool(&server, 12, "memory_adopt_native_memory", json!({"native_id": alpha_id, "auto_load": true}));
+    assert!(!err);
+    let (err, ok_adopt2) = call_tool(&server, 13, "memory_adopt_native_memory", json!({"native_id": alpha_id, "auto_load": true}));
+    assert!(!err);
+    assert_eq!(ok_adopt1["id"], ok_adopt2["id"]);
 
     // Search pinned to alpha cannot query beta
     let (err, res) = call_tool(&server, 1, "memory_search", json!({"query": "rate", "project": "beta"}));

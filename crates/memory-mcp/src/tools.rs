@@ -1,8 +1,9 @@
 use std::path::Path;
 
 use memory_core::{
-    build_handoff_draft, describe_schema, distill_project_memories, encode_claude_project_dir,
-    execute_readonly_sql, get_memory, get_project_context, invalidate_memory, list_memories,
+    adopt_native_memory, build_handoff_draft, describe_schema, distill_project_memories,
+    encode_claude_project_dir, execute_readonly_sql, get_memory, get_native_memory,
+    get_project_context, invalidate_memory, list_memories, list_native_memories,
     migrate_session_native, propose_memory, read_l0, redact_secrets, redact_with_count,
     save_handoff, upsert_memory, write_l0, HandoffDraftRequest, MemoryDb, MemoryHome, MemoryInput,
     MigrationRequest, MigrationSupport, SaveHandoffRequest, SearchQuery, SessionFilter,
@@ -237,6 +238,31 @@ pub fn list_tools_json(scope: &McpScope) -> Value {
                         "auto_approve": { "type": "boolean", "description": "Directly activate distilled L1 cards instead of queuing for review (default: false)." }
                     }
                 }
+            },
+            {
+                "name": "memory_list_native_memories",
+                "description": format!("只读查看从各 Agent 原生文件索引的记忆（Claude/ZCode/Codex/Antigravity/DSH/OpenCode）/ List read-only native memories indexed from coding agents. {scope_note}"),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "project": { "type": "string", "description": "Optional project filter (must match pinned project in project-scoped mode)." },
+                        "include_global": { "type": "boolean", "description": "Include global-scoped native memories (default: true)." },
+                        "agent": { "type": "string", "description": "Optional source agent filter (claude, zcode, codex, antigravity, dsh, opencode)." },
+                        "include_dismissed": { "type": "boolean", "description": "Include dismissed native memories (default: false)." }
+                    }
+                }
+            },
+            {
+                "name": "memory_adopt_native_memory",
+                "description": format!("将一条原生记忆幂等采纳为 L1 活跃记忆（不重复创建）/ Idempotently adopt a native memory record into active L1 memories. {scope_note}"),
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["native_id"],
+                    "properties": {
+                        "native_id": { "type": "string", "description": "Native memory ID (from memory_list_native_memories)." },
+                        "auto_load": { "type": "boolean", "description": "Enable auto_load on the adopted L1 memory (default: true)." }
+                    }
+                }
             }
         ]
     })
@@ -260,6 +286,8 @@ pub(crate) fn is_known_tool(name: &str) -> bool {
             | "memory_l1_write"
             | "memory_transfer_native"
             | "memory_distill_project"
+            | "memory_list_native_memories"
+            | "memory_adopt_native_memory"
     )
 }
 
@@ -315,6 +343,8 @@ pub(crate) fn dispatch_tool(
         "memory_l1_write" => tool_l1_write(db, scope, args),
         "memory_transfer_native" => tool_transfer_native(db, home, scope, targets, args),
         "memory_distill_project" => tool_distill_project(db, scope, args),
+        "memory_list_native_memories" => tool_list_native_memories(db, scope, args),
+        "memory_adopt_native_memory" => tool_adopt_native_memory(db, scope, args),
         other => ToolOutcome::err(format!("unknown tool: {other}"), scope.project().map(str::to_string)),
     }
 }
@@ -1077,5 +1107,85 @@ fn tool_distill_project(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOu
             ),
         ),
         Err(e) => ToolOutcome::err(e.to_string(), Some(proj)),
+    }
+}
+
+fn tool_list_native_memories(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutcome {
+    let proj = match resolve_optional_project(scope, opt_str(args, "project")) {
+        Ok(p) => p,
+        Err(e) => return ToolOutcome::err(e, scope.project().map(str::to_string)),
+    };
+    let include_global = opt_bool(args, "include_global", true);
+    let agent = opt_str(args, "agent");
+    let include_dismissed = opt_bool(args, "include_dismissed", false);
+
+    let mut items = match proj.as_deref() {
+        Some(p) => match list_native_memories(db, Some("project"), Some(p), agent, include_dismissed) {
+            Ok(v) => v,
+            Err(e) => return ToolOutcome::err(e.to_string(), proj),
+        },
+        None => match list_native_memories(db, Some("project"), None, agent, include_dismissed) {
+            Ok(v) => v,
+            Err(e) => return ToolOutcome::err(e.to_string(), proj),
+        },
+    };
+    if include_global {
+        match list_native_memories(db, Some("global"), None, agent, include_dismissed) {
+            Ok(mut g) => items.append(&mut g),
+            Err(e) => return ToolOutcome::err(e.to_string(), proj),
+        }
+    }
+    let count = items.len();
+    ToolOutcome::ok(
+        json!({
+            "project": proj,
+            "count": count,
+            "items": items,
+        }),
+        proj,
+        format!("native_memories={count}"),
+    )
+}
+
+fn tool_adopt_native_memory(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutcome {
+    let Some(native_id) = opt_str(args, "native_id") else {
+        return ToolOutcome::err("native_id is required", scope.project().map(str::to_string));
+    };
+    let auto_load = opt_bool(args, "auto_load", true);
+    let existing = match get_native_memory(db, native_id) {
+        Ok(Some(rec)) => rec,
+        Ok(None) => {
+            return ToolOutcome::err(
+                format!("native memory not found: {native_id}"),
+                scope.project().map(str::to_string),
+            )
+        }
+        Err(e) => return ToolOutcome::err(e.to_string(), scope.project().map(str::to_string)),
+    };
+
+    if let McpScope::Project(pinned) = scope {
+        if existing.scope == "project" && existing.project != *pinned {
+            return ToolOutcome::err(
+                format!(
+                    "native memory `{native_id}` belongs to `{}`; outside scoped project `{pinned}`",
+                    existing.project
+                ),
+                Some(pinned.clone()),
+            );
+        }
+    }
+
+    let trace_proj = if existing.scope == "project" {
+        Some(existing.project.clone())
+    } else {
+        scope.project().map(str::to_string)
+    };
+    match adopt_native_memory(db, native_id, auto_load) {
+        Ok(rec) => ToolOutcome::ok(
+            json!(rec),
+            trace_proj,
+            format!("adopted {} -> {}", native_id, rec.id),
+        ),
+        Err(e) => ToolOutcome::err(e.to_string(), trace_proj),
     }
 }

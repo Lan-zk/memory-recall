@@ -1,8 +1,8 @@
 use memory_core::{
     truncate_chars, AgentConnectStatus, HandoffRecord, HookStatus, McpPingResult, MemoryRecord,
-    NeedleMatch, OrganizePreview, OrganizeResult, OverviewStats, ProjectContext, ProjectSummary,
-    SearchHit, SessionDetail, SessionRecord, SqlQueryResult, SyncReport, TableSchema,
-    UninstallPlan, UninstallReport,
+    NativeMemoryRecord, NeedleMatch, OrganizePreview, OrganizeResult, OverviewStats,
+    ProjectContext, ProjectSummary, SearchHit, SessionDetail, SessionRecord, SqlQueryResult,
+    SyncReport, TableSchema, UninstallPlan, UninstallReport,
 };
 use serde::Serialize;
 
@@ -346,7 +346,13 @@ pub fn print_uninstall_report(report: &UninstallReport) {
 
 pub fn print_organize_preview(p: &OrganizePreview) {
     println!("Organize Preview (dry-run — no agent spawned):");
-    println!("  Project: {} ({} existing active/pending memories)", p.project_name, p.existing_memory_count);
+    println!(
+        "  Project: {} ({} existing active/pending memories, {} project / {} global native memories)",
+        p.project_name,
+        p.existing_memory_count,
+        p.native_memory_count,
+        p.global_native_memory_count
+    );
     println!(
         "  Scope: {} session(s), {} event(s), {} noise/tool excluded",
         p.session_count, p.event_count, p.excluded_noise_count
@@ -401,5 +407,31 @@ pub fn print_organize_result(r: &OrganizeResult) {
     }
     if let Some(ref warn) = r.raw_warning {
         println!("  warn: {warn}");
+    }
+}
+
+pub fn print_native_memories(items: &[NativeMemoryRecord]) {
+    if items.is_empty() {
+        println!("No native memories found.");
+        return;
+    }
+    for m in items {
+        let scope_label = if m.scope == "global" {
+            "global"
+        } else {
+            m.project.as_str()
+        };
+        let adopted = if m.adopted_memory_id.is_some() {
+            " [adopted]"
+        } else {
+            ""
+        };
+        let dismissed = if m.dismissed { " [dismissed]" } else { "" };
+        println!(
+            "[{}|{}|{}] {} ({scope_label}) — {}{adopted}{dismissed}",
+            m.source_agent, m.scope, m.kind, m.title, m.id
+        );
+        println!("    {}", m.summary);
+        println!("    origin: {}", m.origin_path);
     }
 }

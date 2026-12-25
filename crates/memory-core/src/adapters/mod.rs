@@ -16,6 +16,60 @@ pub mod generic;
 pub mod opencode;
 pub mod zcode;
 
+/// Injectable filesystem roots for reading each agent's native memory/instruction files.
+#[derive(Debug, Clone)]
+pub struct NativeMemoryRoots {
+    pub claude_projects_dir: PathBuf,
+    pub claude_global_md: PathBuf,
+    pub zcode_memories_dir: PathBuf,
+    pub codex_dir: PathBuf,
+    pub antigravity_gemini_md: PathBuf,
+    pub antigravity_knowledge_dirs: Vec<PathBuf>,
+    pub dsh_agents_md: PathBuf,
+    pub opencode_agents_md: PathBuf,
+}
+
+impl NativeMemoryRoots {
+    pub fn default_local() -> Self {
+        let home = crate::config::resolve_user_home_dir().unwrap_or_else(|| PathBuf::from("."));
+        Self::from_home(&home)
+    }
+
+    pub fn from_home(home: &Path) -> Self {
+        Self {
+            claude_projects_dir: home.join(".claude/projects"),
+            claude_global_md: home.join(".claude/CLAUDE.md"),
+            zcode_memories_dir: home.join(".zcode/cli/memories"),
+            codex_dir: home.join(".codex"),
+            antigravity_gemini_md: home.join(".gemini/GEMINI.md"),
+            antigravity_knowledge_dirs: vec![
+                home.join(".gemini/antigravity/knowledge"),
+                home.join(".gemini/antigravity-cli/knowledge"),
+            ],
+            dsh_agents_md: home.join(".dsh/AGENTS.md"),
+            opencode_agents_md: home.join(".config/opencode/AGENTS.md"),
+        }
+    }
+
+    /// Build strictly isolated native memory roots under `root` for tests.
+    pub fn under_root(root: impl AsRef<Path>) -> Self {
+        let r = root.as_ref();
+        Self {
+            claude_projects_dir: r.join("claude/projects"),
+            claude_global_md: r.join("claude/CLAUDE.md"),
+            zcode_memories_dir: r.join("zcode/cli/memories"),
+            codex_dir: r.join("codex"),
+            antigravity_gemini_md: r.join("gemini/GEMINI.md"),
+            antigravity_knowledge_dirs: vec![
+                r.join("gemini/antigravity/knowledge"),
+                r.join("gemini/antigravity-cli/knowledge"),
+            ],
+            dsh_agents_md: r.join("dsh/AGENTS.md"),
+            opencode_agents_md: r.join("opencode/AGENTS.md"),
+        }
+    }
+}
+
 /// Injectable filesystem roots for all built-in session adapters.
 /// Production uses `AdapterRoots::default_local()`; tests inject a temp directory.
 #[derive(Debug, Clone)]
@@ -27,6 +81,7 @@ pub struct AdapterRoots {
     pub antigravity_sessions_dir: PathBuf,
     pub zcode_db_path: PathBuf,
     pub zcode_sessions_dir: PathBuf,
+    pub native_memories: NativeMemoryRoots,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +153,7 @@ impl AdapterRoots {
             antigravity_sessions_dir: default_antigravity_sessions_dir(&home),
             zcode_db_path: home.join(".zcode/cli/db/db.sqlite"),
             zcode_sessions_dir: home.join(".zcode/sessions"),
+            native_memories: NativeMemoryRoots::from_home(&home),
         }
     }
 
@@ -112,6 +168,7 @@ impl AdapterRoots {
             antigravity_sessions_dir: r.join("orca/agy-sessions"),
             zcode_db_path: r.join("zcode/cli/db/db.sqlite"),
             zcode_sessions_dir: r.join("zcode/sessions"),
+            native_memories: NativeMemoryRoots::under_root(r),
         }
     }
 

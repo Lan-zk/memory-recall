@@ -21,6 +21,7 @@ use crate::distill::{is_candidate_noise, is_xml_noise};
 use crate::error::{MemoryError, Result};
 use crate::memory_mgr::{invalidate_memory, list_memories, propose_memory, read_l0, write_l0};
 use crate::models::{MemoryInput, MemoryRecord, SessionFilter};
+use crate::native_memories::list_native_memories;
 use crate::redact::redact_secrets;
 use crate::text::{compact_whitespace, estimate_tokens, now_iso_and_epoch, truncate_chars};
 
@@ -63,6 +64,10 @@ pub enum OrganizeWriteMode {
     DirectApply,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Input parameters for previewing and executing a headless CLI organize run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrganizeRequest {
@@ -78,6 +83,8 @@ pub struct OrganizeRequest {
     pub extract_memories: bool,
     pub check_obsolete: bool,
     pub write_mode: OrganizeWriteMode,
+    #[serde(default = "default_true")]
+    pub include_native_memories: bool,
 }
 
 impl Default for OrganizeRequest {
@@ -95,6 +102,7 @@ impl Default for OrganizeRequest {
             extract_memories: true,
             check_obsolete: true,
             write_mode: OrganizeWriteMode::PendingReview,
+            include_native_memories: true,
         }
     }
 }
@@ -113,6 +121,8 @@ pub struct OrganizePreview {
     pub will_truncate: bool,
     pub sources_breakdown: Vec<(String, usize)>,
     pub existing_memory_count: usize,
+    pub native_memory_count: usize,
+    pub global_native_memory_count: usize,
     pub digest_preview: String,
     pub digest: String,
 }
@@ -421,6 +431,71 @@ pub fn preview_organize_scope(db: &MemoryDb, req: &OrganizeRequest) -> Result<Or
     let mut event_count = 0usize;
     let mut excluded_noise_count = 0usize;
     let mut will_truncate = false;
+    let mut native_memory_count = 0usize;
+    let mut global_native_memory_count = 0usize;
+
+    if req.include_native_memories {
+        let mut proj_native = if project_key.is_empty() {
+            Vec::new()
+        } else {
+            list_native_memories(db, Some("project"), Some(&project_key), None, false)?
+        };
+        let mut global_native = list_native_memories(db, Some("global"), None, None, false)?;
+        if !source_filter.is_empty() {
+            proj_native.retain(|m| source_filter.contains(&m.source_agent.to_ascii_lowercase()));
+            global_native.retain(|m| source_filter.contains(&m.source_agent.to_ascii_lowercase()));
+        }
+
+        if !proj_native.is_empty() || !global_native.is_empty() {
+            let section_hdr = "## 各 Agent 原生记忆（跨 Agent 去重整合）".to_string();
+            let hdr_tokens = estimate_tokens(&section_hdr);
+            if used_tokens + hdr_tokens <= token_cap {
+                let mut native_lines = vec![section_hdr];
+                used_tokens += hdr_tokens;
+                for m in &proj_native {
+                    let line = format!(
+                        "- [native:project agent={} kind={}] {} — {}",
+                        m.source_agent,
+                        m.kind,
+                        truncate_chars(&redact_secrets(&m.title), 64),
+                        truncate_chars(&compact_whitespace(&redact_secrets(&m.body)), 240)
+                    );
+                    let lt = estimate_tokens(&line);
+                    if used_tokens + lt > token_cap {
+                        will_truncate = true;
+                        break;
+                    }
+                    native_lines.push(line);
+                    used_tokens += lt;
+                    native_memory_count += 1;
+                }
+                if !will_truncate {
+                    for m in global_native.iter().take(10) {
+                        let line = format!(
+                            "- [native:global agent={} kind={}] {} — {}",
+                            m.source_agent,
+                            m.kind,
+                            truncate_chars(&redact_secrets(&m.title), 64),
+                            truncate_chars(&compact_whitespace(&redact_secrets(&m.body)), 160)
+                        );
+                        let lt = estimate_tokens(&line);
+                        if used_tokens + lt > token_cap {
+                            will_truncate = true;
+                            break;
+                        }
+                        native_lines.push(line);
+                        used_tokens += lt;
+                        global_native_memory_count += 1;
+                    }
+                }
+                if native_lines.len() > 1 {
+                    digest_parts.push(native_lines.join("\n"));
+                }
+            } else {
+                will_truncate = true;
+            }
+        }
+    }
 
     'outer: for sess in &sessions {
         let Some(detail) = db.get_session_detail(&sess.session_id, MAX_EVENTS_PER_SESSION)? else {
@@ -530,6 +605,8 @@ pub fn preview_organize_scope(db: &MemoryDb, req: &OrganizeRequest) -> Result<Or
         will_truncate,
         sources_breakdown,
         existing_memory_count,
+        native_memory_count,
+        global_native_memory_count,
         digest_preview,
         digest,
     })
@@ -692,6 +769,9 @@ pub fn build_organize_prompt(
     out.push_str("- 只能引用摘要中真实出现的 `event:<id>`。\n");
     out.push_str("- 忽略 skill 注入提示、Agent 复述确认话术、临时 git/build 状态日志。\n");
     out.push_str("- 若 `extract_memories=false` 返回 `\"cards\": []`；若 `check_obsolete=false` 返回 `\"obsolete_memory_ids\": []`。\n");
+    if req.include_native_memories {
+        out.push_str("- 若摘要包含 `## 各 Agent 原生记忆（跨 Agent 去重整合）`，请融合不同 Agent 的原生记忆与近期会话：去重合并相同规则/偏好、识别并消解冲突（以最新有证据的结论为准）。\n");
+    }
     out.push_str("- 不要编造目录、会话数统计或未出现的事实。\n\n");
 
     if req.generate_brief {

@@ -12,18 +12,18 @@ use anyhow::{bail, Context, Result};
 use clap::ArgMatches;
 use memory_core::adapters::generic::{import_generic_file, save_turn, sync_generic_path};
 use memory_core::{
-    apply_mcp_patch, approve_memory, archive_memory, build_handoff_draft, delete_memory,
-    describe_schema, detect_agents, discover_by_needle, distill_project_memories,
+    adopt_native_memory, apply_mcp_patch, approve_memory, archive_memory, build_handoff_draft,
+    delete_memory, describe_schema, detect_agents, discover_by_needle, distill_project_memories,
     execute_readonly_sql, execute_uninstall, get_memory, get_project_context,
     inspect_uninstall_plan, install_skill, invalidate_memory, list_handoffs, list_hooks,
-    list_memories, migrate_session_native, parse_date_bound, preview_mcp_patch,
-    preview_organize_scope, project_name_from_path, propose_memory, read_l0, redact_with_count,
-    resolve_conflict, run_agent_organize, save_handoff, set_hook_enabled,
-    set_hook_enabled_with_options, sync_all, sync_project_markdown, sync_source, test_mcp_binary,
-    upsert_memory, write_l0, AdapterRoots, ConflictResolution, ConnectScope, HandoffDraftRequest,
-    HomePaths, MemoryDb, MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest,
-    MigrationSupport, OrganizeRequest, OrganizeWriteMode, SaveHandoffRequest, SearchQuery,
-    SessionFilter, SourceKind, TargetRoots, UninstallOptions,
+    list_memories, list_native_memories, migrate_session_native, parse_date_bound,
+    preview_mcp_patch, preview_organize_scope, project_name_from_path, propose_memory, read_l0,
+    redact_with_count, resolve_conflict, run_agent_organize, save_handoff, set_hook_enabled,
+    set_hook_enabled_with_options, sync_all, sync_native_memories, sync_project_markdown,
+    sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots, ConflictResolution,
+    ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome, MemoryInput, MemoryWatcher,
+    MigrationRequest, MigrationSupport, OrganizeRequest, OrganizeWriteMode, SaveHandoffRequest,
+    SearchQuery, SessionFilter, SourceKind, TargetRoots, UninstallOptions,
 };
 use memory_mcp::{run_stdio, McpScope};
 use serde_json::{json, Value};
@@ -67,6 +67,7 @@ fn main() -> Result<()> {
         Some(("uninstall", sub)) => cmd_uninstall(&home, sub, json_mode)?,
         Some(("distill", sub)) => cmd_distill(&home, global_project, sub, json_mode)?,
         Some(("organize", sub)) => cmd_organize(&home, global_project, sub, json_mode)?,
+        Some(("native-memories", sub)) => cmd_native_memories(&home, global_project, sub, json_mode)?,
         _ => unreachable!("subcommand_required is set"),
     }
     Ok(())
@@ -1597,6 +1598,7 @@ fn cmd_organize(
         extract_memories: true,
         check_obsolete: true,
         write_mode,
+        include_native_memories: !sub.get_flag("no-native-memories"),
     };
 
     let db = MemoryDb::open_home(home)?;
@@ -1620,6 +1622,69 @@ fn cmd_organize(
         output::print_json(&res)?;
     } else {
         output::print_organize_result(&res);
+    }
+    Ok(())
+}
+
+fn cmd_native_memories(
+    home: &MemoryHome,
+    global_project: Option<&str>,
+    sub: &ArgMatches,
+    json_mode: bool,
+) -> Result<()> {
+    let db = MemoryDb::open_home(home)?;
+    let sync_stats = if sub.get_flag("sync") {
+        let roots = AdapterRoots::default_local();
+        Some(sync_native_memories(&db, &roots.native_memories)?)
+    } else {
+        None
+    };
+
+    if let Some(native_id) = sub.get_one::<String>("adopt") {
+        let auto_load = sub.get_flag("auto-load");
+        let adopted = adopt_native_memory(&db, native_id, auto_load)?;
+        if json_mode {
+            output::print_json(&json!({
+                "sync": sync_stats,
+                "adopted": adopted,
+            }))?;
+        } else {
+            println!(
+                "Adopted native memory `{native_id}` -> L1 {} [{}] {}",
+                adopted.id, adopted.status, adopted.title
+            );
+        }
+        return Ok(());
+    }
+
+    let scope = if sub.get_flag("global") {
+        Some("global")
+    } else if global_project.is_some() {
+        Some("project")
+    } else {
+        None
+    };
+    let project = if sub.get_flag("global") {
+        None
+    } else {
+        resolve_optional_project_name(global_project)
+    };
+    let agent = sub.get_one::<String>("agent").map(String::as_str);
+    let items = list_native_memories(&db, scope, project.as_deref(), agent, false)?;
+    if json_mode {
+        output::print_json(&json!({
+            "sync": sync_stats,
+            "count": items.len(),
+            "items": items,
+        }))?;
+    } else {
+        if let Some(ref st) = sync_stats {
+            println!(
+                "Synced native memories: scanned={} upserted={} removed={}",
+                st.scanned_files, st.upserted, st.removed
+            );
+        }
+        output::print_native_memories(&items);
     }
     Ok(())
 }

@@ -82,6 +82,8 @@ pub struct OrganizePreferences {
     pub extract_memories: bool,
     #[serde(default = "default_true")]
     pub check_obsolete: bool,
+    #[serde(default = "default_true")]
+    pub include_native_memories: bool,
 }
 
 impl Default for OrganizePreferences {
@@ -97,6 +99,7 @@ impl Default for OrganizePreferences {
             generate_brief: true,
             extract_memories: true,
             check_obsolete: true,
+            include_native_memories: true,
         }
     }
 }

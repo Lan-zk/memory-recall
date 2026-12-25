@@ -482,6 +482,18 @@ fn cli_parity_and_uninstall_e2e() {
     assert!(org_preview["session_count"].as_u64().unwrap() >= 1);
     assert!(org_preview["estimated_input_tokens"].as_u64().unwrap() > 0);
 
+    // native-memories --sync --json & --adopt (strictly inside isolated fake_home)
+    let nm_file = fake_home.path().join(".dsh/AGENTS.md");
+    fs::create_dir_all(nm_file.parent().unwrap()).unwrap();
+    fs::write(&nm_file, "CLI test DSH preference.\n").unwrap();
+    let nm_list = run(&["native-memories", "--sync", "--global"]);
+    assert_eq!(nm_list["sync"]["upserted"], 1);
+    assert_eq!(nm_list["count"], 1);
+    let nid = nm_list["items"][0]["id"].as_str().unwrap().to_string();
+    let nm_adopted = run(&["native-memories", "--adopt", &nid, "--auto-load"]);
+    assert_eq!(nm_adopted["adopted"]["auto_load"], true);
+    assert_eq!(nm_adopted["adopted"]["source_agent"], "dsh");
+
     // install-hooks --with-prompt-recall (preserving unrelated hook)
     let claude_settings = fake_home.path().join(".claude/settings.json");
     fs::write(
