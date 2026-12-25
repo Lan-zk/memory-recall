@@ -8,6 +8,10 @@ license.workspace = true
 name = "memory-gui"
 path = "src/main.rs"
 
+[features]
+default = []
+driver = ["gpui-kit/driver"]
+
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
