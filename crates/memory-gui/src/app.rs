@@ -1,0 +1,1879 @@
+//! Core application entity, async background worker calls, keyboard shortcuts, and watcher.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::*;
+
+use memory_core::adapters::generic::import_generic_file;
+use memory_core::{
+    apply_mcp_patch, approve_memory, archive_memory, build_handoff_draft, detect_agents,
+    execute_readonly_sql, get_project_context, install_skill, list_handoffs, list_memories,
+    migrate_session_native, preview_mcp_patch, resolve_conflict, save_handoff, set_hook_enabled,
+    sync_all, sync_project_markdown, sync_source, test_mcp_binary, upsert_memory, write_l0,
+    AdapterRoots, ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb,
+    MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest, OverviewStats, SaveHandoffRequest,
+    SearchQuery, SessionFilter, SourceKind, SqlQueryResult, TargetRoots,
+};
+
+use crate::demo::{ensure_demo_skill_source, fake_home_if_seeded};
+use crate::state::{
+    build_palette_items, parse_initial_view, ActiveView, ConnectPreviewData, DevTab, PaletteAction,
+    ProjectTab, ReviewScope, Snapshot, ToastState, ToastTone, TransferMode, TransferReceipt,
+};
+use crate::theme::{BG_CANVAS, INK};
+use crate::views::{connect, conversations, overlays, project, settings, sidebar, transfer};
+
+gpui_kit::actions!(
+    memory_recall,
+    [TogglePalette, ClosePalette, PaletteUp, PaletteDown, PaletteEnter]
+);
+
+pub const DEFAULT_SQL_QUERY: &str =
+    "SELECT source, COUNT(*) AS sessions, SUM(event_count) AS events FROM sessions GROUP BY source;";
+
+pub struct MemoryRecallApp {
+    pub home: MemoryHome,
+    pub adapter_roots: AdapterRoots,
+    pub target_roots: TargetRoots,
+    pub home_paths: HomePaths,
+
+    pub snapshot: Snapshot,
+    pub active_view: ActiveView,
+    pub show_onboarding: bool,
+    pub onboarding_transferred: bool,
+
+    // Conversations state
+    pub conv_search_query: String,
+    pub conv_starred_only: bool,
+    pub conv_source_filter: Option<String>,
+    pub active_session_id: Option<String>,
+    pub highlight_event_id: Option<i64>,
+    pub in_thread_query: String,
+    pub show_tool_calls: bool,
+
+    // Transfer state
+    pub transfer_mode: TransferMode,
+    pub transfer_target_agent: String,
+    pub transfer_target_dir: String,
+    pub transfer_picked_events: BTreeSet<i64>,
+    pub transfer_include_memories: bool,
+    pub transfer_include_citations: bool,
+    pub transfer_include_path: bool,
+    pub transfer_next_question: String,
+    pub transfer_receipt: Option<TransferReceipt>,
+    pub is_migrating: bool,
+
+    // Project state
+    pub active_project: String,
+    pub project_tab: ProjectTab,
+    pub receive_shared_prefs: bool,
+    pub relay_goal: String,
+    pub relay_picked_ids: BTreeSet<i64>,
+    pub relay_kinds: BTreeMap<i64, String>,
+    pub relay_include_citations: bool,
+    pub review_scope: ReviewScope,
+
+    // Connect state
+    pub connect_agent_id: String,
+    pub connect_scope: ConnectScope,
+    pub connect_preview: Option<ConnectPreviewData>,
+    pub connect_ping: Option<memory_core::McpPingResult>,
+
+    // Settings / Developer Inspector state (ALWAYS collapsed by default!)
+    pub is_syncing: bool,
+    pub dev_inspector_open: bool,
+    pub dev_tab: DevTab,
+    pub sql_result: Option<SqlQueryResult>,
+    pub sql_error: Option<String>,
+
+    // Command palette & toast
+    pub palette_open: bool,
+    pub palette_query: String,
+    pub palette_selected: usize,
+    pub toast: Option<ToastState>,
+    toast_generation: u64,
+
+    // Persistent input entities & subscriptions (NEVER drop!)
+    pub conv_search_input: Entity<InputState>,
+    pub in_thread_search_input: Entity<InputState>,
+    pub transfer_next_q_input: Entity<InputState>,
+    pub project_brief_input: Entity<TextareaState>,
+    pub relay_goal_input: Entity<InputState>,
+    pub custom_source_name_input: Entity<InputState>,
+    pub custom_source_path_input: Entity<InputState>,
+    pub sql_query_input: Entity<InputState>,
+    pub palette_input: Entity<InputState>,
+    pub focus_handle: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+    _watcher: Option<MemoryWatcher>,
+    brief_synced_project: String,
+}
+
+impl MemoryRecallApp {
+    pub fn new(
+        home: MemoryHome,
+        initial_view_arg: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let fake_home = fake_home_if_seeded(&home);
+        let (adapter_roots, target_roots, home_paths) = if let Some(ref fh) = fake_home {
+            (
+                AdapterRoots::under_root(fh),
+                TargetRoots::under_root(fh),
+                HomePaths::from_root(fh.clone()),
+            )
+        } else {
+            (
+                AdapterRoots::default_local(),
+                TargetRoots::default_local(),
+                HomePaths::default_local(),
+            )
+        };
+
+        let (init_view, init_tr_mode, init_proj_tab, init_dev_open, init_palette) =
+            initial_view_arg
+                .as_deref()
+                .map(parse_initial_view)
+                .unwrap_or((ActiveView::Conversations, None, None, false, false));
+
+        // Load initial snapshot synchronously once so frame 1 is populated cleanly.
+        let initial_snapshot = load_snapshot_blocking(
+            &home,
+            &home_paths,
+            None,
+            false,
+            None,
+            None,
+            None,
+        )
+        .unwrap_or_else(|_| empty_snapshot());
+
+        let initial_session_id = initial_snapshot
+            .sessions
+            .first()
+            .map(|s| s.session_id.clone());
+        let initial_project = initial_snapshot
+            .projects
+            .first()
+            .map(|p| p.project.clone())
+            .unwrap_or_else(|| "memory-recall".to_string());
+        let initial_target_dir = initial_snapshot
+            .projects
+            .first()
+            .map(|p| p.project_path.clone())
+            .unwrap_or_default();
+        let initial_brief = initial_snapshot
+            .active_memories
+            .iter()
+            .find(|m| m.tier == "l0")
+            .map(|m| m.body.clone())
+            .unwrap_or_default();
+        let initial_picked_events: BTreeSet<i64> = initial_snapshot
+            .active_detail
+            .as_ref()
+            .map(|d| {
+                d.events
+                    .iter()
+                    .filter(|e| matches!(e.role.as_str(), "user" | "assistant" | "summary"))
+                    .map(|e| e.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let initial_relay_picked: BTreeSet<i64> = initial_snapshot
+            .project_events
+            .iter()
+            .take(3)
+            .map(|(_, e)| e.id)
+            .collect();
+        let mut initial_relay_kinds = BTreeMap::new();
+        for (idx, (_, e)) in initial_snapshot.project_events.iter().take(3).enumerate() {
+            let k = match idx {
+                0 => "decision",
+                1 => "pitfall",
+                _ => "verify",
+            };
+            initial_relay_kinds.insert(e.id, k.to_string());
+        }
+
+        let initial_connect_agent = initial_snapshot
+            .connect_agents
+            .iter()
+            .find(|a| a.detected && !a.mcp_configured)
+            .or_else(|| initial_snapshot.connect_agents.iter().find(|a| a.detected))
+            .map(|a| a.agent.clone())
+            .unwrap_or_else(|| "codex".to_string());
+
+        let conv_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索标题、原文或关键词…")
+        });
+        let in_thread_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("在当前对话内查找…")
+        });
+        let transfer_next_q_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("例如：请继续实现测试并检查边界条件")
+        });
+        let project_brief_input = cx.new(|cx| {
+            let mut st = TextareaState::new(window, cx).placeholder("简述项目目标、架构约定与关键边界…");
+            if !initial_brief.is_empty() {
+                st.set_value(initial_brief, window, cx);
+            }
+            st
+        });
+        let default_relay_goal = "基于上述已确认决策，完成新客户端的 MCP 接入并跑通验证测试".to_string();
+        let relay_goal_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("下一步要让新 Agent 完成什么？");
+            st.set_value(default_relay_goal.clone(), window, cx);
+            st
+        });
+        let custom_source_name_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("来源名称（如 cursor）")
+        });
+        let custom_source_path_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("输入本地 JSON / JSONL 文件或目录绝对路径…")
+        });
+        let sql_query_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("输入只读 SQL 查询…");
+            st.set_value(DEFAULT_SQL_QUERY, window, cx);
+            st
+        });
+        let palette_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("输入命令或搜索历史对话…")
+        });
+
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe(&conv_search_input, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.conv_search_query = state.read(cx).value().to_string();
+                this.refresh_sessions_async(cx);
+            }
+        }));
+        subs.push(cx.subscribe(&in_thread_search_input, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.in_thread_query = state.read(cx).value().to_string();
+                cx.notify();
+            }
+        }));
+        subs.push(cx.subscribe(&transfer_next_q_input, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.transfer_next_question = state.read(cx).value().to_string();
+                cx.notify();
+            }
+        }));
+        subs.push(cx.subscribe(&relay_goal_input, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.relay_goal = state.read(cx).value().to_string();
+                cx.notify();
+            }
+        }));
+        subs.push(cx.subscribe(&sql_query_input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.run_readonly_sql(cx);
+            }
+        }));
+        subs.push(cx.subscribe(&palette_input, |this, state, event: &InputEvent, cx| {
+            match event {
+                InputEvent::Change => {
+                    this.palette_query = state.read(cx).value().to_string();
+                    this.palette_selected = 0;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.execute_selected_palette_item(cx);
+                }
+                _ => {}
+            }
+        }));
+
+        let watcher = if initial_snapshot.config.watch_enabled
+            && !initial_snapshot.config.privacy_paused
+        {
+            start_watcher_safe(&adapter_roots)
+        } else {
+            None
+        };
+
+        let mut app = Self {
+            home,
+            adapter_roots,
+            target_roots,
+            home_paths,
+            snapshot: initial_snapshot,
+            active_view: init_view,
+            show_onboarding: true,
+            onboarding_transferred: false,
+            conv_search_query: String::new(),
+            conv_starred_only: false,
+            conv_source_filter: None,
+            active_session_id: initial_session_id,
+            highlight_event_id: None,
+            in_thread_query: String::new(),
+            show_tool_calls: false,
+            transfer_mode: init_tr_mode.unwrap_or(TransferMode::Native),
+            transfer_target_agent: "codex".to_string(),
+            transfer_target_dir: initial_target_dir,
+            transfer_picked_events: initial_picked_events,
+            transfer_include_memories: true,
+            transfer_include_citations: true,
+            transfer_include_path: true,
+            transfer_next_question: String::new(),
+            transfer_receipt: None,
+            is_migrating: false,
+            active_project: initial_project.clone(),
+            project_tab: init_proj_tab.unwrap_or(ProjectTab::Context),
+            receive_shared_prefs: true,
+            relay_goal: default_relay_goal,
+            relay_picked_ids: initial_relay_picked,
+            relay_kinds: initial_relay_kinds,
+            relay_include_citations: true,
+            review_scope: ReviewScope::CurrentProject,
+            connect_agent_id: initial_connect_agent,
+            connect_scope: ConnectScope::ProjectScoped,
+            connect_preview: None,
+            connect_ping: None,
+            is_syncing: false,
+            dev_inspector_open: init_dev_open,
+            dev_tab: if init_dev_open { DevTab::Sql } else { DevTab::Tiers },
+            sql_result: None,
+            sql_error: None,
+            palette_open: init_palette,
+            palette_query: String::new(),
+            palette_selected: 0,
+            toast: None,
+            toast_generation: 0,
+            conv_search_input,
+            in_thread_search_input,
+            transfer_next_q_input,
+            project_brief_input,
+            relay_goal_input,
+            custom_source_name_input,
+            custom_source_path_input,
+            sql_query_input,
+            palette_input,
+            focus_handle: cx.focus_handle(),
+            _subscriptions: subs,
+            _watcher: watcher,
+            brief_synced_project: initial_project,
+        };
+
+    if let Some(ref view) = initial_view_arg {
+        match view.trim().to_ascii_lowercase().as_str() {
+            "settings-tiers" => {
+                app.active_view = ActiveView::Settings;
+                app.dev_inspector_open = true;
+                app.dev_tab = DevTab::Tiers;
+            }
+            "settings-mcp" => {
+                app.active_view = ActiveView::Settings;
+                app.dev_inspector_open = true;
+                app.dev_tab = DevTab::Mcp;
+            }
+            "settings-sql-reject" => {
+                app.active_view = ActiveView::Settings;
+                app.dev_inspector_open = true;
+                app.dev_tab = DevTab::Sql;
+                app.test_sql_write_rejection(window, cx);
+            }
+            _ => {}
+        }
+    }
+    app.refresh_connect_preview(cx);
+        if app.dev_inspector_open {
+            app.run_readonly_sql(cx);
+        }
+        app
+    }
+
+    pub fn reload_snapshot(&mut self, cx: &mut Context<Self>) {
+        let home = self.home.clone();
+        let hp = self.home_paths.clone();
+        let q = self.conv_search_query.clone();
+        let starred = self.conv_starred_only;
+        let src = self.conv_source_filter.clone();
+        let sid = self.active_session_id.clone();
+        let proj = Some(self.active_project.clone());
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    load_snapshot_blocking(
+                        &home,
+                        &hp,
+                        if q.trim().is_empty() { None } else { Some(q) },
+                        starred,
+                        src,
+                        sid,
+                        proj,
+                    )
+                })
+                .await;
+            if let Ok(snap) = res {
+                let _ = this.update(cx, |app, cx| {
+                    app.apply_snapshot(snap, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn apply_snapshot(&mut self, snap: Snapshot, cx: &mut Context<Self>) {
+        if self.active_project.is_empty() || !snap.projects.iter().any(|p| p.project == self.active_project) {
+            if let Some(first) = snap.projects.first() {
+                self.active_project = first.project.clone();
+            }
+        }
+        if self.active_session_id.is_none() {
+            self.active_session_id = snap.sessions.first().map(|s| s.session_id.clone());
+        }
+        if let Some(ref detail) = snap.active_detail {
+            if self.transfer_picked_events.is_empty() {
+                self.transfer_picked_events = detail
+                    .events
+                    .iter()
+                    .filter(|e| matches!(e.role.as_str(), "user" | "assistant" | "summary"))
+                    .map(|e| e.id)
+                    .collect();
+            }
+        }
+        self.snapshot = snap;
+        cx.notify();
+    }
+
+    pub fn refresh_sessions_async(&mut self, cx: &mut Context<Self>) {
+        self.reload_snapshot(cx);
+    }
+
+    pub fn clear_conv_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.conv_search_query.clear();
+        self.conv_starred_only = false;
+        self.conv_source_filter = None;
+        self.conv_search_input.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+        });
+        self.reload_snapshot(cx);
+    }
+
+    pub fn toggle_source_filter(&mut self, src: String, cx: &mut Context<Self>) {
+        if self.conv_source_filter.as_deref() == Some(src.as_str()) {
+            self.conv_source_filter = None;
+        } else {
+            self.conv_source_filter = Some(src);
+        }
+        self.conv_starred_only = false;
+        self.active_view = ActiveView::Conversations;
+        self.reload_snapshot(cx);
+    }
+
+    pub fn select_session(&mut self, sid: String, highlight: Option<i64>, cx: &mut Context<Self>) {
+        self.active_session_id = Some(sid);
+        self.highlight_event_id = highlight;
+        self.transfer_receipt = None;
+        self.transfer_picked_events.clear();
+        self.reload_snapshot(cx);
+    }
+
+    pub fn jump_to_session_event(&mut self, sid: String, eid: Option<i64>, cx: &mut Context<Self>) {
+        self.active_view = ActiveView::Conversations;
+        self.conv_starred_only = false;
+        self.conv_source_filter = None;
+        self.select_session(sid, eid, cx);
+    }
+
+    pub fn open_project(&mut self, project_id: String, tab: ProjectTab, cx: &mut Context<Self>) {
+        let changed = self.active_project != project_id;
+        self.active_project = project_id;
+        self.project_tab = tab;
+        self.active_view = ActiveView::Project;
+        if changed {
+            self.brief_synced_project.clear();
+            self.relay_picked_ids.clear();
+        }
+        let home = self.home.clone();
+        let hp = self.home_paths.clone();
+        let q = self.conv_search_query.clone();
+        let starred = self.conv_starred_only;
+        let src = self.conv_source_filter.clone();
+        let sid = self.active_session_id.clone();
+        let proj = Some(self.active_project.clone());
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    load_snapshot_blocking(
+                        &home,
+                        &hp,
+                        if q.trim().is_empty() { None } else { Some(q) },
+                        starred,
+                        src,
+                        sid,
+                        proj,
+                    )
+                })
+                .await;
+            if let Ok(snap) = res {
+                let _ = this.update(cx, |app, cx| {
+                    app.apply_snapshot(snap, cx);
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn open_transfer_for_active(&mut self, cx: &mut Context<Self>) {
+        self.transfer_receipt = None;
+        if let Some(ref detail) = self.snapshot.active_detail {
+            if !detail.session.project_path.is_empty() {
+                self.transfer_target_dir = detail.session.project_path.clone();
+            }
+            self.transfer_picked_events = detail
+                .events
+                .iter()
+                .filter(|e| matches!(e.role.as_str(), "user" | "assistant" | "summary"))
+                .map(|e| e.id)
+                .collect();
+        }
+        self.active_view = ActiveView::Transfer;
+        cx.notify();
+    }
+
+    pub fn toggle_session_star(&mut self, sid: String, starred: bool, cx: &mut Context<Self>) {
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    db.set_session_starred(&sid, starred)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => {
+                    app.show_toast(if starred { "已加入收藏" } else { "已取消收藏" }, cx);
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("更新收藏失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_session_private(&mut self, sid: String, is_private: bool, cx: &mut Context<Self>) {
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    db.set_session_private(&sid, is_private)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => {
+                    app.show_toast(
+                        if is_private {
+                            "已设为私密，不参与跨 Agent 共享"
+                        } else {
+                            "已恢复跨 Agent 共享"
+                        },
+                        cx,
+                    );
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("更新隐私状态失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_remember_dialog(
+        &mut self,
+        session_id: String,
+        event_id: i64,
+        source_agent: String,
+        default_project: String,
+        quote: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let proj = if default_project.is_empty() {
+            self.active_project.clone()
+        } else {
+            default_project
+        };
+        overlays::open_remember_modal(
+            cx.entity().clone(),
+            session_id,
+            event_id,
+            source_agent,
+            proj,
+            quote,
+            window,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_remembered_memory(
+        &mut self,
+        scope: String,
+        project: String,
+        kind: String,
+        title: String,
+        body: String,
+        source_session_id: Option<String>,
+        source_event_id: Option<i64>,
+        source_agent: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    upsert_memory(
+                        &db,
+                        &MemoryInput {
+                            id: None,
+                            scope,
+                            project,
+                            tier: "l1".into(),
+                            kind,
+                            title,
+                            summary: String::new(),
+                            body,
+                            status: Some("active".into()),
+                            auto_load: true,
+                            source_session_id,
+                            source_event_id,
+                            source_agent,
+                        },
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => {
+                    app.show_toast_tone("已记住并加入自动装载", ToastTone::Ok, cx);
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("保存记忆失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn execute_native_migration(&mut self, cx: &mut Context<Self>) {
+        let Some(sid) = self.active_session_id.clone() else {
+            return;
+        };
+        self.is_migrating = true;
+        cx.notify();
+
+        let home = self.home.clone();
+        let targets = self.target_roots.clone();
+        let target_agent = self.transfer_target_agent.clone();
+        let allow_experimental = target_agent == "antigravity";
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    migrate_session_native(
+                        &db,
+                        &home,
+                        &targets,
+                        &MigrationRequest {
+                            session_id: sid,
+                            target_agent,
+                            selected_event_ids: None,
+                            force_new: false,
+                            allow_experimental,
+                        },
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.is_migrating = false;
+                match res {
+                    Ok(r) => {
+                        app.onboarding_transferred = true;
+                        app.transfer_receipt = Some(TransferReceipt {
+                            target_agent: r.target_agent,
+                            target_path: r.target_path,
+                            resume_command: r.resume_command,
+                            backup_path: r.backup_path,
+                            events_written: r.events_written,
+                            secrets_redacted: r.secrets_redacted,
+                            reused: r.reused,
+                            warnings: r.warnings,
+                        });
+                        app.show_toast_tone("已完成原生会话迁移", ToastTone::Ok, cx);
+                        app.reload_snapshot(cx);
+                    }
+                    Err(e) => {
+                        app.show_toast_tone(format!("迁移失败：{e}"), ToastTone::Error, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn save_handoff_draft(
+        &mut self,
+        content_md: String,
+        set_active_next: bool,
+        export_repo_file: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let home = self.home.clone();
+        let project = self.active_project.clone();
+        let target_agent = self.transfer_target_agent.clone();
+        let session_ids: Vec<String> = self.active_session_id.clone().into_iter().collect();
+        let repo_dir = if export_repo_file {
+            self.snapshot
+                .projects
+                .iter()
+                .find(|p| p.project == project)
+                .map(|p| p.project_path.clone())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    let mut draft = build_handoff_draft(
+                        &db,
+                        &HandoffDraftRequest {
+                            project: project.clone(),
+                            title: Some(format!("{project} 续聊交接稿")),
+                            target_agent,
+                            session_ids,
+                            event_ids: vec![],
+                            memory_ids: vec![],
+                            next_steps: None,
+                            include_open_questions: false,
+                        },
+                    )?;
+                    draft.content_md = content_md;
+                    save_handoff(
+                        &db,
+                        &home,
+                        &SaveHandoffRequest {
+                            draft,
+                            set_active_next,
+                            write_repo_file: repo_dir,
+                        },
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => {
+                    app.onboarding_transferred = true;
+                    let msg = if export_repo_file {
+                        "已导出 .ai-memory/HANDOFF.md（原文件已备份）"
+                    } else {
+                        "已设为下次启动自动装载交接稿"
+                    };
+                    app.show_toast_tone(msg, ToastTone::Ok, cx);
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => {
+                    app.show_toast_tone(format!("保存交接稿失败：{e}"), ToastTone::Error, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn save_project_brief(&mut self, cx: &mut Context<Self>) {
+        let body = self.project_brief_input.read(cx).value().to_string();
+        let proj = self.active_project.clone();
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    write_l0(&db, &proj, &body, Some("manual"))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => {
+                    app.show_toast_tone("已保存项目简报", ToastTone::Ok, cx);
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("保存简报失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_memory_autoload(
+        &mut self,
+        mem: memory_core::MemoryRecord,
+        auto_load: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    upsert_memory(
+                        &db,
+                        &MemoryInput {
+                            id: Some(mem.id),
+                            scope: mem.scope,
+                            project: mem.project,
+                            tier: mem.tier,
+                            kind: mem.kind,
+                            title: mem.title,
+                            summary: mem.summary,
+                            body: mem.body,
+                            status: Some(mem.status),
+                            auto_load,
+                            source_session_id: mem.source_session_id,
+                            source_event_id: mem.source_event_id,
+                            source_agent: mem.source_agent,
+                        },
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => app.reload_snapshot(cx),
+                Err(e) => app.show_toast_tone(format!("更新失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_context_preview_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let proj = self.active_project.clone();
+        let brief = self.project_brief_input.read(cx).value().to_string();
+        let mut md = format!("# {proj} 开场上下文\n\n");
+        if !brief.trim().is_empty() {
+            md.push_str(brief.trim());
+            md.push_str("\n\n");
+        }
+        if self.receive_shared_prefs {
+            let globals: Vec<_> = self
+                .snapshot
+                .global_prefs
+                .iter()
+                .filter(|m| m.auto_load)
+                .collect();
+            if !globals.is_empty() {
+                md.push_str("## 个人偏好\n");
+                for g in globals {
+                    md.push_str(&format!("- {}：{}\n", g.title, g.summary));
+                }
+                md.push('\n');
+            }
+        }
+        for m in self
+            .snapshot
+            .active_memories
+            .iter()
+            .filter(|m| m.tier == "l1" && m.auto_load)
+        {
+            md.push_str(&format!(
+                "## [{}] {}\n{}\n\n",
+                crate::theme::memory_kind_label(&m.kind),
+                m.title,
+                m.body
+            ));
+        }
+        overlays::open_text_preview_modal(
+            format!("开场自动装载预览（{proj}）"),
+            "新开已接入的 Coding Agent 会话时，将自动带入以下精简上下文。".into(),
+            md,
+            window,
+            cx,
+        );
+    }
+
+    pub fn sync_project_markdown_action(&mut self, cx: &mut Context<Self>) {
+        let proj = self.active_project.clone();
+        let repo_path = self
+            .snapshot
+            .projects
+            .iter()
+            .find(|p| p.project == proj)
+            .map(|p| PathBuf::from(&p.project_path))
+            .filter(|p| p.exists());
+        let Some(repo) = repo_path else {
+            self.show_toast_tone("当前项目本地目录不存在，无法导出 .ai-memory/", ToastTone::Warn, cx);
+            return;
+        };
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    sync_project_markdown(&db, &proj, &repo, &home.backups_dir())
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(rep) => app.show_toast_tone(
+                    format!("已同步 .ai-memory/（{} 个文件，{} 张卡片）", rep.files_written.len(), rep.card_count),
+                    ToastTone::Ok,
+                    cx,
+                ),
+                Err(e) => app.show_toast_tone(format!("导出失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn approve_memory_action(&mut self, id: String, cx: &mut Context<Self>) {
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    approve_memory(&db, &id)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => {
+                    app.show_toast_tone("已采纳并加入项目记忆", ToastTone::Ok, cx);
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("操作失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn resolve_conflict_action(
+        &mut self,
+        id: String,
+        resolution: ConflictResolution,
+        cx: &mut Context<Self>,
+    ) {
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    resolve_conflict(&db, &id, resolution, None)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => {
+                    let label = match resolution {
+                        ConflictResolution::Replace => "已采纳新结论并替代旧记忆",
+                        ConflictResolution::Merge => "已合并两者内容",
+                        ConflictResolution::KeepExisting => "已保留旧记忆并归档新提议",
+                    };
+                    app.show_toast_tone(label, ToastTone::Ok, cx);
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("裁决失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn archive_memory_with_undo(
+        &mut self,
+        id: String,
+        prev_status: String,
+        cx: &mut Context<Self>,
+    ) {
+        let home = self.home.clone();
+        let id_toast = id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    archive_memory(&db, &id)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => {
+                    app.toast_generation += 1;
+                    let gen = app.toast_generation;
+                    app.toast = Some(ToastState {
+                        text: "已忽略该条记录".into(),
+                        tone: ToastTone::Info,
+                        undo_archive_id: Some(id_toast),
+                        undo_prev_status: Some(prev_status),
+                        generation: gen,
+                    });
+                    app.schedule_toast_clear(gen, cx);
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("归档失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn undo_archive_memory(
+        &mut self,
+        id: String,
+        prev_status: String,
+        cx: &mut Context<Self>,
+    ) {
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    if let Some(mem) = memory_core::get_memory(&db, &id)? {
+                        upsert_memory(
+                            &db,
+                            &MemoryInput {
+                                id: Some(mem.id),
+                                scope: mem.scope,
+                                project: mem.project,
+                                tier: mem.tier,
+                                kind: mem.kind,
+                                title: mem.title,
+                                summary: mem.summary,
+                                body: mem.body,
+                                status: Some(prev_status),
+                                auto_load: mem.auto_load,
+                                source_session_id: mem.source_session_id,
+                                source_event_id: mem.source_event_id,
+                                source_agent: mem.source_agent,
+                            },
+                        )?;
+                    }
+                    Ok::<(), memory_core::MemoryError>(())
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => {
+                    app.show_toast_tone("已恢复该条待审记录", ToastTone::Ok, cx);
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("撤销失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    // -----------------------------------------------------------------------
+    // Connect Center actions
+    // -----------------------------------------------------------------------
+    pub fn refresh_connect_preview(&mut self, cx: &mut Context<Self>) {
+        let hp = self.home_paths.clone();
+        let agent = self.connect_agent_id.clone();
+        let scope = self.connect_scope;
+        let project_dir = self
+            .snapshot
+            .projects
+            .iter()
+            .find(|p| p.project == self.active_project)
+            .map(|p| p.project_path.clone())
+            .filter(|s| !s.is_empty())
+            .or_else(|| Some(".".into()));
+
+        cx.spawn(async move |this, cx| {
+            let preview = cx
+                .background_executor()
+                .spawn(async move {
+                    preview_mcp_patch(&hp, &agent, scope, project_dir.as_deref(), "mrecall")
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.connect_scope == scope {
+                    app.connect_preview = Some(ConnectPreviewData {
+                        agent: app.connect_agent_id.clone(),
+                        scope,
+                        preview,
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_mcp_config(&mut self, agent: String, cx: &mut Context<Self>) {
+        let Some(preview) = self
+            .connect_preview
+            .as_ref()
+            .filter(|p| p.agent == agent)
+            .and_then(|p| p.preview.as_ref().ok())
+            .cloned()
+        else {
+            self.show_toast_tone("请等待差异预览加载完成后再写入", ToastTone::Warn, cx);
+            return;
+        };
+        let backups = self.home.backups_dir();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { apply_mcp_patch(&backups, &preview) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(r) => {
+                    let msg = if r.backup_path.is_some() {
+                        "已备份原配置并写入 MCP（重启客户端后生效）"
+                    } else {
+                        "已写入 MCP 配置（重启客户端后生效）"
+                    };
+                    app.show_toast_tone(msg, ToastTone::Ok, cx);
+                    app.reload_snapshot(cx);
+                    app.refresh_connect_preview(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("写入失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn test_mcp_connection(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { test_mcp_binary("mrecall", Duration::from_secs(3)) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(p) => app.connect_ping = Some(p),
+                    Err(e) => app.show_toast_tone(format!("连通性检测失败：{e}"), ToastTone::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn install_agent_skill(&mut self, agent: String, cx: &mut Context<Self>) {
+        let hp = self.home_paths.clone();
+        let backups = self.home.backups_dir();
+        let skill_src = ensure_demo_skill_source(&self.home);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { install_skill(&hp, &skill_src, &agent, &backups) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => {
+                    app.show_toast_tone("已安装 memory-recall Skill", ToastTone::Ok, cx);
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("安装 Skill 失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_agent_hook(&mut self, agent: String, enabled: bool, cx: &mut Context<Self>) {
+        let hp = self.home_paths.clone();
+        let backups = self.home.backups_dir();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { set_hook_enabled(&hp, &backups, &agent, enabled) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => {
+                    app.show_toast_tone(
+                        if enabled {
+                            "已开启会话 Hooks（不影响现有其他 Hooks）"
+                        } else {
+                            "已关闭会话 Hooks"
+                        },
+                        ToastTone::Ok,
+                        cx,
+                    );
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("切换 Hooks 失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    // -----------------------------------------------------------------------
+    // Settings & Developer Inspector actions
+    // -----------------------------------------------------------------------
+    pub fn run_sync_all(&mut self, cx: &mut Context<Self>) {
+        if self.is_syncing {
+            return;
+        }
+        self.is_syncing = true;
+        cx.notify();
+
+        let home = self.home.clone();
+        let roots = self.adapter_roots.clone();
+        let cfg = self.snapshot.config.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    sync_all(&db, &roots, &cfg)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.is_syncing = false;
+                match res {
+                    Ok(rep) => {
+                        if rep.paused {
+                            app.show_toast_tone("当前处于隐私暂停模式，已跳过采集", ToastTone::Warn, cx);
+                        } else {
+                            app.show_toast_tone(
+                                format!(
+                                    "增量同步完成（新增 {} 条，跳过 {} 条重复）",
+                                    rep.total_inserted, rep.total_ignored
+                                ),
+                                ToastTone::Ok,
+                                cx,
+                            );
+                        }
+                        app.reload_snapshot(cx);
+                    }
+                    Err(e) => app.show_toast_tone(format!("同步失败：{e}"), ToastTone::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn rescan_single_source(&mut self, src: String, cx: &mut Context<Self>) {
+        let Some(kind) = SourceKind::parse(&src) else {
+            return;
+        };
+        let home = self.home.clone();
+        let roots = self.adapter_roots.clone();
+        let cfg = self.snapshot.config.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    sync_source(&db, &roots, kind, &cfg)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(st) => {
+                    app.show_toast_tone(
+                        format!(
+                            "{} 重扫完成（新增 {} 条）",
+                            crate::theme::agent_short_name(&src),
+                            st.events_inserted
+                        ),
+                        ToastTone::Ok,
+                        cx,
+                    );
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("重扫失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_watch_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let mut cfg = self.snapshot.config.clone();
+        cfg.watch_enabled = enabled;
+        if let Err(e) = self.home.save_config(&cfg) {
+            self.show_toast_tone(format!("保存配置失败：{e}"), ToastTone::Error, cx);
+            return;
+        }
+        self._watcher = if enabled && !cfg.privacy_paused {
+            start_watcher_safe(&self.adapter_roots)
+        } else {
+            None
+        };
+        self.snapshot.config = cfg;
+        self.show_toast(
+            if enabled {
+                "已开启实时文件监听"
+            } else {
+                "已关闭实时文件监听"
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn set_privacy_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+        let mut cfg = self.snapshot.config.clone();
+        cfg.privacy_paused = paused;
+        if let Err(e) = self.home.save_config(&cfg) {
+            self.show_toast_tone(format!("保存配置失败：{e}"), ToastTone::Error, cx);
+            return;
+        }
+        self._watcher = if !paused && cfg.watch_enabled {
+            start_watcher_safe(&self.adapter_roots)
+        } else {
+            None
+        };
+        self.snapshot.config = cfg;
+        self.show_toast_tone(
+            if paused {
+                "已进入隐私暂停模式，停止本地采集"
+            } else {
+                "已恢复本地采集"
+            },
+            if paused { ToastTone::Warn } else { ToastTone::Ok },
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn import_custom_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.custom_source_name_input.read(cx).value().trim().to_string();
+        let path_str = self.custom_source_path_input.read(cx).value().trim().to_string();
+        if path_str.is_empty() {
+            self.show_toast_tone("请输入要导入的文件或目录路径", ToastTone::Warn, cx);
+            return;
+        }
+        let label = if name.is_empty() {
+            "custom".to_string()
+        } else {
+            name
+        };
+        let home = self.home.clone();
+        self.custom_source_path_input.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+        });
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    let path = PathBuf::from(&path_str);
+                    db.register_source(&label, &path_str, "jsonl")?;
+                    import_generic_file(&db, &path, &label)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok((inserted, _ignored)) => {
+                    app.show_toast_tone(
+                        format!("已导入自定义来源（新增 {inserted} 条）"),
+                        ToastTone::Ok,
+                        cx,
+                    );
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("导入失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_custom_source(&mut self, id: String, cx: &mut Context<Self>) {
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    db.remove_registered_source(&id)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(_) => {
+                    app.show_toast("已移除自定义来源登记", cx);
+                    app.reload_snapshot(cx);
+                }
+                Err(e) => app.show_toast_tone(format!("移除失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn create_db_backup(&mut self, cx: &mut Context<Self>) {
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    db.backup_database(&home.backups_dir(), "manual-snapshot")
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(path) => app.show_toast_tone(
+                    format!("快照备份已保存：{}", path.file_name().and_then(|s| s.to_str()).unwrap_or("backup.db")),
+                    ToastTone::Ok,
+                    cx,
+                ),
+                Err(e) => app.show_toast_tone(format!("备份失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn export_json_snapshot(&mut self, cx: &mut Context<Self>) {
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+                    let out = home.exports_dir().join(format!("memory-snapshot-{ts}.json"));
+                    let n = db.export_snapshot_json(&out)?;
+                    Ok::<_, memory_core::MemoryError>((out, n))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok((out, n)) => app.show_toast_tone(
+                    format!(
+                        "已导出 {n} 段非私密对话至 {}",
+                        out.file_name().and_then(|s| s.to_str()).unwrap_or("snapshot.json")
+                    ),
+                    ToastTone::Ok,
+                    cx,
+                ),
+                Err(e) => app.show_toast_tone(format!("导出失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn run_readonly_sql(&mut self, cx: &mut Context<Self>) {
+        let sql = self.sql_query_input.read(cx).value().to_string();
+        let db_path = self.home.db_path();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    execute_readonly_sql(&db_path, &sql, Some(200), Some(Duration::from_secs(5)))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(r) => {
+                        app.sql_result = Some(r);
+                        app.sql_error = None;
+                    }
+                    Err(e) => {
+                        app.sql_error = Some(e.to_string());
+                        app.sql_result = None;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn test_sql_write_rejection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sql_query_input.update(cx, |s, cx| {
+            s.set_value("DELETE FROM events WHERE id = 1;", window, cx);
+        });
+        self.run_readonly_sql(cx);
+    }
+
+    pub fn restore_sample_sql(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sql_query_input.update(cx, |s, cx| {
+            s.set_value(DEFAULT_SQL_QUERY, window, cx);
+        });
+        self.run_readonly_sql(cx);
+    }
+
+    // -----------------------------------------------------------------------
+    // Command Palette & Toast helpers
+    // -----------------------------------------------------------------------
+    pub fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_open = true;
+        self.palette_selected = 0;
+        self.palette_input.update(cx, |s, cx| {
+            s.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn run_palette_action(&mut self, action: PaletteAction, cx: &mut Context<Self>) {
+        self.palette_open = false;
+        match action {
+            PaletteAction::SwitchView(v) => {
+                self.active_view = v;
+                if v == ActiveView::Connect {
+                    self.refresh_connect_preview(cx);
+                }
+            }
+            PaletteAction::OpenTransfer => {
+                self.open_transfer_for_active(cx);
+                return;
+            }
+            PaletteAction::OpenProjectTab(t) => {
+                self.open_project(self.active_project.clone(), t, cx);
+                return;
+            }
+            PaletteAction::OpenDevInspector => {
+                self.active_view = ActiveView::Settings;
+                self.dev_inspector_open = true;
+                self.dev_tab = DevTab::Sql;
+                self.run_readonly_sql(cx);
+            }
+            PaletteAction::RunSync => {
+                self.run_sync_all(cx);
+            }
+            PaletteAction::OpenSession(sid) => {
+                self.active_view = ActiveView::Conversations;
+                self.select_session(sid, None, cx);
+                return;
+            }
+        }
+        cx.notify();
+    }
+
+    fn execute_selected_palette_item(&mut self, cx: &mut Context<Self>) {
+        let items = build_palette_items(&self.palette_query, &self.snapshot.sessions);
+        if let Some(item) = items.get(self.palette_selected.min(items.len().saturating_sub(1))) {
+            let action = item.action.clone();
+            self.run_palette_action(action, cx);
+        }
+    }
+
+    pub fn show_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        self.show_toast_tone(msg, ToastTone::Info, cx);
+    }
+
+    pub fn show_toast_tone(
+        &mut self,
+        msg: impl Into<String>,
+        tone: ToastTone,
+        cx: &mut Context<Self>,
+    ) {
+        self.toast_generation += 1;
+        let gen = self.toast_generation;
+        self.toast = Some(ToastState {
+            text: msg.into(),
+            tone,
+            undo_archive_id: None,
+            undo_prev_status: None,
+            generation: gen,
+        });
+        self.schedule_toast_clear(gen, cx);
+        cx.notify();
+    }
+
+    fn schedule_toast_clear(&self, gen: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(2800))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.toast.as_ref().map(|t| t.generation) == Some(gen) {
+                    app.toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for MemoryRecallApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let vp = window.viewport_size();
+        let compact = f32::from(vp.width) < 1120.0;
+        let short = f32::from(vp.height) <= 680.0;
+
+        let main_view: AnyElement = match self.active_view {
+            ActiveView::Conversations => {
+                conversations::render_conversations_view(self, compact, short, cx).into_any_element()
+            }
+            ActiveView::Transfer => {
+                transfer::render_transfer_view(self, compact, cx).into_any_element()
+            }
+            ActiveView::Project => {
+                project::render_project_view(self, compact, cx).into_any_element()
+            }
+            ActiveView::Connect => {
+                connect::render_connect_view(self, compact, cx).into_any_element()
+            }
+            ActiveView::Settings => {
+                settings::render_settings_view(self, compact, cx).into_any_element()
+            }
+        };
+
+        let mut root = div()
+            .id("memory-recall-root")
+            .key_context("MemoryRecall")
+            .track_focus(&self.focus_handle)
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(rgb(BG_CANVAS))
+            .text_color(rgb(INK))
+            .text_size(px(13.))
+            .on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
+                if this.palette_open {
+                    this.palette_open = false;
+                    cx.notify();
+                } else {
+                    this.open_command_palette(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ClosePalette, _, cx| {
+                if this.palette_open {
+                    this.palette_open = false;
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PaletteUp, _, cx| {
+                if this.palette_open {
+                    this.palette_selected = this.palette_selected.saturating_sub(1);
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PaletteDown, _, cx| {
+                if this.palette_open {
+                    let count = build_palette_items(&this.palette_query, &this.snapshot.sessions).len();
+                    if count > 0 {
+                        this.palette_selected = (this.palette_selected + 1).min(count - 1);
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PaletteEnter, _, cx| {
+                if this.palette_open {
+                    this.execute_selected_palette_item(cx);
+                }
+            }))
+            .child(
+                v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(sidebar::render_sidebar(self, compact, cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .h_full()
+                                    .overflow_hidden()
+                                    .child(main_view),
+                            ),
+                    )
+                    .child(sidebar::render_status_bar(self, cx)),
+            );
+
+        if self.palette_open {
+            root = root.child(overlays::render_command_palette(self, cx));
+        }
+
+        if let Some(toast_el) = overlays::render_toast(self, cx) {
+            root = root.child(toast_el);
+        }
+
+        root
+    }
+}
+
+fn start_watcher_safe(roots: &AdapterRoots) -> Option<MemoryWatcher> {
+    let dirs = roots.watch_dirs();
+    if dirs.is_empty() {
+        return None;
+    }
+    MemoryWatcher::start(dirs, Duration::from_millis(800), |_| {}).ok()
+}
+
+fn load_snapshot_blocking(
+    home: &MemoryHome,
+    home_paths: &HomePaths,
+    search_query: Option<String>,
+    starred_only: bool,
+    source_filter: Option<String>,
+    active_session_id: Option<String>,
+    active_project: Option<String>,
+) -> anyhow::Result<Snapshot> {
+    let config = home.load_config().unwrap_or_default();
+    let db = MemoryDb::open_home(home)?;
+    let overview = db.overview_stats()?;
+    let projects = db.list_projects()?;
+    let sources = db.list_sources()?;
+
+    let all_sessions = db.list_sessions(&SessionFilter {
+        include_private: true,
+        limit: Some(500),
+        ..Default::default()
+    })?;
+    let all_sessions_count = all_sessions.len();
+    let starred_count = all_sessions.iter().filter(|s| s.is_starred).count();
+
+    let sessions = if let Some(ref q) = search_query {
+        let hits = db.search_events(&SearchQuery {
+            text: q.clone(),
+            source: source_filter.clone(),
+            project: None,
+            role: None,
+            since_epoch: None,
+            until_epoch: None,
+            include_private: true,
+            limit: Some(100),
+        })?;
+        let mut seen = BTreeSet::new();
+        let mut matched = Vec::new();
+        for h in hits {
+            if seen.insert(h.session_id.clone()) {
+                if let Some(s) = all_sessions.iter().find(|s| s.session_id == h.session_id) {
+                    if !starred_only || s.is_starred {
+                        matched.push(s.clone());
+                    }
+                }
+            }
+        }
+        matched
+    } else {
+        db.list_sessions(&SessionFilter {
+            source: source_filter,
+            starred_only,
+            include_private: true,
+            limit: Some(200),
+            ..Default::default()
+        })?
+    };
+
+    let target_sid = active_session_id
+        .filter(|id| all_sessions.iter().any(|s| &s.session_id == id))
+        .or_else(|| sessions.first().map(|s| s.session_id.clone()));
+    let active_detail = match target_sid {
+        Some(ref id) => db.get_session_detail(id, 500)?,
+        None => None,
+    };
+
+    let proj_name = active_project
+        .filter(|p| !p.is_empty())
+        .or_else(|| projects.first().map(|p| p.project.clone()))
+        .unwrap_or_else(|| "memory-recall".to_string());
+
+    let _ctx = get_project_context(&db, &proj_name, config.ui.context_token_budget)?;
+    let all_memories = list_memories(&db, None, None, None, None)?;
+    let active_memories = list_memories(&db, Some("project"), Some(&proj_name), None, Some("active"))?;
+    let global_prefs = list_memories(&db, Some("global"), None, None, Some("active"))?;
+    let review_memories: Vec<_> = all_memories
+        .iter()
+        .filter(|m| matches!(m.status.as_str(), "pending" | "conflict" | "stale"))
+        .cloned()
+        .collect();
+    let handoffs = list_handoffs(&db, Some(&proj_name))?;
+
+    // Gather non-private turns across sessions in active project for Project Relay Workbench
+    let mut project_events = Vec::new();
+    for sess in all_sessions
+        .iter()
+        .filter(|s| s.project == proj_name && !s.is_private)
+    {
+        if let Some(detail) = db.get_session_detail(&sess.session_id, 50)? {
+            for ev in detail.events {
+                if matches!(ev.role.as_str(), "user" | "assistant") {
+                    project_events.push((sess.clone(), ev));
+                }
+            }
+        }
+    }
+
+    let connect_agents = detect_agents(home_paths);
+    let registered_sources = db.list_registered_sources()?;
+    let mcp_traces = db.list_mcp_traces(50)?;
+    let schema_tables = memory_core::describe_schema(&home.db_path()).unwrap_or_default();
+
+    Ok(Snapshot {
+        config,
+        overview,
+        sessions,
+        all_sessions_count,
+        starred_count,
+        projects,
+        sources,
+        active_detail,
+        active_memories,
+        review_memories,
+        all_memories,
+        global_prefs,
+        handoffs,
+        connect_agents,
+        registered_sources,
+        mcp_traces,
+        schema_tables,
+        project_events,
+    })
+}
+
+fn empty_snapshot() -> Snapshot {
+    Snapshot {
+        config: Default::default(),
+        overview: OverviewStats {
+            total_sessions: 0,
+            total_events: 0,
+            total_projects: 0,
+            total_memories: 0,
+            pending_memories: 0,
+            conflict_memories: 0,
+            total_handoffs: 0,
+            private_sessions: 0,
+            db_size_bytes: 0,
+            last_sync_at: None,
+            sources: vec![],
+        },
+        sessions: vec![],
+        all_sessions_count: 0,
+        starred_count: 0,
+        projects: vec![],
+        sources: vec![],
+        active_detail: None,
+        active_memories: vec![],
+        review_memories: vec![],
+        all_memories: vec![],
+        global_prefs: vec![],
+        handoffs: vec![],
+        connect_agents: vec![],
+        registered_sources: vec![],
+        mcp_traces: vec![],
+        schema_tables: vec![],
+        project_events: vec![],
+    }
+}
+
+pub fn should_seed_demo_from_args_or_env(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--seed-demo")
+        || matches!(
+            std::env::var("MRECALL_SEED_DEMO").as_deref(),
+            Ok("1") | Ok("true")
+        )
+}
+
+pub fn parse_view_arg(args: &[String]) -> Option<String> {
+    let mut iter = args.iter();
+    while let Some(a) = iter.next() {
+        if a == "--view" {
+            return iter.next().cloned();
+        }
+        if let Some(rest) = a.strip_prefix("--view=") {
+            return Some(rest.to_string());
+        }
+    }
+    std::env::var("MRECALL_INITIAL_VIEW").ok().filter(|s| !s.trim().is_empty())
+}

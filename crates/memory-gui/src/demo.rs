@@ -1,0 +1,521 @@
+//! Safe isolated demo data seeding for development, visual QA, and screenshot verification.
+//!
+//! Safety invariant: `is_safe_isolated_home` rejects the user's default `~/.memory-recall`
+//! directory so seeding NEVER mutates real archives, configs, or client histories.
+
+use std::fs;
+use std::path::Path;
+
+use anyhow::{bail, Result};
+use memory_core::{
+    approve_memory, propose_memory, upsert_memory, write_l0, MemoryDb, MemoryHome, MemoryInput,
+    NewEvent,
+};
+
+pub fn is_safe_isolated_home(home: &MemoryHome) -> bool {
+    let Ok(explicit) = std::env::var("MEMORY_RECALL_HOME") else {
+        return false;
+    };
+    if explicit.trim().is_empty() {
+        return false;
+    }
+    if let Some(real_home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        let default_dir = real_home.join(".memory-recall");
+        if home.root() == default_dir {
+            return false;
+        }
+        if let (Ok(a), Ok(b)) = (fs::canonicalize(home.root()), fs::canonicalize(&default_dir)) {
+            if a == b {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Seed realistic Chinese/English multi-agent fixtures into an isolated `MEMORY_RECALL_HOME`.
+pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
+    if !is_safe_isolated_home(home) {
+        bail!(
+            "Refusing to seed demo data outside an explicit isolated MEMORY_RECALL_HOME (got {})",
+            home.root().display()
+        );
+    }
+
+    // Create isolated fake client dirs for Connect Center & native migration previews.
+    let fake_home = home.root().join("fake-home");
+    for rel in [
+        ".claude",
+        ".codex",
+        ".dsh",
+        ".config/opencode",
+        ".gemini/antigravity",
+    ] {
+        fs::create_dir_all(fake_home.join(rel))?;
+    }
+    // Intentionally DO NOT create `.zcode` so missing-agent UI state is exercised!
+    let claude_cfg = fake_home.join(".claude.json");
+    if !claude_cfg.exists() {
+        fs::write(
+            &claude_cfg,
+            r#"{
+  "mcpServers": {
+    "memory-recall": {
+      "command": "mrecall",
+      "args": ["--project", "/Users/demo/workspace/memory-recall-desktop-workbench", "mcp"]
+    }
+  }
+}
+"#,
+        )?;
+    }
+    let codex_cfg = fake_home.join(".codex/config.toml");
+    if !codex_cfg.exists() {
+        fs::write(
+            &codex_cfg,
+            "model = \"gpt-5-codex\"\n\n[projects.\"/Users/demo/workspace/memory-recall-desktop-workbench\"]\ntrust_level = \"trusted\"\n",
+        )?;
+    }
+    let opencode_cfg = fake_home.join(".config/opencode/opencode.json");
+    if !opencode_cfg.exists() {
+        fs::write(
+            &opencode_cfg,
+            r#"{
+  "mcp": {
+    "memory-recall": {
+      "type": "local",
+      "command": ["mrecall", "mcp"],
+      "enabled": true
+    }
+  }
+}
+"#,
+        )?;
+    }
+    let dsh_cfg = fake_home.join(".dsh/config.json");
+    if !dsh_cfg.exists() {
+        fs::write(&dsh_cfg, "{\n  \"theme\": \"light\"\n}\n")?;
+    }
+    let agy_cfg = fake_home.join(".gemini/antigravity/mcp_config.json");
+    if !agy_cfg.exists() {
+        fs::write(&agy_cfg, "{\n  \"mcpServers\": {}\n}\n")?;
+    }
+    let claude_skill = fake_home.join(".claude/skills/memory-recall/SKILL.md");
+    if !claude_skill.exists() {
+        fs::create_dir_all(claude_skill.parent().unwrap())?;
+        fs::write(&claude_skill, "# memory-recall skill (demo)\n")?;
+    }
+    let claude_hooks = fake_home.join(".claude/settings.json");
+    if !claude_hooks.exists() {
+        fs::write(
+            &claude_hooks,
+            r#"{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [{ "type": "command", "command": "mrecall hook session-start", "_managed_by": "memory-recall" }]
+      }
+    ]
+  }
+}
+"#,
+        )?;
+    }
+
+    // Create sample local project dirs so `.ai-memory/` export works inside temp home.
+    let proj_mr = home.root().join("repos/memory-recall-desktop-workbench");
+    let proj_atlas = home.root().join("repos/atlas-billing-service");
+    let proj_notes = home.root().join("repos/personal-dotfiles");
+    fs::create_dir_all(&proj_mr)?;
+    fs::create_dir_all(&proj_atlas)?;
+    fs::create_dir_all(&proj_notes)?;
+
+    // Only seed DB once.
+    if db.overview_stats()?.total_events > 0 {
+        return Ok(());
+    }
+
+    let p1 = proj_mr.to_string_lossy().into_owned();
+    let p2 = proj_atlas.to_string_lossy().into_owned();
+    let p3 = proj_notes.to_string_lossy().into_owned();
+
+    let events = vec![
+        // Session 1: Antigravity — long Chinese title + tools + secret redaction example
+        ev("demo-1", "antigravity", "antigravity:10aaa29b", "memory-recall", &p1,
+            "跨 Agent 上下文共享与北欧雾蓝桌面端视觉方案落地复盘及验收清单", "user",
+            "我们把桌面端主线收敛到跨 Agent 上下文共享、原生会话续作和项目记忆接力台，底层三层引擎和只读 SQL 控制台放到「数据与设置 → 开发者透视」默认折叠。另外不要让 token 出现在日志里，例如 Bearer *** 或 sk-*** 都要先脱敏。",
+            "", "2026-12-25T10:12:00Z", 1798193520),
+        ev("demo-2", "antigravity", "antigravity:10aaa29b", "memory-recall", &p1,
+            "跨 Agent 上下文共享与北欧雾蓝桌面端视觉方案落地复盘及验收清单", "assistant",
+            "已按北欧雾蓝（Nordic Mist）规范整理 5 个主界面与 ⌘K 快速命令：1) 全部对话与续作保持主从双栏；2) 卡片统一使用 1px 描边去除了双重阴影；3) 侧栏subtitle、状态 pill 与底部状态栏严格遵守 11px 最小字号下限。",
+            "", "2026-12-25T10:13:10Z", 1798193590),
+        ev("demo-3", "antigravity", "antigravity:10aaa29b", "memory-recall", &p1,
+            "跨 Agent 上下文共享与北欧雾蓝桌面端视觉方案落地复盘及验收清单", "tool",
+            "read_file docs/design/nordic-gpui-spec.md → 577 lines verified, contrast AA+ checked",
+            "read_file nordic-gpui-spec.md", "2026-12-25T10:14:00Z", 1798193640),
+        ev("demo-4", "antigravity", "antigravity:10aaa29b", "memory-recall", &p1,
+            "跨 Agent 上下文共享与北欧雾蓝桌面端视觉方案落地复盘及验收清单", "assistant",
+            "决定：MCP 接入中心默认推荐「项目级（Project-Scoped）」模式，避免无关项目的上下文污染；所有自动写入配置前都必须先备份原文件至 ~/.memory-recall/backups/ 并展示真实统一 diff。",
+            "", "2026-12-25T10:15:30Z", 1798193730),
+        ev("demo-5", "antigravity", "antigravity:10aaa29b", "memory-recall", &p1,
+            "跨 Agent 上下文共享与北欧雾蓝桌面端视觉方案落地复盘及验收清单", "user",
+            "太好了，继续检查 Rust 1.101.0 下 gpui-kit 1.1.0 的编译和 960x640 紧凑窗口的换行表现。",
+            "", "2026-12-25T10:17:00Z", 1798193820),
+
+        // Session 2: Codex CLI — SQLite Bigram FTS5
+        ev("demo-6", "codex", "codex:8f41c2ab", "memory-recall", &p1,
+            "中文 Bigram 分词与 FTS5 检索排序调优", "user",
+            "中文没有空格分词，SQLite 默认 unicode61 对「跨项目交接」召回太弱，帮我设计确定性 Bigram + ASCII 保留分词器。",
+            "", "2026-12-24T19:40:00Z", 1798141200),
+        ev("demo-7", "codex", "codex:8f41c2ab", "memory-recall", &p1,
+            "中文 Bigram 分词与 FTS5 检索排序调优", "assistant",
+            "已实现 Overlapping Bigram + 标识符拆分方案，并配合 bm25(events_fts, 1.0, 3.0, 0.5) 让标题命中权重高于正文。同时对 FTS5 特殊操作符做了安全转义，避免用户输入引号或 AND/OR 导致查询报错。",
+            "", "2026-12-24T19:42:30Z", 1798141350),
+        ev("demo-8", "codex", "codex:8f41c2ab", "memory-recall", &p1,
+            "中文 Bigram 分词与 FTS5 检索排序调优", "tool",
+            "cargo test -p memory-core tokenizer → 9 passed in 0.04s",
+            "cargo test tokenizer", "2026-12-24T19:43:10Z", 1798141390),
+
+        // Session 3: Claude Code — Starred, DSH zstd framing
+        ev("demo-9", "claude", "claude:3b7e9d10", "memory-recall", &p1,
+            "修复 DSH 拼接 zstd 帧尾部截断崩溃", "user",
+            "DSH 会话正在写入时 `.jsonl.zstd` 末尾可能只有半个 frame，增量同步时直接解压报错怎么办？",
+            "", "2026-12-24T15:10:00Z", 1798125000),
+        ev("demo-10", "claude", "claude:3b7e9d10", "memory-recall", &p1,
+            "修复 DSH 拼接 zstd 帧尾部截断崩溃", "assistant",
+            "避坑：按 magic header `28 b5 2f fd` 逐帧切分，遇到未完成的尾帧时保留上次 byte_offset 水位，不推进到尾帧之后，等下次同步补齐完整帧再入库，确保 0 丢失且 0 重复。",
+            "", "2026-12-24T15:12:40Z", 1798125160),
+
+        // Session 4: OpenCode — Atlas billing service
+        ev("demo-11", "opencode", "opencode:7c22aa19", "atlas-billing", &p2,
+            "账单对账任务幂等键设计与重试策略", "user",
+            "支付回调偶发重复投递，我们要把结算任务的幂等键统一改成 invoice_id + billing_cycle 吗？",
+            "", "2026-12-23T11:20:00Z", 1798024800),
+        ev("demo-12", "opencode", "opencode:7c22aa19", "atlas-billing", &p2,
+            "账单对账任务幂等键设计与重试策略", "assistant",
+            "建议额外拼上 currency_code，防止多币种客户同月切换结算币种时撞键；重试队列保持指数退避，上限 6 次后转入死信待人工复核。",
+            "", "2026-12-23T11:22:00Z", 1798024920),
+
+        // Session 5: DeepSeek Harness — Atlas billing API key note
+        ev("demo-13", "dsh", "dsh:5e9012ff", "atlas-billing", &p2,
+            "OpenCode v2 Schema 兼容与密钥脱敏检查", "user",
+            "测试环境配置文件里不小心写了 api_key=*** 和 password=***，迁移会话前一定要自动掩码。",
+            "", "2026-12-22T18:05:00Z", 1797962700),
+        ev("demo-14", "dsh", "dsh:5e9012ff", "atlas-billing", &p2,
+            "OpenCode v2 Schema 兼容与密钥脱敏检查", "assistant",
+            "已在迁移和交接稿导出前统一调用 redact_with_count，覆盖 Bearer、sk-、ghp_、AKIA、api_key=、token=、password=、中文密码和 PEM 私钥块。",
+            "", "2026-12-22T18:07:20Z", 1797962840),
+
+        // Session 6: Claude Code — Private session!
+        ev("demo-15", "claude", "claude:priv-901", "personal-dotfiles", &p3,
+            "本地 SSH 与私有仓库访问凭证轮换清单", "user",
+            "这份笔记包含我本机的私有 SSH host 别名与轮换节奏，设为私密后绝不能出现在跨 Agent 共享或 MCP 检索结果里。",
+            "", "2026-12-21T20:15:00Z", 1797884100),
+        ev("demo-16", "claude", "claude:priv-901", "personal-dotfiles", &p3,
+            "本地 SSH 与私有仓库访问凭证轮换清单", "assistant",
+            "已标记为私密会话。在列表里仅你本人可见，所有项目记忆、交接稿导出与 MCP 查询都会自动跳过该会话。",
+            "", "2026-12-21T20:16:00Z", 1797884160),
+    ];
+
+    db.insert_events_batch(&events)?;
+    db.set_session_starred("claude:3b7e9d10", true)?;
+    db.set_session_starred("antigravity:10aaa29b", true)?;
+    db.set_session_private("claude:priv-901", true)?;
+
+    // Project brief (L0)
+    write_l0(
+        db,
+        "memory-recall",
+        "统一收录 Claude Code / Codex CLI / OpenCode / DSH / Antigravity 本地对话与决策，主推跨 Agent 原生续作、精选交接稿与项目记忆接力。所有数据默认留在本机并自动脱敏。",
+        Some("antigravity"),
+    )?;
+    write_l0(
+        db,
+        "atlas-billing",
+        "多币种结算与账单对账微服务，要求所有异步回调与结算任务具备严格幂等键和可追溯重试记录。",
+        Some("opencode"),
+    )?;
+
+    // Confirmed project memories (L1)
+    let ev_decision_id = db
+        .get_session_detail("antigravity:10aaa29b", 20)?
+        .and_then(|d| d.events.get(3).map(|e| e.id));
+    let ev_dsh_id = db
+        .get_session_detail("claude:3b7e9d10", 20)?
+        .and_then(|d| d.events.get(1).map(|e| e.id));
+    let ev_fts_id = db
+        .get_session_detail("codex:8f41c2ab", 20)?
+        .and_then(|d| d.events.get(1).map(|e| e.id));
+
+    upsert_memory(
+        db,
+        &MemoryInput {
+            id: Some("mem-mcp-scope".into()),
+            scope: "project".into(),
+            project: "memory-recall".into(),
+            tier: "l1".into(),
+            kind: "decision".into(),
+            title: "MCP 默认采用项目级接入".into(),
+            summary: "避免跨项目无关上下文污染新会话".into(),
+            body: "在 Agent 接入中心默认选中「项目级（推荐）」模式（--project <dir> mcp），仅在用户显式需要跨项目回忆时切换到全库模式。".into(),
+            status: Some("active".into()),
+            auto_load: true,
+            source_session_id: Some("antigravity:10aaa29b".into()),
+            source_event_id: ev_decision_id,
+            source_agent: Some("antigravity".into()),
+        },
+    )?;
+
+    upsert_memory(
+        db,
+        &MemoryInput {
+            id: Some("mem-dsh-zstd".into()),
+            scope: "project".into(),
+            project: "memory-recall".into(),
+            tier: "l1".into(),
+            kind: "pitfall".into(),
+            title: "DSH zstd 尾帧截断不得推进水位".into(),
+            summary: "按 28 b5 2f fd magic 切帧，保留未完成尾帧偏移".into(),
+            body: "增量读取 .jsonl.zstd 时若末帧未写完，必须停在完整帧末尾字节偏移，等下一轮同步补全，防止永久丢消息。".into(),
+            status: Some("active".into()),
+            auto_load: true,
+            source_session_id: Some("claude:3b7e9d10".into()),
+            source_event_id: ev_dsh_id,
+            source_agent: Some("claude".into()),
+        },
+    )?;
+
+    upsert_memory(
+        db,
+        &MemoryInput {
+            id: Some("mem-fts-bigram".into()),
+            scope: "project".into(),
+            project: "memory-recall".into(),
+            tier: "l1".into(),
+            kind: "rule".into(),
+            title: "中文检索统一走确定性 Bigram 分词".into(),
+            summary: "配合 bm25(1.0, 3.0, 0.5) 提升标题命中率".into(),
+            body: "所有入库文本通过 tokenize_for_fts 生成重叠 Bigram 与拆分后的标识符，查询前安全转义 FTS5 操作符。".into(),
+            status: Some("active".into()),
+            auto_load: false,
+            source_session_id: Some("codex:8f41c2ab".into()),
+            source_event_id: ev_fts_id,
+            source_agent: Some("codex".into()),
+        },
+    )?;
+
+    // Global shared personal preferences
+    upsert_memory(
+        db,
+        &MemoryInput {
+            id: Some("pref-zh-concise".into()),
+            scope: "global".into(),
+            project: String::new(),
+            tier: "l1".into(),
+            kind: "preference".into(),
+            title: "中文回复简洁直接，先结论后依据".into(),
+            summary: "避免冗余客套与重复总结".into(),
+            body: "代码说明、排障与设计评审优先用清晰中文陈述关键决定、文件位置与验证结果。".into(),
+            status: Some("active".into()),
+            auto_load: true,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: Some("manual".into()),
+        },
+    )?;
+    upsert_memory(
+        db,
+        &MemoryInput {
+            id: Some("pref-backup-first".into()),
+            scope: "global".into(),
+            project: String::new(),
+            tier: "l1".into(),
+            kind: "preference".into(),
+            title: "改写外部配置前必备份并展示 diff".into(),
+            summary: "所有写操作可回滚、幂等".into(),
+            body: "涉及 ~/.claude、~/.codex、~/.dsh 或项目仓库配置文件时，先备份到 ~/.memory-recall/backups/ 再原子写入。".into(),
+            status: Some("active".into()),
+            auto_load: true,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: Some("manual".into()),
+        },
+    )?;
+
+    // Review queue items: 1 conflict pair, 1 pending proposal, 1 stale item, 1 cross-project pending
+    let conflict_incoming = propose_memory(
+        db,
+        &MemoryInput {
+            id: Some("mem-mcp-scope-conflict".into()),
+            scope: "project".into(),
+            project: "memory-recall".into(),
+            tier: "l1".into(),
+            kind: "decision".into(),
+            title: "MCP 默认采用项目级接入".into(),
+            summary: "提议改为全库跨项目模式".into(),
+            body: "Codex CLI 在排查跨仓重构时建议把默认模式改为「全库跨项目（Full Archive）」，便于一次性检索全部项目历史，但会增加无关噪音。".into(),
+            status: Some("conflict".into()),
+            auto_load: true,
+            source_session_id: Some("codex:8f41c2ab".into()),
+            source_event_id: ev_fts_id,
+            source_agent: Some("codex".into()),
+        },
+    )?;
+    // Ensure conflict link points cleanly to mem-mcp-scope
+    if conflict_incoming.status != "conflict" {
+        let _ = approve_memory(db, &conflict_incoming.id);
+    }
+
+    propose_memory(
+        db,
+        &MemoryInput {
+            id: Some("mem-pending-ui-floor".into()),
+            scope: "project".into(),
+            project: "memory-recall".into(),
+            tier: "l1".into(),
+            kind: "rule".into(),
+            title: "所有界面文字遵守 11px 最小字号下限".into(),
+            summary: "CJK 导航/按钮/胶囊优先 12px".into(),
+            body: "侧栏副标题、状态 pill、时间戳与底部状态栏均不得小于 11px，避免 PingFang SC 在低密度屏幕发虚。".into(),
+            status: Some("pending".into()),
+            auto_load: true,
+            source_session_id: Some("antigravity:10aaa29b".into()),
+            source_event_id: ev_decision_id,
+            source_agent: Some("antigravity".into()),
+        },
+    )?;
+
+    upsert_memory(
+        db,
+        &MemoryInput {
+            id: Some("mem-stale-theme".into()),
+            scope: "project".into(),
+            project: "memory-recall".into(),
+            tier: "l1".into(),
+            kind: "verify".into(),
+            title: "旧版暗色毛玻璃配色已冻结待复核".into(),
+            summary: "方案 A 已切换至北欧雾蓝浅色主题".into(),
+            body: "早先草拟的深色毛玻璃主题已被「北欧雾蓝（Nordic Mist）」浅色工作台取代，请确认是否归档。".into(),
+            status: Some("stale".into()),
+            auto_load: false,
+            source_session_id: Some("claude:3b7e9d10".into()),
+            source_event_id: ev_dsh_id,
+            source_agent: Some("claude".into()),
+        },
+    )?;
+
+    propose_memory(
+        db,
+        &MemoryInput {
+            id: Some("mem-atlas-pending".into()),
+            scope: "project".into(),
+            project: "atlas-billing".into(),
+            tier: "l1".into(),
+            kind: "decision".into(),
+            title: "结算幂等键包含 currency_code".into(),
+            summary: "防止多币种客户同月切换币种撞键".into(),
+            body: "幂等键格式统一为 invoice_id:billing_cycle:currency_code，最多重试 6 次后转死信人工复核。".into(),
+            status: Some("pending".into()),
+            auto_load: true,
+            source_session_id: Some("opencode:7c22aa19".into()),
+            source_event_id: None,
+            source_agent: Some("opencode".into()),
+        },
+    )?;
+
+    // Sample MCP live traces for Developer Insights
+    db.record_mcp_trace(
+        "get_project_context",
+        Some("memory-recall"),
+        r#"{"project":"memory-recall","budget":4000}"#,
+        "loaded 2 globals + L0 + 2 L1 (~310 tok)",
+        4,
+        false,
+    )?;
+    db.record_mcp_trace(
+        "memory_search",
+        Some("memory-recall"),
+        r#"{"query":"Bigram FTS5","limit":10}"#,
+        "3 hits (top score 6.42)",
+        7,
+        false,
+    )?;
+    db.record_mcp_trace(
+        "memory_sql_query",
+        Some("memory-recall"),
+        r#"{"sql":"DELETE FROM events;"}"#,
+        "blocked write statement (read-only guard)",
+        1,
+        true,
+    )?;
+
+    // Mark watermarks so "上次同步" displays cleanly
+    let now = memory_core::now_iso_and_epoch().0;
+    db.set_watermark(&memory_core::WatermarkRecord {
+        source_key: "demo-seed".into(),
+        source: "antigravity".into(),
+        path: fake_home.join(".gemini/antigravity").to_string_lossy().into_owned(),
+        mtime: 0,
+        size: 0,
+        byte_offset: 0,
+        last_rowid: 0,
+        updated_at: now,
+    })?;
+
+    Ok(())
+}
+
+pub fn fake_home_if_seeded(home: &MemoryHome) -> Option<std::path::PathBuf> {
+    let p = home.root().join("fake-home");
+    if p.exists() && is_safe_isolated_home(home) {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+pub fn ensure_demo_skill_source(home: &MemoryHome) -> std::path::PathBuf {
+    let bundled = Path::new("skills/memory-recall/SKILL.md");
+    if bundled.exists() {
+        return bundled.to_path_buf();
+    }
+    let fallback = home.root().join("demo-SKILL.md");
+    if !fallback.exists() {
+        let _ = fs::write(
+            &fallback,
+            "---\nname: memory-recall\ndescription: Cross-agent memory recall and handoff via mrecall\n---\n\nUse `mrecall context`, `mrecall search`, and `mrecall handoff`.\n",
+        );
+    }
+    fallback
+}
+
+fn ev(
+    uid: &str,
+    source: &str,
+    sid: &str,
+    project: &str,
+    project_path: &str,
+    title: &str,
+    role: &str,
+    content: &str,
+    raw_tool_summary: &str,
+    ts: &str,
+    ts_epoch: i64,
+) -> NewEvent {
+    NewEvent {
+        event_uid: uid.to_string(),
+        source: source.to_string(),
+        session_id: sid.to_string(),
+        project: project.to_string(),
+        project_path: project_path.to_string(),
+        title: title.to_string(),
+        role: role.to_string(),
+        content: content.to_string(),
+        raw_tool_summary: raw_tool_summary.to_string(),
+        ts: ts.to_string(),
+        ts_epoch,
+        origin_path: format!("{project_path}/demo-session.jsonl"),
+        meta_json: "{}".to_string(),
+    }
+}

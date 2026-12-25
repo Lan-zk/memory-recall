@@ -1,0 +1,594 @@
+//! Floating overlays: ⌘K Command Palette, Toast notification bar, and Remember dialog helper.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::dialog::Dialog;
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::{h_flex, v_flex, Icon, Sizable, WindowExt};
+use gpui_kit::*;
+
+use crate::app::MemoryRecallApp;
+use crate::state::{build_palette_items, PaletteAction, ToastTone};
+use crate::theme::{
+    action_btn, code_well, modal_shadow, pill, toast_shadow, BtnKind, PillTone, BG_BACKDROP,
+    BG_CARD, BG_HOVER, BG_SELECTED, BG_SOFT, BG_WELL, BORDER, BORDER_SOFT, FONT_CAPTION,
+    FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, INDIGO_ACTIVE, INK, INK_2, INK_INVERSE,
+    INK_MUTED, MONO_FONT, OK_DOT, ROSE_BORDER, STAR_GOLD,
+};
+
+pub fn render_command_palette(
+    app: &MemoryRecallApp,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let items = build_palette_items(&app.palette_query, &app.snapshot.sessions);
+    let selected = if items.is_empty() {
+        0
+    } else {
+        app.palette_selected.min(items.len() - 1)
+    };
+
+    let mut list = v_flex()
+        .id("palette-list-scroll")
+        .max_h(px(430.))
+        .overflow_y_scrollbar()
+        .p(px(8.))
+        .gap(px(2.));
+
+    if items.is_empty() {
+        list = list.child(
+            div()
+                .py(px(24.))
+                .text_center()
+                .text_size(px(FONT_UI_SM))
+                .text_color(rgb(INK_MUTED))
+                .child("未找到匹配的命令或对话"),
+        );
+    } else {
+        let mut last_group = "";
+        for (idx, item) in items.iter().enumerate() {
+            if item.group != last_group {
+                last_group = item.group;
+                list = list.child(
+                    div()
+                        .px(px(10.))
+                        .pt(px(if idx == 0 { 2. } else { 8. }))
+                        .pb(px(3.))
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(INK_MUTED))
+                        .child(item.group),
+                );
+            }
+            let is_sel = idx == selected;
+            let action = item.action.clone();
+            let icon = match action {
+                PaletteAction::SwitchView(_) => IconName::Plug,
+                PaletteAction::OpenTransfer => IconName::ArrowRightLeft,
+                PaletteAction::OpenProjectTab(_) => IconName::BookOpen,
+                PaletteAction::OpenDevInspector => IconName::Database,
+                PaletteAction::RunSync => IconName::RefreshCw,
+                PaletteAction::OpenSession(_) => IconName::MessageSquare,
+            };
+
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("pal-item-{idx}")))
+                    .w_full()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .bg(if is_sel {
+                        rgb(BG_SELECTED).into()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.))
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if is_sel {
+                            s
+                        } else {
+                            s.bg(rgb(BG_HOVER))
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_palette_action(action.clone(), cx);
+                    }))
+                    .child(
+                        Icon::new(icon)
+                            .small()
+                            .text_color(rgb(if is_sel { INDIGO_ACTIVE } else { INK_MUTED }))
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SM))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(INK))
+                                    .truncate()
+                                    .child(item.label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FONT_CAPTION))
+                                    .text_color(rgb(if is_sel { INK_2 } else { INK_MUTED }))
+                                    .truncate()
+                                    .child(item.subtitle.clone()),
+                            ),
+                    ),
+            );
+        }
+    }
+
+    div()
+        .id("palette-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(rgba(BG_BACKDROP))
+        .flex()
+        .items_start()
+        .justify_center()
+        .pt(px(84.))
+        .px(px(18.))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.palette_open = false;
+            cx.notify();
+        }))
+        .child(
+            v_flex()
+                .id("palette-panel")
+                .w(px(560.))
+                .max_w_full()
+                .bg(rgb(BG_CARD))
+                .border_1()
+                .border_color(rgb(BORDER))
+                .rounded(px(12.))
+                .shadow(modal_shadow())
+                .overflow_hidden()
+                .on_click(|_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(
+                    h_flex()
+                        .p(px(12.))
+                        .gap(px(8.))
+                        .border_b_1()
+                        .border_color(rgb(BORDER_SOFT))
+                        .items_center()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&app.palette_input)
+                                    .h(px(34.))
+                                    .cleanable(true)
+                                    .aria_label("搜索命令或对话")
+                                    .prefix(
+                                        Icon::new(IconName::Search)
+                                            .small()
+                                            .text_color(rgb(INK_MUTED)),
+                                    ),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(5.))
+                                .bg(rgb(BG_WELL))
+                                .border_1()
+                                .border_color(rgb(BORDER))
+                                .font_family(MONO_FONT)
+                                .text_size(px(FONT_MONO_META))
+                                .text_color(rgb(INK_MUTED))
+                                .child("Esc"),
+                        ),
+                )
+                .child(list)
+                .child(
+                    h_flex()
+                        .px(px(12.))
+                        .py(px(7.))
+                        .bg(rgb(BG_SOFT))
+                        .border_t_1()
+                        .border_color(rgb(BORDER_SOFT))
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(INK_MUTED))
+                        .child("↑/↓ 选择 · Enter 执行 · Esc 关闭")
+                        .child(format!("{} 条结果", items.len())),
+                ),
+        )
+}
+
+pub fn render_toast(
+    app: &MemoryRecallApp,
+    cx: &mut Context<MemoryRecallApp>,
+) -> Option<impl IntoElement> {
+    let toast = app.toast.as_ref()?;
+    let (icon, icon_color) = match toast.tone {
+        ToastTone::Ok => (IconName::CircleCheck, OK_DOT),
+        ToastTone::Warn => (IconName::TriangleAlert, STAR_GOLD),
+        ToastTone::Error => (IconName::CircleX, ROSE_BORDER),
+        ToastTone::Info => (IconName::Info, 0x93c5fd),
+    };
+
+    let mut pill_bar = h_flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(14.))
+        .py(px(8.))
+        .rounded_full()
+        .bg(rgb(INK))
+        .text_color(rgb(INK_INVERSE))
+        .text_size(px(FONT_UI_SM))
+        .shadow(toast_shadow())
+        .child(Icon::new(icon).small().text_color(rgb(icon_color)).flex_shrink_0())
+        .child(toast.text.clone());
+
+    if let (Some(id), Some(prev_status)) = (
+        toast.undo_archive_id.clone(),
+        toast.undo_prev_status.clone(),
+    ) {
+        pill_bar = pill_bar.child(
+            div()
+                .id("toast-undo")
+                .ml(px(4.))
+                .px(px(8.))
+                .py(px(2.))
+                .rounded_full()
+                .bg(rgb(0x334155))
+                .text_size(px(FONT_CAPTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(0x475569)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.undo_archive_memory(id.clone(), prev_status.clone(), cx);
+                }))
+                .child("撤销"),
+        );
+    }
+
+    Some(
+        div()
+            .absolute()
+            .bottom(px(40.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(pill_bar),
+    )
+}
+
+/// Open the "记住这条" modal with states & one-shot focus guard created OUTSIDE `open_dialog`
+/// (per `gpui-kit` 1.1.0 spec rule 8.2.3).
+pub fn open_remember_modal(
+    app_entity: Entity<MemoryRecallApp>,
+    session_id: String,
+    event_id: i64,
+    source_agent: String,
+    default_project: String,
+    quote: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let suggested_title = if quote.trim().is_empty() {
+        String::new()
+    } else {
+        memory_core::truncate_chars(quote.lines().next().unwrap_or(&quote).trim(), 32)
+    };
+    let title_state: Entity<InputState> = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder("简明标题（必填，例如：MCP 默认项目级接入）")
+            .default_value(suggested_title)
+    });
+    let body_state: Entity<TextareaState> = cx.new(|cx| {
+        TextareaState::new(window, cx)
+            .placeholder("记录结论、原因或避坑细节…")
+            .default_value(quote.clone())
+    });
+    let selected_kind: Rc<Cell<&'static str>> = Rc::new(Cell::new("decision"));
+    let selected_scope_global: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+    let focused_once: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+    let error_text: Rc<std::cell::RefCell<Option<String>>> = Rc::new(std::cell::RefCell::new(None));
+
+    let kind_options = [
+        ("decision", "已决定"),
+        ("pitfall", "避坑"),
+        ("rule", "经验规则"),
+        ("verify", "待验证"),
+    ];
+
+    window.open_dialog(cx, move |dialog: Dialog, window, cx| {
+        if !focused_once.get() {
+            focused_once.set(true);
+            title_state.update(cx, |s, cx| {
+                s.focus(window, cx);
+            });
+        }
+
+        let mut kind_row = h_flex().gap(px(6.)).flex_wrap();
+        for (k, lbl) in kind_options {
+            let active = selected_kind.get() == k;
+            let sk = selected_kind.clone();
+            kind_row = kind_row.child(
+                div()
+                    .id(SharedString::from(format!("rem-kind-{k}")))
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(if active { 0x6366f1 } else { BORDER }))
+                    .bg(rgb(if active { 0xeef2ff } else { BG_CARD }))
+                    .text_color(rgb(if active { INDIGO_ACTIVE } else { INK_2 }))
+                    .text_size(px(FONT_CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .on_click(move |_, _, _| {
+                        sk.set(k);
+                    })
+                    .child(lbl),
+            );
+        }
+
+        let is_global = selected_scope_global.get();
+        let sg_proj = selected_scope_global.clone();
+        let sg_glob = selected_scope_global.clone();
+        let scope_row = h_flex()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id("rem-scope-proj")
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(if !is_global { 0x6366f1 } else { BORDER }))
+                    .bg(rgb(if !is_global { 0xeef2ff } else { BG_CARD }))
+                    .text_color(rgb(if !is_global { INDIGO_ACTIVE } else { INK_2 }))
+                    .text_size(px(FONT_CAPTION))
+                    .cursor_pointer()
+                    .on_click(move |_, _, _| {
+                        sg_proj.set(false);
+                    })
+                    .child(format!("当前项目（{default_project}）")),
+            )
+            .child(
+                div()
+                    .id("rem-scope-global")
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(if is_global { 0x6366f1 } else { BORDER }))
+                    .bg(rgb(if is_global { 0xeef2ff } else { BG_CARD }))
+                    .text_color(rgb(if is_global { INDIGO_ACTIVE } else { INK_2 }))
+                    .text_size(px(FONT_CAPTION))
+                    .cursor_pointer()
+                    .on_click(move |_, _, _| {
+                        sg_glob.set(true);
+                    })
+                    .child("global（跨项目个人偏好）"),
+            );
+
+        let prov = if !session_id.is_empty() && event_id > 0 {
+            format!("来源：{source_agent} · 会话 {session_id} · 事件 #{event_id}")
+        } else {
+            format!("来源：手动添加到项目 {default_project}")
+        };
+
+        let mut body = v_flex()
+            .gap(px(10.))
+            .child(
+                v_flex()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(INK_2))
+                            .child("记忆类型"),
+                    )
+                    .child(kind_row),
+            )
+            .child(
+                v_flex()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(INK_2))
+                            .child("归属范围"),
+                    )
+                    .child(scope_row),
+            )
+            .child(
+                v_flex()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(INK_2))
+                            .child("简明标题 *"),
+                    )
+                    .child(Input::new(&title_state).h(px(32.))),
+            )
+            .child(
+                v_flex()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(INK_2))
+                            .child("记忆内容（保存时自动脱敏）"),
+                    )
+                    .child(Textarea::new(&body_state).h(px(104.))),
+            )
+            .child(pill(prov, PillTone::Neutral).font_family(MONO_FONT));
+
+        if let Some(ref msg) = *error_text.borrow() {
+            body = body.child(
+                div()
+                    .text_size(px(FONT_CAPTION))
+                    .text_color(rgb(0xbe123c))
+                    .child(msg.clone()),
+            );
+        }
+
+        let app_save = app_entity.clone();
+        let t_save = title_state.clone();
+        let b_save = body_state.clone();
+        let k_save = selected_kind.clone();
+        let s_save = selected_scope_global.clone();
+        let e_save = error_text.clone();
+        let sid_save = session_id.clone();
+        let proj_save = default_project.clone();
+        let agent_save = source_agent.clone();
+
+        dialog
+            .w(px(540.))
+            .title(
+                div()
+                    .text_size(px(FONT_CARD_TITLE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(INK))
+                    .child("记住这条结论"),
+            )
+            .child(body)
+            .footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(action_btn(
+                        "rem-cancel",
+                        "取消",
+                        BtnKind::Secondary,
+                        None,
+                        false,
+                        false,
+                        |_, window, cx| {
+                            window.close_dialog(cx);
+                        },
+                    ))
+                    .child(action_btn(
+                        "rem-confirm",
+                        "确认记住",
+                        BtnKind::Primary,
+                        Some(IconName::BookmarkCheck),
+                        false,
+                        false,
+                        move |_, window, cx| {
+                            let title = t_save.read(cx).value().to_string();
+                            let body = b_save.read(cx).value().to_string();
+                            if title.trim().is_empty() {
+                                *e_save.borrow_mut() = Some("请填写简明标题后再保存。".into());
+                                return;
+                            }
+                            let scope = if s_save.get() { "global" } else { "project" };
+                            let kind = k_save.get().to_string();
+                            let sid_opt = if sid_save.is_empty() {
+                                None
+                            } else {
+                                Some(sid_save.clone())
+                            };
+                            let eid_opt = if event_id > 0 { Some(event_id) } else { None };
+                            app_save.update(cx, |this, cx| {
+                                this.save_remembered_memory(
+                                    scope.to_string(),
+                                    proj_save.clone(),
+                                    kind.clone(),
+                                    title.clone(),
+                                    body.clone(),
+                                    sid_opt.clone(),
+                                    eid_opt,
+                                    Some(agent_save.clone()),
+                                    cx,
+                                );
+                            });
+                            window.close_dialog(cx);
+                        },
+                    )),
+            )
+    });
+}
+
+pub fn open_text_preview_modal(
+    title: String,
+    subtitle: String,
+    content: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let copy_val = content.clone();
+    window.open_dialog(cx, move |dialog: Dialog, _, _| {
+        let copy_inner = copy_val.clone();
+        dialog
+            .w(px(580.))
+            .title(
+                div()
+                    .text_size(px(FONT_CARD_TITLE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(INK))
+                    .child(title.clone()),
+            )
+            .child(
+                v_flex()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .text_color(rgb(INK_MUTED))
+                            .child(subtitle.clone()),
+                    )
+                    .child(
+                        code_well()
+                            .id("preview-dialog-well")
+                            .max_h(px(380.))
+                            .overflow_y_scrollbar()
+                            .child(content.clone()),
+                    ),
+            )
+            .footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(action_btn(
+                        "prev-copy",
+                        "复制文本",
+                        BtnKind::Secondary,
+                        Some(IconName::Copy),
+                        true,
+                        false,
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_inner.clone()));
+                        },
+                    ))
+                    .child(action_btn(
+                        "prev-close",
+                        "关闭",
+                        BtnKind::Primary,
+                        None,
+                        true,
+                        false,
+                        |_, window, cx| {
+                            window.close_dialog(cx);
+                        },
+                    )),
+            )
+    });
+}

@@ -5,7 +5,7 @@ version.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "memory-gui"
+name = "memory-recall-app"
 path = "src/main.rs"
 
 [features]
