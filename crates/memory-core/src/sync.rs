@@ -90,7 +90,9 @@ fn sync_source_inner(
         SourceKind::Dsh => dsh::sync_dsh(db, &roots.dsh_sessions_dir),
         SourceKind::Opencode => opencode::sync_opencode(db, &roots.opencode_db_path),
         SourceKind::Antigravity => antigravity::sync_antigravity(db, &roots.antigravity_sessions_dir),
-        SourceKind::Zcode => zcode::sync_zcode(db, &roots.zcode_sessions_dir),
+        SourceKind::Zcode => {
+            zcode::sync_zcode(db, &roots.zcode_db_path, &roots.zcode_sessions_dir)
+        }
         SourceKind::Generic | SourceKind::Manual => Ok(AdapterSyncStats {
             source: kind.as_str().to_string(),
             ..Default::default()

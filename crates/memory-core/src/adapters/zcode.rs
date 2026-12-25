@@ -2,6 +2,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
+use rusqlite::{params, Connection, OpenFlags};
 use serde_json::Value;
 use walkdir::WalkDir;
 
@@ -12,19 +13,208 @@ use crate::adapters::{
 use crate::db::MemoryDb;
 use crate::error::Result;
 use crate::models::{AdapterSyncStats, NewEvent};
-use crate::text::normalize_timestamp;
+use crate::text::{normalize_timestamp, truncate_chars};
 
-/// Sync ZCode sessions from `<zcode_sessions_dir>/**/*.jsonl`.
-/// Gracefully returns empty stats if the directory does not exist.
-pub fn sync_zcode(db: &MemoryDb, sessions_dir: &Path) -> Result<AdapterSyncStats> {
+const ZCODE_SQLITE_BATCH: i64 = 4000;
+
+/// Sync ZCode sessions from `<zcode_db_path>` (SQLite WAL `session`/`message`/`part`)
+/// and any legacy JSONL files under `<zcode_sessions_dir>`.
+/// Gracefully returns empty stats when neither exists.
+pub fn sync_zcode(
+    db: &MemoryDb,
+    zcode_db_path: &Path,
+    sessions_dir: &Path,
+) -> Result<AdapterSyncStats> {
     let mut stats = AdapterSyncStats {
         source: "zcode".to_string(),
         ..Default::default()
     };
-    if !sessions_dir.exists() {
-        return Ok(stats);
+
+    if zcode_db_path.is_file() {
+        sync_zcode_sqlite(db, zcode_db_path, &mut stats)?;
     }
 
+    if sessions_dir.exists() {
+        sync_zcode_jsonl(db, sessions_dir, &mut stats)?;
+    }
+
+    Ok(stats)
+}
+
+fn sync_zcode_sqlite(db: &MemoryDb, db_path: &Path, stats: &mut AdapterSyncStats) -> Result<()> {
+    stats.files_scanned += 1;
+    let source_key = format!("zcode-db:{}", db_path.display());
+    let prev_wm = db.get_watermark(&source_key)?;
+    let (mtime, size) = file_mtime_and_size(db_path).unwrap_or((0, 0));
+    let mut since_rowid = prev_wm.as_ref().map(|w| w.last_rowid).unwrap_or(0);
+
+    // Check WAL mtime/size as well so active sessions are picked up incrementally.
+    let wal_path = db_path.with_extension("sqlite-wal");
+    let (wal_mtime, wal_size) = file_mtime_and_size(&wal_path).unwrap_or((0, 0));
+    let combined_mtime = mtime.max(wal_mtime);
+    let combined_size = size + wal_size;
+    if let Some(ref wm) = prev_wm {
+        if wm.mtime == combined_mtime && wm.size == combined_size {
+            stats.files_skipped += 1;
+            return Ok(());
+        }
+    }
+
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = match Connection::open_with_flags(db_path, flags) {
+        Ok(c) => c,
+        Err(e) => {
+            stats
+                .warnings
+                .push(format!("{}: open read-only failed: {e}", db_path.display()));
+            return Ok(());
+        }
+    };
+    let _ = conn.execute_batch("PRAGMA query_only = ON; PRAGMA busy_timeout = 3000;");
+
+    let has_table = |name: &str| -> bool {
+        conn.query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1",
+            params![name],
+            |_| Ok(()),
+        )
+        .is_ok()
+    };
+    if !has_table("session") || !has_table("message") || !has_table("part") {
+        stats.warnings.push(format!(
+            "{}: missing session/message/part tables",
+            db_path.display()
+        ));
+        return Ok(());
+    }
+
+    let origin = db_path.to_string_lossy().into_owned();
+    let mut stmt = conn.prepare(
+        "SELECT p.rowid, p.id, p.session_id, p.time_created, p.data,
+                m.time_created, m.data,
+                COALESCE(NULLIF(s.directory, ''), COALESCE(s.path, '')),
+                COALESCE(s.title, '')
+         FROM part p
+         JOIN message m ON m.id = p.message_id
+         JOIN session s ON s.id = m.session_id
+         WHERE p.rowid > ?1 AND s.time_deleted IS NULL
+         ORDER BY p.rowid ASC
+         LIMIT ?2",
+    )?;
+
+    loop {
+        let mut batch = Vec::new();
+        let mut fetched = 0i64;
+        let mut max_rowid = since_rowid;
+
+        let mut rows = stmt.query(params![since_rowid, ZCODE_SQLITE_BATCH])?;
+        while let Some(row) = rows.next()? {
+            fetched += 1;
+            let rowid: i64 = row.get(0)?;
+            if rowid > max_rowid {
+                max_rowid = rowid;
+            }
+            let part_id: String = row.get(1)?;
+            let session_id: String = row.get(2)?;
+            let part_ts: Option<i64> = row.get(3).ok();
+            let part_data_str: String = row.get(4)?;
+            let msg_ts: Option<i64> = row.get(5).ok();
+            let msg_data_str: String = row.get(6)?;
+            let directory: String = row.get(7)?;
+            let title: String = row.get(8)?;
+
+            let msg_role = serde_json::from_str::<Value>(&msg_data_str)
+                .ok()
+                .and_then(|v| v.get("role").and_then(Value::as_str).map(str::to_ascii_lowercase))
+                .unwrap_or_default();
+            if !matches!(msg_role.as_str(), "user" | "assistant") {
+                continue;
+            }
+
+            let Ok(pdata) = serde_json::from_str::<Value>(&part_data_str) else {
+                continue;
+            };
+            let ptype = pdata.get("type").and_then(Value::as_str).unwrap_or("");
+            let (role, content, tools) = match ptype {
+                "text" => {
+                    let text = pdata
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    (msg_role, truncate_chars(text, 16_000), String::new())
+                }
+                "tool" => {
+                    let tool_name = pdata
+                        .get("tool")
+                        .or_else(|| pdata.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool");
+                    let state_title = pdata
+                        .get("state")
+                        .and_then(|s| s.get("title"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let summary = if !state_title.trim().is_empty() {
+                        format!("{tool_name}: {}", truncate_chars(state_title.trim(), 120))
+                    } else {
+                        tool_name.to_string()
+                    };
+                    ("tool".to_string(), format!("[tool: {summary}]"), summary)
+                }
+                // Skip reasoning, step-start, step-finish, and metadata parts
+                _ => continue,
+            };
+
+            let (project, project_path) = finalize_project(&directory, "zcode");
+            let (ts, ts_epoch) = normalize_timestamp(None, part_ts.or(msg_ts));
+
+            batch.push(NewEvent {
+                event_uid: make_uid("zcode", &session_id, &part_id, &content),
+                source: "zcode".to_string(),
+                session_id,
+                project,
+                project_path,
+                title,
+                role,
+                content,
+                raw_tool_summary: tools,
+                ts,
+                ts_epoch,
+                origin_path: origin.clone(),
+                meta_json: "{}".to_string(),
+            });
+        }
+        drop(rows);
+
+        if !batch.is_empty() {
+            apply_batch_stats(db, &batch, stats)?;
+        }
+        if max_rowid > since_rowid {
+            since_rowid = max_rowid;
+        }
+        if fetched < ZCODE_SQLITE_BATCH {
+            break;
+        }
+    }
+
+    save_file_watermark(
+        db,
+        &source_key,
+        "zcode",
+        db_path,
+        combined_mtime,
+        combined_size,
+        0,
+        since_rowid,
+    )?;
+    Ok(())
+}
+
+fn sync_zcode_jsonl(db: &MemoryDb, sessions_dir: &Path, stats: &mut AdapterSyncStats) -> Result<()> {
     for entry in WalkDir::new(sessions_dir)
         .follow_links(false)
         .into_iter()
@@ -46,7 +236,7 @@ pub fn sync_zcode(db: &MemoryDb, sessions_dir: &Path) -> Result<AdapterSyncStats
 
         match parse_zcode_file(path) {
             Ok(events) => {
-                apply_batch_stats(db, &events, &mut stats)?;
+                apply_batch_stats(db, &events, stats)?;
                 save_file_watermark(db, &source_key, "zcode", path, mtime, size, size, 0)?;
             }
             Err(e) => {
@@ -54,7 +244,7 @@ pub fn sync_zcode(db: &MemoryDb, sessions_dir: &Path) -> Result<AdapterSyncStats
             }
         }
     }
-    Ok(stats)
+    Ok(())
 }
 
 fn parse_zcode_file(path: &Path) -> Result<Vec<NewEvent>> {
@@ -93,14 +283,14 @@ fn parse_zcode_file(path: &Path) -> Result<Vec<NewEvent>> {
                 title = t.trim().to_string();
             }
         }
-        let role = obj
+        let raw_role = obj
             .get("role")
             .or_else(|| obj.get("message").and_then(|m| m.get("role")))
             .or_else(|| obj.get("type"))
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_ascii_lowercase();
-        if !matches!(role.as_str(), "user" | "assistant") {
+        if !matches!(raw_role.as_str(), "user" | "assistant") {
             continue;
         }
         let content_val = obj
@@ -111,9 +301,14 @@ fn parse_zcode_file(path: &Path) -> Result<Vec<NewEvent>> {
             continue;
         };
         let (content, tools) = extract_content_and_tools(cv);
-        if content.is_empty() && tools.is_empty() {
+        if content.trim().is_empty() && tools.trim().is_empty() {
             continue;
         }
+        let (role, final_content) = if content.trim().is_empty() {
+            ("tool".to_string(), format!("[tool: {tools}]"))
+        } else {
+            (raw_role, content)
+        };
         let session_id = obj
             .get("session_id")
             .or_else(|| obj.get("sessionId"))
@@ -134,14 +329,14 @@ fn parse_zcode_file(path: &Path) -> Result<Vec<NewEvent>> {
             .unwrap_or_else(|| format!("line-{line_idx}"));
 
         events.push(NewEvent {
-            event_uid: make_uid("zcode", &session_id, &key, &content),
+            event_uid: make_uid("zcode", &session_id, &key, &final_content),
             source: "zcode".to_string(),
             session_id,
             project,
             project_path,
             title: title.clone(),
             role,
-            content,
+            content: final_content,
             raw_tool_summary: tools,
             ts,
             ts_epoch,

@@ -151,9 +151,11 @@ fn stdio_newline_and_protocol_basics() {
         "memory_l1_read",
         "memory_l1_write",
         "memory_transfer_native",
+        "memory_distill_project",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
     }
+    assert_eq!(names.len(), 15);
 
     let missing: Value = serde_json::from_str(lines[3]).unwrap();
     assert_eq!(missing["error"]["code"], -32601);

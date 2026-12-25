@@ -134,9 +134,14 @@ fn parse_claude_file(path: &Path) -> Result<Vec<NewEvent>> {
             continue;
         };
         let (content, tool_summary) = extract_content_and_tools(content_val);
-        if content.trim().is_empty() && tool_summary.is_empty() {
+        if content.trim().is_empty() && tool_summary.trim().is_empty() {
             continue;
         }
+        let (final_role, final_content) = if content.trim().is_empty() {
+            ("tool".to_string(), tool_summary.clone())
+        } else {
+            (role, content)
+        };
 
         let ts_raw = obj.get("timestamp").and_then(Value::as_str);
         let (ts, ts_epoch) = normalize_timestamp(ts_raw, None);
@@ -147,14 +152,14 @@ fn parse_claude_file(path: &Path) -> Result<Vec<NewEvent>> {
             .unwrap_or_else(|| format!("line-{line_idx}"));
 
         events.push(NewEvent {
-            event_uid: make_uid("claude", &session_id, &key, &content),
+            event_uid: make_uid("claude", &session_id, &key, &final_content),
             source: "claude".to_string(),
             session_id,
             project,
             project_path,
             title: session_title.clone(),
-            role,
-            content,
+            role: final_role,
+            content: final_content,
             raw_tool_summary: tool_summary,
             ts,
             ts_epoch,

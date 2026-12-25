@@ -25,6 +25,7 @@ pub struct AdapterRoots {
     pub dsh_sessions_dir: PathBuf,
     pub opencode_db_path: PathBuf,
     pub antigravity_sessions_dir: PathBuf,
+    pub zcode_db_path: PathBuf,
     pub zcode_sessions_dir: PathBuf,
 }
 
@@ -95,6 +96,7 @@ impl AdapterRoots {
             dsh_sessions_dir: home.join(".dsh/sessions"),
             opencode_db_path: default_opencode_db_path(&home),
             antigravity_sessions_dir: default_antigravity_sessions_dir(&home),
+            zcode_db_path: home.join(".zcode/cli/db/db.sqlite"),
             zcode_sessions_dir: home.join(".zcode/sessions"),
         }
     }
@@ -108,6 +110,7 @@ impl AdapterRoots {
             dsh_sessions_dir: r.join("dsh/sessions"),
             opencode_db_path: r.join("opencode/opencode.db"),
             antigravity_sessions_dir: r.join("orca/agy-sessions"),
+            zcode_db_path: r.join("zcode/cli/db/db.sqlite"),
             zcode_sessions_dir: r.join("zcode/sessions"),
         }
     }
@@ -121,6 +124,9 @@ impl AdapterRoots {
             self.zcode_sessions_dir.clone(),
         ];
         if let Some(parent) = self.opencode_db_path.parent() {
+            dirs.push(parent.to_path_buf());
+        }
+        if let Some(parent) = self.zcode_db_path.parent() {
             dirs.push(parent.to_path_buf());
         }
         dirs

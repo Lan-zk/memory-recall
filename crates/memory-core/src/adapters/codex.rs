@@ -150,7 +150,7 @@ fn parse_codex_file(path: &Path) -> Result<Vec<NewEvent>> {
                     continue;
                 };
                 let (content, tool_summary) = extract_content_and_tools(content_val);
-                if content.trim().is_empty() && tool_summary.is_empty() {
+                if content.trim().is_empty() && tool_summary.trim().is_empty() {
                     continue;
                 }
                 let trimmed_content = content.trim_start();
@@ -161,20 +161,25 @@ fn parse_codex_file(path: &Path) -> Result<Vec<NewEvent>> {
                 {
                     continue;
                 }
+                let (final_role, final_content) = if content.trim().is_empty() {
+                    ("tool".to_string(), tool_summary.clone())
+                } else {
+                    (role, content)
+                };
                 let key = payload
                     .get("id")
                     .and_then(Value::as_str)
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| format!("line-{line_idx}"));
                 events.push(NewEvent {
-                    event_uid: make_uid("codex", &session_id, &key, &content),
+                    event_uid: make_uid("codex", &session_id, &key, &final_content),
                     source: "codex".to_string(),
                     session_id: session_id.clone(),
                     project,
                     project_path,
                     title: String::new(),
-                    role,
-                    content,
+                    role: final_role,
+                    content: final_content,
                     raw_tool_summary: tool_summary,
                     ts,
                     ts_epoch,

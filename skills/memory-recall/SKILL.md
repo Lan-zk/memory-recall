@@ -37,6 +37,11 @@ Always start cheap and zoom in only when needed. Prefer `--project <path-or-name
   ```bash
   mrecall --project . memory propose --kind decision --title "Short title" --body "Concise evidence-backed decision" --auto-load
   ```
+- **Distill L0/L1 from L2 history (zero-LLM)** — generates a missing L0 project brief and up to 6 deduplicated L1 candidate memories queued for review (add `--auto-approve` to activate directly; omit `--project` to process recent projects):
+  ```bash
+  mrecall --project . distill --json
+  mrecall --project . distill --auto-approve --json
+  ```
 - **Build a selective handoff draft** (redacts secrets automatically; add `--save --active` to make it the project's next handoff, or `--write-repo .` to export `.ai-memory/HANDOFF.md` with backup):
   ```bash
   mrecall --project . handoff --target codex --sessions <id1,id2> --next-steps "Next concrete step" --save --active

@@ -440,5 +440,15 @@ pub fn build_cli() -> Command {
                         .action(ArgAction::SetTrue),
                 ),
         )
+        .subcommand(
+            Command::new("distill")
+                .about("Deterministically distill L0 brief and L1 candidate memories from L2 history (zero-LLM)")
+                .arg(
+                    Arg::new("auto-approve")
+                        .long("auto-approve")
+                        .action(ArgAction::SetTrue)
+                        .help("Directly activate distilled L1 cards instead of queuing for review"),
+                ),
+        )
         .subcommand(Command::new("mcp").about("Run the stdio JSON-RPC 2.0 MCP server"))
 }

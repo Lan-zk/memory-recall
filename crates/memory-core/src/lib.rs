@@ -5,6 +5,7 @@ pub mod adapters;
 pub mod config;
 pub mod connect;
 pub mod db;
+pub mod distill;
 pub mod error;
 pub mod markdown_sync;
 pub mod memory_mgr;
@@ -24,6 +25,7 @@ pub use connect::{
     preview_mcp_patch, set_hook_enabled, set_hook_enabled_with_bin, test_mcp_binary, HomePaths,
 };
 pub use db::MemoryDb;
+pub use distill::distill_project_memories;
 pub use error::{MemoryError, Result};
 pub use markdown_sync::sync_project_markdown;
 pub use memory_mgr::{

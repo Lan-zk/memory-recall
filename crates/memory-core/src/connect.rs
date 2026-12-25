@@ -42,7 +42,14 @@ impl HomePaths {
             "opencode" => Ok(self.home_dir.join(".config/opencode/opencode.json")),
             "antigravity" => Ok(self.home_dir.join(".gemini/antigravity/mcp_config.json")),
             "dsh" => Ok(self.home_dir.join(".dsh/config.json")),
-            "zcode" => Ok(self.home_dir.join(".zcode/config.json")),
+            "zcode" => {
+                let cli_cfg = self.home_dir.join(".zcode/cli/config.json");
+                if cli_cfg.exists() || self.home_dir.join(".zcode/cli").exists() {
+                    Ok(cli_cfg)
+                } else {
+                    Ok(self.home_dir.join(".zcode/config.json"))
+                }
+            }
             other => Err(MemoryError::Unsupported(format!("unknown agent: {other}"))),
         }
     }

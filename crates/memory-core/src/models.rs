@@ -571,3 +571,13 @@ pub struct MarkdownSyncReport {
     pub backups_created: Vec<String>,
     pub card_count: usize,
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DistillReport {
+    pub project: String,
+    pub brief_created: bool,
+    pub brief_updated: bool,
+    pub candidates_created: usize,
+    pub candidates_skipped: usize,
+    pub sessions_scanned: usize,
+}

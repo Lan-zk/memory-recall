@@ -10,13 +10,13 @@ use clap::ArgMatches;
 use memory_core::adapters::generic::{import_generic_file, save_turn, sync_generic_path};
 use memory_core::{
     apply_mcp_patch, approve_memory, archive_memory, build_handoff_draft, delete_memory,
-    describe_schema, detect_agents, execute_readonly_sql, get_memory, get_project_context,
-    install_skill, invalidate_memory, list_handoffs, list_hooks, list_memories,
-    migrate_session_native, preview_mcp_patch, project_name_from_path, propose_memory, read_l0,
-    redact_with_count, resolve_conflict, save_handoff, set_hook_enabled, sync_all,
-    sync_project_markdown, sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots,
-    ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome,
-    MemoryInput, MemoryWatcher, MigrationRequest, MigrationSupport, SaveHandoffRequest,
+    describe_schema, detect_agents, distill_project_memories, execute_readonly_sql, get_memory,
+    get_project_context, install_skill, invalidate_memory, list_handoffs, list_hooks,
+    list_memories, migrate_session_native, preview_mcp_patch, project_name_from_path,
+    propose_memory, read_l0, redact_with_count, resolve_conflict, save_handoff, set_hook_enabled,
+    sync_all, sync_project_markdown, sync_source, test_mcp_binary, upsert_memory, write_l0,
+    AdapterRoots, ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb,
+    MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest, MigrationSupport, SaveHandoffRequest,
     SearchQuery, SessionFilter, SourceKind, TargetRoots,
 };
 use memory_mcp::{run_stdio, McpScope};
@@ -58,6 +58,7 @@ fn main() -> Result<()> {
         Some(("connect", sub)) => cmd_connect(&home, sub, json_mode)?,
         Some(("hook", sub)) => cmd_hook(&home, global_project, sub)?,
         Some(("install-hooks", sub)) => cmd_install_hooks(&home, sub, json_mode)?,
+        Some(("distill", sub)) => cmd_distill(&home, global_project, sub, json_mode)?,
         _ => unreachable!("subcommand_required is set"),
     }
     Ok(())
@@ -219,7 +220,7 @@ fn cmd_discover(json_mode: bool) -> Result<()> {
         ("dsh", &roots.dsh_sessions_dir),
         ("opencode", &roots.opencode_db_path),
         ("antigravity", &roots.antigravity_sessions_dir),
-        ("zcode", &roots.zcode_sessions_dir),
+        ("zcode", &roots.zcode_db_path),
     ];
 
     let roots_info: Vec<Value> = entries
@@ -1204,6 +1205,44 @@ fn cmd_install_hooks(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Re
         output::print_json(&results)?;
     } else {
         output::print_hooks(&results);
+    }
+    Ok(())
+}
+
+fn cmd_distill(
+    home: &MemoryHome,
+    global_project: Option<&str>,
+    sub: &ArgMatches,
+    json_mode: bool,
+) -> Result<()> {
+    let db = MemoryDb::open_home(home)?;
+    let auto_approve = sub.get_flag("auto-approve");
+    let projects: Vec<String> = if let Some(p) = resolve_optional_project_name(global_project) {
+        vec![p]
+    } else {
+        db.list_projects()?
+            .into_iter()
+            .take(10)
+            .map(|p| p.project)
+            .collect()
+    };
+    let mut reports = Vec::new();
+    for proj in projects {
+        reports.push(distill_project_memories(&db, &proj, auto_approve)?);
+    }
+    if json_mode {
+        output::print_json(&json!({ "reports": reports }))?;
+    } else {
+        for r in &reports {
+            println!(
+                "project={} sessions={} brief_created={} candidates_created={} skipped={}",
+                r.project,
+                r.sessions_scanned,
+                r.brief_created,
+                r.candidates_created,
+                r.candidates_skipped
+            );
+        }
     }
     Ok(())
 }

@@ -1,12 +1,12 @@
 use std::path::Path;
 
 use memory_core::{
-    build_handoff_draft, describe_schema, encode_claude_project_dir, execute_readonly_sql,
-    get_memory, get_project_context, invalidate_memory, list_memories, migrate_session_native,
-    propose_memory, read_l0, redact_secrets, redact_with_count, save_handoff, upsert_memory,
-    write_l0, HandoffDraftRequest, MemoryDb, MemoryHome, MemoryInput, MigrationRequest,
-    MigrationSupport, SaveHandoffRequest, SearchQuery, SessionFilter, TargetRoots, DEFAULT_ROW_LIMIT,
-    MAX_ROW_LIMIT,
+    build_handoff_draft, describe_schema, distill_project_memories, encode_claude_project_dir,
+    execute_readonly_sql, get_memory, get_project_context, invalidate_memory, list_memories,
+    migrate_session_native, propose_memory, read_l0, redact_secrets, redact_with_count,
+    save_handoff, upsert_memory, write_l0, HandoffDraftRequest, MemoryDb, MemoryHome, MemoryInput,
+    MigrationRequest, MigrationSupport, SaveHandoffRequest, SearchQuery, SessionFilter,
+    TargetRoots, DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT,
 };
 use serde_json::{json, Value};
 
@@ -226,6 +226,17 @@ pub fn list_tools_json(scope: &McpScope) -> Value {
                         "dry_run": { "type": "boolean", "description": "Preview only without writing target files (default: true)." }
                     }
                 }
+            },
+            {
+                "name": "memory_distill_project",
+                "description": format!("零 LLM 本地提炼：从项目最近对话生成缺失的 L0 项目简报与最多 6 条高价值 L1 候选记忆（幂等去重）/ Deterministically distill L0 brief and L1 candidate cards from L2 history without an LLM. {scope_note}"),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "project": { "type": "string", "description": "Project name (defaults to pinned project in project-scoped mode)." },
+                        "auto_approve": { "type": "boolean", "description": "Directly activate distilled L1 cards instead of queuing for review (default: false)." }
+                    }
+                }
             }
         ]
     })
@@ -248,6 +259,7 @@ pub(crate) fn is_known_tool(name: &str) -> bool {
             | "memory_l1_read"
             | "memory_l1_write"
             | "memory_transfer_native"
+            | "memory_distill_project"
     )
 }
 
@@ -302,6 +314,7 @@ pub(crate) fn dispatch_tool(
         "memory_l1_read" => tool_l1_read(db, scope, args),
         "memory_l1_write" => tool_l1_write(db, scope, args),
         "memory_transfer_native" => tool_transfer_native(db, home, scope, targets, args),
+        "memory_distill_project" => tool_distill_project(db, scope, args),
         other => ToolOutcome::err(format!("unknown tool: {other}"), scope.project().map(str::to_string)),
     }
 }
@@ -1044,5 +1057,25 @@ fn preview_target_path(
             String::new(),
             Some(format!("unsupported target agent: {other}")),
         ),
+    }
+}
+
+fn tool_distill_project(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutcome {
+    let proj = match resolve_optional_project(scope, opt_str(args, "project")) {
+        Ok(Some(p)) => p,
+        Ok(None) => return ToolOutcome::err("project is required in archive mode", None),
+        Err(e) => return ToolOutcome::err(e, scope.project().map(str::to_string)),
+    };
+    let auto_approve = opt_bool(args, "auto_approve", false);
+    match distill_project_memories(db, &proj, auto_approve) {
+        Ok(report) => ToolOutcome::ok(
+            json!(report),
+            Some(proj),
+            format!(
+                "brief_created={}, candidates_created={}, skipped={}",
+                report.brief_created, report.candidates_created, report.candidates_skipped
+            ),
+        ),
+        Err(e) => ToolOutcome::err(e.to_string(), Some(proj)),
     }
 }

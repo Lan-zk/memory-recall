@@ -929,3 +929,161 @@ fn hook_command_quotes_paths_with_spaces_and_preserves_existing_hooks() {
     assert_eq!(arr3.len(), 1);
     assert_eq!(arr3[0]["hooks"][0]["command"], "echo keep");
 }
+
+#[test]
+fn zcode_sqlite_syncs_text_and_tool_parts_idempotently() {
+    let tmp = TempDir::new().unwrap();
+    let home = MemoryHome::from_path(tmp.path().join("mhome"));
+    let roots = AdapterRoots::under_root(tmp.path().join("roots"));
+    fs::create_dir_all(roots.zcode_db_path.parent().unwrap()).unwrap();
+
+    let zconn = rusqlite::Connection::open(&roots.zcode_db_path).unwrap();
+    zconn
+        .execute_batch(
+            "CREATE TABLE session (id TEXT PRIMARY KEY, project_id TEXT, slug TEXT, directory TEXT, path TEXT, title TEXT, version TEXT, time_created INTEGER, time_updated INTEGER, time_deleted INTEGER);
+             CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT, sequence INTEGER);
+             CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT, sequence INTEGER);",
+        )
+        .unwrap();
+    zconn
+        .execute(
+            "INSERT INTO session VALUES ('s1','p1','slug','/tmp/zproj','','ZCode 测试','1',1794302297000,1794302298000,NULL)",
+            [],
+        )
+        .unwrap();
+    zconn
+        .execute(
+            "INSERT INTO session VALUES ('s-del','p1','del','/tmp/zproj','','Deleted','1',1794302297000,1794302298000,1794302299000)",
+            [],
+        )
+        .unwrap();
+    zconn
+        .execute(
+            "INSERT INTO message VALUES ('m1','s1',1794302297000,1794302297000,'{\"role\":\"user\"}',1)",
+            [],
+        )
+        .unwrap();
+    zconn
+        .execute(
+            "INSERT INTO message VALUES ('m2','s1',1794302298000,1794302298000,'{\"role\":\"assistant\"}',2)",
+            [],
+        )
+        .unwrap();
+    zconn
+        .execute(
+            "INSERT INTO message VALUES ('m3','s-del',1794302297000,1794302297000,'{\"role\":\"user\"}',1)",
+            [],
+        )
+        .unwrap();
+    zconn
+        .execute(
+            "INSERT INTO part VALUES ('p1','m1','s1',1794302297000,1794302297000,'{\"type\":\"text\",\"text\":\"给个备份语法\"}',1)",
+            [],
+        )
+        .unwrap();
+    zconn
+        .execute(
+            "INSERT INTO part VALUES ('p2','m2','s1',1794302298000,1794302298000,'{\"type\":\"reasoning\",\"text\":\"hidden\"}',1)",
+            [],
+        )
+        .unwrap();
+    zconn
+        .execute(
+            "INSERT INTO part VALUES ('p3','m2','s1',1794302298100,1794302298100,'{\"type\":\"tool\",\"tool\":\"bash\",\"state\":{\"title\":\"run backup\"}}',2)",
+            [],
+        )
+        .unwrap();
+    zconn
+        .execute(
+            "INSERT INTO part VALUES ('p4','m2','s1',1794302298200,1794302298200,'{\"type\":\"text\",\"text\":\"决定使用快照表备份 Iceberg 数据。\"}',3)",
+            [],
+        )
+        .unwrap();
+    zconn
+        .execute(
+            "INSERT INTO part VALUES ('p5','m3','s-del',1794302297000,1794302297000,'{\"type\":\"text\",\"text\":\"should skip\"}',1)",
+            [],
+        )
+        .unwrap();
+    drop(zconn);
+
+    let db = MemoryDb::open_home(&home).unwrap();
+    let cfg = AppConfig::default();
+    let r1 = sync_all(&db, &roots, &cfg).unwrap();
+    let z1 = r1.adapters.iter().find(|a| a.source == "zcode").unwrap();
+    assert_eq!(z1.events_inserted, 3);
+    let detail = db.get_session_detail("s1", 20).unwrap().unwrap();
+    assert!(detail.events.iter().any(|e| e.role == "tool" && e.content.contains("bash")));
+    assert!(detail.events.iter().all(|e| !e.content.contains("hidden")));
+
+    let r2 = sync_all(&db, &roots, &cfg).unwrap();
+    let z2 = r2.adapters.iter().find(|a| a.source == "zcode").unwrap();
+    assert_eq!(z2.events_inserted, 0);
+}
+
+#[test]
+fn claude_tool_only_message_is_classified_as_tool_not_blank_assistant() {
+    let tmp = TempDir::new().unwrap();
+    let home = MemoryHome::from_path(tmp.path().join("mhome"));
+    let roots = AdapterRoots::under_root(tmp.path().join("roots"));
+    let proj_dir = roots.claude_projects_dir.join("-tmp-demo");
+    fs::create_dir_all(&proj_dir).unwrap();
+    let jsonl = [
+        json!({"type":"user","sessionId":"cs1","cwd":"/tmp/demo","uuid":"u1","timestamp":"2026-12-25T10:00:00Z","message":{"role":"user","content":"查一下配置"}}).to_string(),
+        json!({"type":"assistant","sessionId":"cs1","cwd":"/tmp/demo","uuid":"a1","timestamp":"2026-12-25T10:00:01Z","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read"}]}}).to_string(),
+    ].join("\n");
+    fs::write(proj_dir.join("cs1.jsonl"), jsonl).unwrap();
+
+    let db = MemoryDb::open_home(&home).unwrap();
+    let _ = sync_all(&db, &roots, &AppConfig::default()).unwrap();
+    let detail = db.get_session_detail("cs1", 10).unwrap().unwrap();
+    assert_eq!(detail.events.len(), 2);
+    assert_eq!(detail.events[1].role, "tool");
+    assert!(!detail.events[1].content.trim().is_empty());
+}
+
+#[test]
+fn distill_project_memories_creates_l0_and_l1_idempotently() {
+    let db = MemoryDb::open_in_memory().unwrap();
+    db.insert_events_batch(&[
+        memory_core::NewEvent {
+            event_uid: "d-u1".into(),
+            source: "codex".into(),
+            session_id: "ds1".into(),
+            project: "alpha".into(),
+            project_path: "/tmp/alpha".into(),
+            title: "缓存策略".into(),
+            role: "user".into(),
+            content: "我们需要决定本地缓存配置和端口约定".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-25T10:00:00Z".into(),
+            ts_epoch: 1766656800,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "d-a1".into(),
+            source: "codex".into(),
+            session_id: "ds1".into(),
+            project: "alpha".into(),
+            project_path: "/tmp/alpha".into(),
+            title: "缓存策略".into(),
+            role: "assistant".into(),
+            content: "决定采用 SQLite WAL 方案，注意不要在只读连接里执行写操作，默认端口配置为 8080。\n- 避免多进程锁冲突\n- 根因已确认".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-25T10:00:10Z".into(),
+            ts_epoch: 1766656810,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+    ])
+    .unwrap();
+
+    let r1 = memory_core::distill_project_memories(&db, "alpha", false).unwrap();
+    assert!(r1.brief_created);
+    assert!(r1.candidates_created >= 1);
+
+    let r2 = memory_core::distill_project_memories(&db, "alpha", false).unwrap();
+    assert!(!r2.brief_created);
+    assert_eq!(r2.candidates_created, 0);
+}

@@ -216,9 +216,14 @@ fn parse_dsh_incremental(path: &Path, start_offset: u64) -> Result<(Vec<NewEvent
                         continue;
                     };
                     let (content, tools) = extract_content_and_tools(cv);
-                    if content.trim().is_empty() && tools.is_empty() {
+                    if content.trim().is_empty() && tools.trim().is_empty() {
                         continue;
                     }
+                    let (final_role, final_content) = if content.trim().is_empty() {
+                        ("tool".to_string(), tools.clone())
+                    } else {
+                        ("user".to_string(), content)
+                    };
                     let (project, project_path) = finalize_project(&cwd, &fallback_proj);
                     let (ts, ts_epoch) = parse_dsh_time(&obj);
                     let key = data
@@ -229,14 +234,14 @@ fn parse_dsh_incremental(path: &Path, start_offset: u64) -> Result<(Vec<NewEvent
                             format!("seq-{}", obj.get("seq").and_then(Value::as_i64).unwrap_or(0))
                         });
                     events.push(NewEvent {
-                        event_uid: make_uid("dsh", &session_id, &key, &content),
+                        event_uid: make_uid("dsh", &session_id, &key, &final_content),
                         source: "dsh".to_string(),
                         session_id: session_id.clone(),
                         project,
                         project_path,
                         title: session_title.clone(),
-                        role: "user".to_string(),
-                        content,
+                        role: final_role,
+                        content: final_content,
                         raw_tool_summary: tools,
                         ts,
                         ts_epoch,
@@ -252,13 +257,13 @@ fn parse_dsh_incremental(path: &Path, start_offset: u64) -> Result<(Vec<NewEvent
                         continue;
                     };
                     let (content, tools) = extract_content_and_tools(cv);
-                    if content.trim().is_empty() && tools.is_empty() {
+                    if content.trim().is_empty() && tools.trim().is_empty() {
                         continue;
                     }
-                    let final_content = if content.is_empty() {
-                        format!("[tools: {tools}]")
+                    let (final_role, final_content) = if content.trim().is_empty() {
+                        ("tool".to_string(), format!("[tools: {tools}]"))
                     } else {
-                        content
+                        ("assistant".to_string(), content)
                     };
                     let (project, project_path) = finalize_project(&cwd, &fallback_proj);
                     let (ts, ts_epoch) = parse_dsh_time(&obj);
@@ -276,7 +281,7 @@ fn parse_dsh_incremental(path: &Path, start_offset: u64) -> Result<(Vec<NewEvent
                         project,
                         project_path,
                         title: session_title.clone(),
-                        role: "assistant".to_string(),
+                        role: final_role,
                         content: final_content,
                         raw_tool_summary: tools,
                         ts,
