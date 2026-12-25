@@ -89,10 +89,17 @@ pub fn distill_project_memories(
             if text.is_empty() || is_xml_noise(text) {
                 continue;
             }
-            if latest_goal.is_empty() && ev.role == "user" && text.chars().count() >= 6 {
+            if latest_goal.is_empty()
+                && ev.role == "user"
+                && text.chars().count() >= 6
+                && !is_candidate_noise(text)
+            {
                 latest_goal = truncate_chars(&compact_whitespace(&redact_secrets(text)), 120);
             }
 
+            if is_candidate_noise(text) {
+                continue;
+            }
             if let Some((score, kind)) = score_turn(&ev.role, text) {
                 let redacted = redact_secrets(text);
                 let title = build_candidate_title(&redacted);
@@ -197,7 +204,17 @@ fn is_xml_noise(s: &str) -> bool {
         || t.starts_with("<environment_context>")
         || t.starts_with("<system-reminder>")
         || t.starts_with("<permissions instructions>")
+        || t.starts_with("<task-notification>")
         || t.starts_with("# AGENTS.md instructions")
+}
+
+fn is_candidate_noise(s: &str) -> bool {
+    let t = s.trim_start();
+    t.starts_with('{')
+        || t.starts_with('[')
+        || t.starts_with("Available agent types")
+        || t.starts_with("Tool result:")
+        || t.starts_with("<task-notification>")
 }
 
 fn score_turn(role: &str, text: &str) -> Option<(i32, &'static str)> {

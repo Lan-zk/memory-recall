@@ -1094,3 +1094,108 @@ fn distill_project_memories_creates_l0_and_l1_idempotently() {
     assert!(!r2.brief_created);
     assert_eq!(r2.candidates_created, 0);
 }
+
+#[test]
+fn distill_filters_raw_json_and_subagent_boilerplate() {
+    let db = MemoryDb::open_in_memory().unwrap();
+    db.insert_events_batch(&[
+        memory_core::NewEvent {
+            event_uid: "dn-1".into(),
+            source: "zcode".into(),
+            session_id: "dns1".into(),
+            project: "beta".into(),
+            project_path: "/tmp/beta".into(),
+            title: "Noise filtering".into(),
+            role: "assistant".into(),
+            content: "{\"error\":\"\",\"decision\":\"must avoid config default port crash\"}".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-25T10:00:00Z".into(),
+            ts_epoch: 1766656800,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "dn-2".into(),
+            source: "zcode".into(),
+            session_id: "dns1".into(),
+            project: "beta".into(),
+            project_path: "/tmp/beta".into(),
+            title: "Noise filtering".into(),
+            role: "assistant".into(),
+            content: "[{\"kind\":\"decision\",\"rule\":\"must configure default port\"}]".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-25T10:00:01Z".into(),
+            ts_epoch: 1766656801,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "dn-3".into(),
+            source: "zcode".into(),
+            session_id: "dns1".into(),
+            project: "beta".into(),
+            project_path: "/tmp/beta".into(),
+            title: "Noise filtering".into(),
+            role: "user".into(),
+            content: "Available agent types for the Agent tool: must use default config and avoid regression.".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-25T10:00:02Z".into(),
+            ts_epoch: 1766656802,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "dn-4".into(),
+            source: "zcode".into(),
+            session_id: "dns1".into(),
+            project: "beta".into(),
+            project_path: "/tmp/beta".into(),
+            title: "Noise filtering".into(),
+            role: "user".into(),
+            content: "Tool result: root cause confirmed, must avoid default port crash in config.".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-25T10:00:03Z".into(),
+            ts_epoch: 1766656803,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "dn-5".into(),
+            source: "zcode".into(),
+            session_id: "dns1".into(),
+            project: "beta".into(),
+            project_path: "/tmp/beta".into(),
+            title: "Noise filtering".into(),
+            role: "user".into(),
+            content: "<task-notification>Worker done: decision to avoid crash and configure default port.</task-notification>".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-25T10:00:04Z".into(),
+            ts_epoch: 1766656804,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "dn-6".into(),
+            source: "zcode".into(),
+            session_id: "dns1".into(),
+            project: "beta".into(),
+            project_path: "/tmp/beta".into(),
+            title: "Noise filtering".into(),
+            role: "assistant".into(),
+            content: "决定统一使用 SQLite WAL 模式，避免只读连接执行写操作导致锁冲突，默认端口配置为 8080。".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-25T10:00:05Z".into(),
+            ts_epoch: 1766656805,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+    ])
+    .unwrap();
+
+    let report = memory_core::distill_project_memories(&db, "beta", false).unwrap();
+    assert!(report.brief_created);
+    assert_eq!(report.candidates_created, 1);
+    let l1 = memory_core::list_memories(&db, Some("project"), Some("beta"), Some("l1"), None).unwrap();
+    assert_eq!(l1.len(), 1);
+    assert!(l1[0].title.contains("SQLite WAL"));
+}
