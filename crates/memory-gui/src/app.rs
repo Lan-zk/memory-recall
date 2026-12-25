@@ -47,9 +47,9 @@ use crate::state::{
     ReviewScope, Snapshot, ToastState, ToastTone, TransferMode, TransferReceipt,
 };
 use crate::theme::{
-    ease_out_expo, BG_CANVAS, BG_CARD, BG_HOVER, BG_SIDEBAR, BORDER, FONT_CAPTION, FONT_MONO_META,
-    FONT_UI_SM, INDIGO, INDIGO_ACTIVE, INDIGO_BORDER, INDIGO_SOFT, INK, INK_2, INK_MUTED,
-    MONO_FONT, PALETTE_SHORTCUT_LABEL,
+    apply_mica_quiet_theme, brand_mark, ease_out_expo, pal, parse_theme_preference,
+    resolve_is_dark, ThemePreference, FONT_CAPTION, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
+    PALETTE_SHORTCUT_LABEL,
 };
 use crate::views::{
     connect, conversations, organize, overlays, overview, project, settings, sidebar, transfer,
@@ -61,7 +61,7 @@ gpui_kit::actions!(
 );
 
 /// Child index of the `自动整理记忆` card inside the Settings scroll column.
-pub const AUTO_CARD_SCROLL_IX: usize = 3;
+pub const AUTO_CARD_SCROLL_IX: usize = 4;
 
 pub const DEFAULT_SQL_QUERY: &str =
     "SELECT source, COUNT(*) AS sessions, SUM(event_count) AS events FROM sessions GROUP BY source;";
@@ -78,6 +78,7 @@ pub struct MemoryRecallApp {
     pub overview_stats_window: OverviewStatsWindow,
     pub route_replay_enabled: bool,
     pub route_focus_event_id: Option<i64>,
+    pub route_scrub_hour: Option<usize>,
     pub expanded_memory_ids: BTreeSet<String>,
     last_seen_cache_event_id: i64,
     pub show_onboarding: bool,
@@ -520,6 +521,7 @@ impl MemoryRecallApp {
             overview_stats_window: OverviewStatsWindow::Days7,
             route_replay_enabled: true,
             route_focus_event_id: None,
+            route_scrub_hour: None,
             expanded_memory_ids: BTreeSet::new(),
             last_seen_cache_event_id: initial_last_cache_event_id,
             show_onboarding: initial_connected_cnt == 0,
@@ -660,6 +662,27 @@ impl MemoryRecallApp {
         app.start_auto_organize_heartbeat(cx);
         app.start_live_cache_poller(cx);
         app.sync_native_memories_on_startup(cx);
+        app._subscriptions.push(
+            window.observe_window_appearance({
+                let this_weak = cx.entity().downgrade();
+                move |window, cx| {
+                    let cli_override = cx
+                        .try_global::<crate::tray::TrayAppController>()
+                        .and_then(|c| *c.theme_override.borrow());
+                    if cli_override.is_some() {
+                        return;
+                    }
+                    let pref = this_weak
+                        .read_with(cx, |this, _| parse_theme_preference(&this.snapshot.config.ui.theme))
+                        .unwrap_or(ThemePreference::System);
+                    if pref == ThemePreference::System {
+                        let dark = resolve_is_dark(pref, window.appearance());
+                        apply_mica_quiet_theme(dark, cx);
+                        cx.refresh_windows();
+                    }
+                }
+            }),
+        );
         app
     }
 
@@ -696,7 +719,9 @@ impl MemoryRecallApp {
                     let _ = this.update(cx, |app, cx| {
                         if latest_id > app.last_seen_cache_event_id {
                             app.last_seen_cache_event_id = latest_id;
-                            app.route_focus_event_id = None;
+                            if app.route_scrub_hour.is_none() {
+                                app.route_focus_event_id = None;
+                            }
                             app.reload_snapshot(cx);
                         }
                     });
@@ -831,6 +856,7 @@ impl MemoryRecallApp {
         let mut snap = snap;
         snap.uninstall_plan = self.snapshot.uninstall_plan.take();
         self.snapshot = snap;
+        crate::tray::sync_tray_from_snapshot(cx);
         cx.notify();
     }
 
@@ -2367,6 +2393,70 @@ impl MemoryRecallApp {
         cx.notify();
     }
 
+    pub fn set_route_scrub_hour(&mut self, hour: Option<usize>, cx: &mut Context<Self>) {
+        self.route_scrub_hour = hour;
+        self.route_focus_event_id = hour.and_then(|idx| {
+            self.snapshot
+                .cache_telemetry
+                .hourly_24h
+                .get(idx)
+                .and_then(|b| b.latest_event_id)
+        });
+        cx.notify();
+    }
+
+    pub fn set_theme_preference(
+        &mut self,
+        pref: ThemePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut cfg = self.snapshot.config.clone();
+        cfg.ui.theme = pref.as_config_str().to_string();
+        if let Err(e) = self.home.save_config(&cfg) {
+            self.show_toast_tone(format!("保存外观设置失败：{e}"), ToastTone::Error, cx);
+            return;
+        }
+        self.snapshot.config = cfg;
+        let win_appearance = match pref {
+            ThemePreference::System => None,
+            ThemePreference::Light => Some(WindowAppearance::Light),
+            ThemePreference::Dark => Some(WindowAppearance::Dark),
+        };
+        cx.set_window_appearance(win_appearance);
+        let dark = resolve_is_dark(pref, window.appearance());
+        apply_mica_quiet_theme(dark, cx);
+        if let Some(ctrl) = cx.try_global::<crate::tray::TrayAppController>() {
+            let mut st = ctrl.theme_override.borrow_mut();
+            *st = match pref {
+                ThemePreference::System => None,
+                other => Some(other),
+            };
+        }
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    pub fn set_minimize_to_tray(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let mut cfg = self.snapshot.config.clone();
+        cfg.ui.minimize_to_tray = enabled;
+        if let Err(e) = self.home.save_config(&cfg) {
+            self.show_toast_tone(format!("保存托盘设置失败：{e}"), ToastTone::Error, cx);
+            return;
+        }
+        self.snapshot.config = cfg;
+        let stay_resident = enabled && !self.is_demo_mode;
+        cx.set_quit_mode(if stay_resident {
+            QuitMode::Explicit
+        } else {
+            QuitMode::LastWindowClosed
+        });
+        if let Some(ctrl) = cx.try_global::<crate::tray::TrayAppController>() {
+            ctrl.minimize_to_tray.set(enabled);
+        }
+        cx.notify();
+    }
+
     pub fn set_auto_organize_mode(&mut self, mode: AutoOrganizeMode, cx: &mut Context<Self>) {
         if self.snapshot.config.auto_organize.mode == mode {
             return;
@@ -3305,13 +3395,13 @@ impl Render for MemoryRecallApp {
                     .h(px(22.))
                     .px(px(8.))
                     .rounded_full()
-                    .bg(rgb(INDIGO_SOFT))
+                    .bg(rgb(pal().indigo_soft))
                     .border_1()
-                    .border_color(rgb(INDIGO_BORDER))
-                    .text_color(rgb(INDIGO_ACTIVE))
+                    .border_color(rgb(pal().indigo_border))
+                    .text_color(rgb(pal().indigo_active))
                     .text_size(px(FONT_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(Spinner::new().xsmall().color(Hsla::from(rgb(INDIGO_ACTIVE))))
+                    .child(Spinner::new().xsmall().color(Hsla::from(rgb(pal().indigo_active))))
                     .child(stage),
             );
         }
@@ -3325,63 +3415,53 @@ impl Render for MemoryRecallApp {
                 .h(px(22.))
                 .px(px(8.))
                 .rounded(px(6.))
-                .bg(rgb(BG_CARD))
+                .bg(rgb(pal().bg_card))
                 .border_1()
-                .border_color(rgb(BORDER))
-                .text_color(rgb(INK_2))
+                .border_color(rgb(pal().border))
+                .text_color(rgb(pal().ink_2))
                 .text_size(px(FONT_CAPTION))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(BG_HOVER)).text_color(rgb(INK)))
+                .hover(|s| s.bg(rgb(pal().bg_hover)).text_color(rgb(pal().ink)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_command_palette(window, cx);
                 }))
-                .child(Icon::new(IconName::Search).xsmall().text_color(rgb(INK_MUTED)))
+                .child(Icon::new(IconName::Search).xsmall().text_color(rgb(pal().ink_muted)))
                 .child(
                     div()
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_MONO_META))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child(PALETTE_SHORTCUT_LABEL),
                 ),
         );
 
         let title_bar = TitleBar::new()
             .window_controls(true)
-            .bg(rgb(BG_SIDEBAR))
+            .bg(rgba(pal().titlebar_rgba))
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgba(pal().chrome_border_rgba))
             .child(
                 h_flex()
                     .min_w_0()
                     .flex_1()
                     .items_center()
-                    .gap(px(7.))
-                    .child(
-                        div()
-                            .size(px(19.))
-                            .rounded(px(5.))
-                            .bg(rgb(INDIGO))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .flex_shrink_0()
-                            .child(Icon::new(IconName::Layers).xsmall().text_color(rgb(BG_CARD))),
-                    )
+                    .gap(px(8.))
+                    .child(brand_mark(20.))
                     .child(
                         div()
                             .text_size(px(FONT_UI_SM))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(INK))
+                            .text_color(rgb(pal().ink_focal))
                             .flex_shrink_0()
                             .child("Memory Recall"),
                     )
                     .child(
                         div()
                             .text_size(px(FONT_CAPTION))
-                            .text_color(rgb(INK_MUTED))
+                            .text_color(rgb(pal().ink_muted))
                             .flex_shrink_0()
                             .child("/"),
                     )
@@ -3390,7 +3470,7 @@ impl Render for MemoryRecallApp {
                             .min_w_0()
                             .truncate()
                             .text_size(px(FONT_UI_SM))
-                            .text_color(rgb(INK_2))
+                            .text_color(rgb(pal().ink_2))
                             .child(breadcrumb),
                     ),
             )
@@ -3422,8 +3502,20 @@ impl Render for MemoryRecallApp {
             .min_w_0()
             .min_h_0()
             .h_full()
-            .overflow_hidden()
-            .child(main_view)
+            .pr(px(8.))
+            .py(px(6.))
+            .child(
+                div()
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .rounded(px(12.))
+                    .bg(rgb(pal().bg_inset))
+                    .border_1()
+                    .border_color(rgb(pal().border_inset))
+                    .child(main_view),
+            )
             .with_animation(
                 SharedString::from(format!("view-enter-{}", self.view_transition_gen)),
                 Animation::new(Duration::from_millis(150)).with_easing(ease_out_expo),
@@ -3443,7 +3535,7 @@ impl Render for MemoryRecallApp {
                     .w_full()
                     .h(px(2.))
                     .flex_shrink_0()
-                    .bg(rgb(INDIGO_SOFT))
+                    .bg(rgb(pal().indigo_soft))
                     .overflow_hidden()
                     .relative()
                     .child(
@@ -3453,7 +3545,7 @@ impl Render for MemoryRecallApp {
                             .h_full()
                             .w(px(beam_w))
                             .rounded_full()
-                            .bg(rgb(INDIGO))
+                            .bg(rgb(pal().indigo))
                             .with_animation(
                                 "global-progress-beam",
                                 Animation::new(Duration::from_millis(1150))
@@ -3487,8 +3579,8 @@ impl Render for MemoryRecallApp {
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(BG_CANVAS))
-            .text_color(rgb(INK))
+            .bg(rgba(pal().chrome_rgba))
+            .text_color(rgb(pal().ink))
             .text_size(px(13.))
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
                 if this.palette_open {
@@ -3676,7 +3768,7 @@ fn load_snapshot_blocking(
     let connect_agents = detect_agents(home_paths);
     let registered_sources = db.list_registered_sources()?;
     let mcp_traces = db.list_mcp_traces(50)?;
-    let cache_telemetry = db.cache_telemetry_summary(None, 25).unwrap_or_default();
+    let cache_telemetry = db.cache_telemetry_summary(None, 160).unwrap_or_default();
     let active_proj_path = projects
         .iter()
         .find(|p| p.project == proj_name)

@@ -21,11 +21,7 @@ use crate::state::{
     ProjectPickerTab, ToastTone,
 };
 use crate::theme::{
-    action_btn, code_well, ease_out_expo, modal_shadow, notice_banner, pill, status_dot,
-    toast_shadow, tonal_well, BtnKind, PillTone, BG_BACKDROP, BG_CARD, BG_HOVER, BG_SELECTED,
-    BG_SOFT, BG_WELL, BORDER, BORDER_SOFT, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META,
-    FONT_UI_SM, INDIGO, INDIGO_ACTIVE, INK, INK_2, INK_INVERSE, INK_MUTED, MONO_FONT, OK_DOT,
-    ROSE_BORDER, STAR_GOLD,
+    pal, action_btn, code_well, ease_out_expo, modal_shadow, notice_banner, pill, status_dot, toast_shadow, tonal_well, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
 };
 
 pub fn render_command_palette(
@@ -52,7 +48,7 @@ pub fn render_command_palette(
                 .py(px(24.))
                 .text_center()
                 .text_size(px(FONT_UI_SM))
-                .text_color(rgb(INK_MUTED))
+                .text_color(rgb(pal().ink_muted))
                 .child("未找到匹配的命令或对话"),
         );
     } else {
@@ -67,7 +63,7 @@ pub fn render_command_palette(
                         .pb(px(3.))
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child(item.group),
                 );
             }
@@ -90,7 +86,7 @@ pub fn render_command_palette(
                     .py(px(6.))
                     .rounded(px(8.))
                     .bg(if is_sel {
-                        rgb(BG_SELECTED).into()
+                        rgb(pal().bg_selected).into()
                     } else {
                         gpui::transparent_black()
                     })
@@ -103,7 +99,7 @@ pub fn render_command_palette(
                         if is_sel {
                             s
                         } else {
-                            s.bg(rgb(BG_HOVER))
+                            s.bg(rgb(pal().bg_hover))
                         }
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -112,7 +108,7 @@ pub fn render_command_palette(
                     .child(
                         Icon::new(icon)
                             .small()
-                            .text_color(rgb(if is_sel { INDIGO_ACTIVE } else { INK_MUTED }))
+                            .text_color(rgb(if is_sel { pal().indigo_active } else { pal().ink_muted }))
                             .flex_shrink_0(),
                     )
                     .child(
@@ -123,14 +119,14 @@ pub fn render_command_palette(
                                 div()
                                     .text_size(px(FONT_UI_SM))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(INK))
+                                    .text_color(rgb(pal().ink))
                                     .truncate()
                                     .child(item.label.clone()),
                             )
                             .child(
                                 div()
                                     .text_size(px(FONT_CAPTION))
-                                    .text_color(rgb(if is_sel { INK_2 } else { INK_MUTED }))
+                                    .text_color(rgb(if is_sel { pal().ink_2 } else { pal().ink_muted }))
                                     .truncate()
                                     .child(item.subtitle.clone()),
                             ),
@@ -143,7 +139,7 @@ pub fn render_command_palette(
         .id("palette-backdrop")
         .absolute()
         .inset_0()
-        .bg(rgba(BG_BACKDROP))
+        .bg(rgba(pal().bg_backdrop))
         .flex()
         .items_start()
         .justify_center()
@@ -158,9 +154,9 @@ pub fn render_command_palette(
                 .id("palette-panel")
                 .w(px(560.))
                 .max_w_full()
-                .bg(rgb(BG_CARD))
+                .bg(rgb(pal().bg_card))
                 .border_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(pal().border))
                 .rounded(px(12.))
                 .shadow(modal_shadow())
                 .overflow_hidden()
@@ -172,7 +168,7 @@ pub fn render_command_palette(
                         .p(px(12.))
                         .gap(px(8.))
                         .border_b_1()
-                        .border_color(rgb(BORDER_SOFT))
+                        .border_color(rgb(pal().border_soft))
                         .items_center()
                         .child(
                             div().flex_1().min_w_0().child(
@@ -183,7 +179,7 @@ pub fn render_command_palette(
                                     .prefix(
                                         Icon::new(IconName::Search)
                                             .small()
-                                            .text_color(rgb(INK_MUTED)),
+                                            .text_color(rgb(pal().ink_muted)),
                                     ),
                             ),
                         )
@@ -192,12 +188,12 @@ pub fn render_command_palette(
                                 .px(px(6.))
                                 .py(px(2.))
                                 .rounded(px(5.))
-                                .bg(rgb(BG_WELL))
+                                .bg(rgb(pal().bg_well))
                                 .border_1()
-                                .border_color(rgb(BORDER))
+                                .border_color(rgb(pal().border))
                                 .font_family(MONO_FONT)
                                 .text_size(px(FONT_MONO_META))
-                                .text_color(rgb(INK_MUTED))
+                                .text_color(rgb(pal().ink_muted))
                                 .child("Esc"),
                         ),
                 )
@@ -206,13 +202,13 @@ pub fn render_command_palette(
                     h_flex()
                         .px(px(12.))
                         .py(px(7.))
-                        .bg(rgb(BG_SOFT))
+                        .bg(rgb(pal().bg_soft))
                         .border_t_1()
-                        .border_color(rgb(BORDER_SOFT))
+                        .border_color(rgb(pal().border_soft))
                         .items_center()
                         .justify_between()
                         .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child("↑/↓ 选择 · Enter 执行 · Esc 关闭")
                         .child(format!("{} 条结果", items.len())),
                 )
@@ -265,7 +261,7 @@ pub fn render_project_picker(
                 .py(px(24.))
                 .text_center()
                 .text_size(px(FONT_UI_SM))
-                .text_color(rgb(INK_MUTED))
+                .text_color(rgb(pal().ink_muted))
                 .child(empty_msg),
         );
     } else {
@@ -294,7 +290,7 @@ pub fn render_project_picker(
                     } else {
                         FontWeight::MEDIUM
                     })
-                    .text_color(rgb(INK))
+                    .text_color(rgb(pal().ink))
                     .truncate()
                     .child(proj.project.clone()),
             );
@@ -302,7 +298,7 @@ pub fn render_project_picker(
                 title_line = title_line.child(
                     div()
                         .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .flex_shrink_0()
                         .child("Bot/临时"),
                 );
@@ -311,7 +307,7 @@ pub fn render_project_picker(
                 title_line = title_line.child(
                     div()
                         .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .flex_shrink_0()
                         .child("· 已隐藏"),
                 );
@@ -325,7 +321,7 @@ pub fn render_project_picker(
                 div()
                     .font_family(MONO_FONT)
                     .text_size(px(FONT_MONO_META))
-                    .text_color(rgb(INK_MUTED))
+                    .text_color(rgb(pal().ink_muted))
                     .child(format!("{} 会话", proj.session_count)),
             );
 
@@ -338,7 +334,7 @@ pub fn render_project_picker(
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(BG_WELL)))
+                .hover(|s| s.bg(rgb(pal().bg_well)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.toggle_pin_project(pid_pin.clone(), cx);
@@ -346,7 +342,7 @@ pub fn render_project_picker(
                 .child(
                     Icon::new(IconName::Star)
                         .xsmall()
-                        .text_color(rgb(if is_pinned { STAR_GOLD } else { 0x94a3b8 })),
+                        .text_color(rgb(if is_pinned { pal().star_gold } else { 0x94a3b8 })),
                 );
 
             let hide_btn = div()
@@ -358,7 +354,7 @@ pub fn render_project_picker(
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(BG_WELL)))
+                .hover(|s| s.bg(rgb(pal().bg_well)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.toggle_hide_project(pid_hide.clone(), cx);
@@ -370,7 +366,7 @@ pub fn render_project_picker(
                         IconName::EyeOff
                     })
                     .xsmall()
-                    .text_color(rgb(if is_hidden { OK_DOT } else { 0x94a3b8 })),
+                    .text_color(rgb(if is_hidden { pal().ok_dot } else { 0x94a3b8 })),
                 );
 
             trailing = trailing.child(pin_btn).child(hide_btn);
@@ -378,7 +374,7 @@ pub fn render_project_picker(
                 trailing = trailing.child(
                     Icon::new(IconName::Check)
                         .small()
-                        .text_color(rgb(INDIGO_ACTIVE)),
+                        .text_color(rgb(pal().indigo_active)),
                 );
             }
 
@@ -390,9 +386,9 @@ pub fn render_project_picker(
                     .py(px(6.5))
                     .rounded(px(8.))
                     .bg(if is_sel {
-                        rgb(BG_SELECTED).into()
+                        rgb(pal().bg_selected).into()
                     } else if is_cur {
-                        rgb(BG_SOFT).into()
+                        rgb(pal().bg_soft).into()
                     } else {
                         gpui::transparent_black()
                     })
@@ -405,7 +401,7 @@ pub fn render_project_picker(
                         if is_sel {
                             s
                         } else {
-                            s.bg(rgb(BG_HOVER))
+                            s.bg(rgb(pal().bg_hover))
                         }
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -415,7 +411,7 @@ pub fn render_project_picker(
                             this.open_project(pid.clone(), this.project_tab, cx);
                         }
                     }))
-                    .child(status_dot(if is_cur { INDIGO } else { 0x94a3b8 }))
+                    .child(status_dot(if is_cur { pal().indigo } else { 0x94a3b8 }))
                     .child(
                         v_flex()
                             .min_w_0()
@@ -425,7 +421,7 @@ pub fn render_project_picker(
                                 div()
                                     .font_family(MONO_FONT)
                                     .text_size(px(FONT_CAPTION))
-                                    .text_color(rgb(if is_sel { INK_2 } else { INK_MUTED }))
+                                    .text_color(rgb(if is_sel { pal().ink_2 } else { pal().ink_muted }))
                                     .truncate()
                                     .child(path_sub),
                             ),
@@ -439,7 +435,7 @@ pub fn render_project_picker(
         .id("project-picker-backdrop")
         .absolute()
         .inset_0()
-        .bg(rgba(BG_BACKDROP))
+        .bg(rgba(pal().bg_backdrop))
         .flex()
         .items_start()
         .justify_center()
@@ -454,9 +450,9 @@ pub fn render_project_picker(
                 .id("project-picker-panel")
                 .w(px(620.))
                 .max_w_full()
-                .bg(rgb(BG_CARD))
+                .bg(rgb(pal().bg_card))
                 .border_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(pal().border))
                 .rounded(px(12.))
                 .shadow(modal_shadow())
                 .overflow_hidden()
@@ -469,7 +465,7 @@ pub fn render_project_picker(
                         .pb(px(10.))
                         .gap(px(9.))
                         .border_b_1()
-                        .border_color(rgb(BORDER_SOFT))
+                        .border_color(rgb(pal().border_soft))
                         .child(
                             h_flex()
                                 .gap(px(8.))
@@ -483,7 +479,7 @@ pub fn render_project_picker(
                                             .prefix(
                                                 Icon::new(IconName::Search)
                                                     .small()
-                                                    .text_color(rgb(INK_MUTED)),
+                                                    .text_color(rgb(pal().ink_muted)),
                                             ),
                                     ),
                                 )
@@ -492,12 +488,12 @@ pub fn render_project_picker(
                                         .px(px(6.))
                                         .py(px(2.))
                                         .rounded(px(5.))
-                                        .bg(rgb(BG_WELL))
+                                        .bg(rgb(pal().bg_well))
                                         .border_1()
-                                        .border_color(rgb(BORDER))
+                                        .border_color(rgb(pal().border))
                                         .font_family(MONO_FONT)
                                         .text_size(px(FONT_MONO_META))
-                                        .text_color(rgb(INK_MUTED))
+                                        .text_color(rgb(pal().ink_muted))
                                         .child("Esc"),
                                 ),
                         )
@@ -527,9 +523,9 @@ pub fn render_project_picker(
                         .px(px(12.))
                         .py(px(9.))
                         .gap(px(7.))
-                        .bg(rgb(BG_SOFT))
+                        .bg(rgb(pal().bg_soft))
                         .border_t_1()
-                        .border_color(rgb(BORDER_SOFT))
+                        .border_color(rgb(pal().border_soft))
                         .child(
                             h_flex()
                                 .items_center()
@@ -538,7 +534,7 @@ pub fn render_project_picker(
                                     div()
                                         .text_size(px(FONT_CAPTION))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(INK_2))
+                                        .text_color(rgb(pal().ink_2))
                                         .flex_shrink_0()
                                         .child("手动添加"),
                                 )
@@ -567,7 +563,7 @@ pub fn render_project_picker(
                                 .items_center()
                                 .justify_between()
                                 .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(INK_MUTED))
+                                .text_color(rgb(pal().ink_muted))
                                 .child("↑/↓ 选择 · Enter 切换 · 星标置顶 · 眼睛隐藏")
                                 .child(format!("{} / {} 个项目", filtered.len(), all_merged.len())),
                         ),
@@ -586,9 +582,9 @@ pub fn render_toast(
 ) -> Option<impl IntoElement> {
     let toast = app.toast.as_ref()?;
     let (icon, icon_color) = match toast.tone {
-        ToastTone::Ok => (IconName::CircleCheck, OK_DOT),
-        ToastTone::Warn => (IconName::TriangleAlert, STAR_GOLD),
-        ToastTone::Error => (IconName::CircleX, ROSE_BORDER),
+        ToastTone::Ok => (IconName::CircleCheck, pal().ok_dot),
+        ToastTone::Warn => (IconName::TriangleAlert, pal().star_gold),
+        ToastTone::Error => (IconName::CircleX, pal().rose_border),
         ToastTone::Info => (IconName::Info, 0x93c5fd),
     };
 
@@ -598,8 +594,8 @@ pub fn render_toast(
         .px(px(14.))
         .py(px(8.))
         .rounded_full()
-        .bg(rgb(INK))
-        .text_color(rgb(INK_INVERSE))
+        .bg(rgb(pal().ink))
+        .text_color(rgb(pal().ink_inverse))
         .text_size(px(FONT_UI_SM))
         .shadow(toast_shadow())
         .child(Icon::new(icon).small().text_color(rgb(icon_color)).flex_shrink_0())
@@ -616,11 +612,11 @@ pub fn render_toast(
                 .px(px(8.))
                 .py(px(2.))
                 .rounded_full()
-                .bg(rgb(0x334155))
+                .bg(rgb(pal().toast_undo_bg))
                 .text_size(px(FONT_CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(0x475569)))
+                .hover(|s| s.bg(rgb(pal().toast_undo_hover)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.undo_archive_memory(id.clone(), prev_status.clone(), cx);
                 }))
@@ -702,9 +698,9 @@ pub fn open_remember_modal(
                     .py(px(4.))
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(if active { 0x6366f1 } else { BORDER }))
-                    .bg(rgb(if active { 0xeef2ff } else { BG_CARD }))
-                    .text_color(rgb(if active { INDIGO_ACTIVE } else { INK_2 }))
+                    .border_color(rgb(if active { 0x6366f1 } else { pal().border }))
+                    .bg(rgb(if active { 0xeef2ff } else { pal().bg_card }))
+                    .text_color(rgb(if active { pal().indigo_active } else { pal().ink_2 }))
                     .text_size(px(FONT_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
@@ -727,9 +723,9 @@ pub fn open_remember_modal(
                     .py(px(4.))
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(if !is_global { 0x6366f1 } else { BORDER }))
-                    .bg(rgb(if !is_global { 0xeef2ff } else { BG_CARD }))
-                    .text_color(rgb(if !is_global { INDIGO_ACTIVE } else { INK_2 }))
+                    .border_color(rgb(if !is_global { 0x6366f1 } else { pal().border }))
+                    .bg(rgb(if !is_global { 0xeef2ff } else { pal().bg_card }))
+                    .text_color(rgb(if !is_global { pal().indigo_active } else { pal().ink_2 }))
                     .text_size(px(FONT_CAPTION))
                     .cursor_pointer()
                     .on_click(move |_, _, _| {
@@ -744,9 +740,9 @@ pub fn open_remember_modal(
                     .py(px(4.))
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(if is_global { 0x6366f1 } else { BORDER }))
-                    .bg(rgb(if is_global { 0xeef2ff } else { BG_CARD }))
-                    .text_color(rgb(if is_global { INDIGO_ACTIVE } else { INK_2 }))
+                    .border_color(rgb(if is_global { 0x6366f1 } else { pal().border }))
+                    .bg(rgb(if is_global { 0xeef2ff } else { pal().bg_card }))
+                    .text_color(rgb(if is_global { pal().indigo_active } else { pal().ink_2 }))
                     .text_size(px(FONT_CAPTION))
                     .cursor_pointer()
                     .on_click(move |_, _, _| {
@@ -770,7 +766,7 @@ pub fn open_remember_modal(
                         div()
                             .text_size(px(FONT_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(INK_2))
+                            .text_color(rgb(pal().ink_2))
                             .child("记忆类型"),
                     )
                     .child(kind_row),
@@ -782,7 +778,7 @@ pub fn open_remember_modal(
                         div()
                             .text_size(px(FONT_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(INK_2))
+                            .text_color(rgb(pal().ink_2))
                             .child("归属范围"),
                     )
                     .child(scope_row),
@@ -794,7 +790,7 @@ pub fn open_remember_modal(
                         div()
                             .text_size(px(FONT_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(INK_2))
+                            .text_color(rgb(pal().ink_2))
                             .child("简明标题 *"),
                     )
                     .child(Input::new(&title_state).h(px(32.))),
@@ -806,7 +802,7 @@ pub fn open_remember_modal(
                         div()
                             .text_size(px(FONT_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(INK_2))
+                            .text_color(rgb(pal().ink_2))
                             .child("记忆内容（保存时自动脱敏）"),
                     )
                     .child(Textarea::new(&body_state).h(px(104.))),
@@ -817,7 +813,7 @@ pub fn open_remember_modal(
             body = body.child(
                 div()
                     .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(0xbe123c))
+                    .text_color(rgb(pal().rose))
                     .child(msg.clone()),
             );
         }
@@ -838,7 +834,7 @@ pub fn open_remember_modal(
                 div()
                     .text_size(px(FONT_CARD_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(INK))
+                    .text_color(rgb(pal().ink))
                     .child("记住这条结论"),
             )
             .child(body)
@@ -916,7 +912,7 @@ pub fn open_text_preview_modal(
                 div()
                     .text_size(px(FONT_CARD_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(INK))
+                    .text_color(rgb(pal().ink))
                     .child(title.clone()),
             )
             .child(
@@ -925,7 +921,7 @@ pub fn open_text_preview_modal(
                     .child(
                         div()
                             .text_size(px(FONT_CAPTION))
-                            .text_color(rgb(INK_MUTED))
+                            .text_color(rgb(pal().ink_muted))
                             .child(subtitle.clone()),
                     )
                     .child(
@@ -997,7 +993,7 @@ pub fn open_uninstall_confirm_modal(
                         .text_size(px(FONT_UI_SM))
                         .child(
                             div()
-                                .text_color(rgb(INK))
+                                .text_color(rgb(pal().ink))
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(ag.display_name.clone()),
                         )
@@ -1005,7 +1001,7 @@ pub fn open_uninstall_confirm_modal(
                             div()
                                 .font_family(MONO_FONT)
                                 .text_size(px(FONT_MONO_META))
-                                .text_color(rgb(INK_MUTED))
+                                .text_color(rgb(pal().ink_muted))
                                 .child(parts.join(" · ")),
                         ),
                 );
@@ -1017,14 +1013,14 @@ pub fn open_uninstall_confirm_modal(
                         .justify_between()
                         .gap(px(8.))
                         .text_size(px(FONT_UI_SM))
-                        .child(div().text_color(rgb(INK)).child("mrecall 命令行入口"))
+                        .child(div().text_color(rgb(pal().ink)).child("mrecall 命令行入口"))
                         .child(
                             div()
                                 .max_w(px(260.))
                                 .truncate()
                                 .font_family(MONO_FONT)
                                 .text_size(px(FONT_MONO_META))
-                                .text_color(rgb(INK_MUTED))
+                                .text_color(rgb(pal().ink_muted))
                                 .child(cli.clone()),
                         ),
                 );
@@ -1036,11 +1032,11 @@ pub fn open_uninstall_confirm_modal(
                         .justify_between()
                         .gap(px(8.))
                         .text_size(px(FONT_UI_SM))
-                        .child(div().text_color(rgb(INK)).child("后台实时监听（Watch）"))
+                        .child(div().text_color(rgb(pal().ink)).child("后台实时监听（Watch）"))
                         .child(
                             div()
                                 .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(INK_MUTED))
+                                .text_color(rgb(pal().ink_muted))
                                 .child("将会停止"),
                         ),
                 );
@@ -1053,11 +1049,11 @@ pub fn open_uninstall_confirm_modal(
                         .gap(px(8.))
                         .pt(px(4.))
                         .border_t_1()
-                        .border_color(rgb(BORDER_SOFT))
+                        .border_color(rgb(pal().border_soft))
                         .text_size(px(FONT_UI_SM))
                         .child(
                             div()
-                                .text_color(rgb(0xbe123c))
+                                .text_color(rgb(pal().rose))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("本地数据目录（永久删除）"),
                         )
@@ -1067,7 +1063,7 @@ pub fn open_uninstall_confirm_modal(
                                 .truncate()
                                 .font_family(MONO_FONT)
                                 .text_size(px(FONT_MONO_META))
-                                .text_color(rgb(0xbe123c))
+                                .text_color(rgb(pal().rose))
                                 .child(format!(
                                     "{} ({})",
                                     p.data_dir,
@@ -1099,7 +1095,7 @@ pub fn open_uninstall_confirm_modal(
                 div()
                     .text_size(px(FONT_CARD_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(INK))
+                    .text_color(rgb(pal().ink))
                     .child("确认卸载 Memory Recall 接入项"),
             )
             .child(
@@ -1113,10 +1109,10 @@ pub fn open_uninstall_confirm_modal(
                                 div()
                                     .text_size(px(FONT_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(INK_2))
+                                    .text_color(rgb(pal().ink_2))
                                     .child("将执行的清理项目"),
                             )
-                            .child(tonal_well().bg(rgb(BG_SOFT)).gap(px(6.)).child(items)),
+                            .child(tonal_well().bg(rgb(pal().bg_soft)).gap(px(6.)).child(items)),
                     ),
             )
             .footer(

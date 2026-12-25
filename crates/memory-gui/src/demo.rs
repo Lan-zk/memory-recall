@@ -619,7 +619,21 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
         ce("l2", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:memory_search", true, 2, 0, 7, "hits=2", d + 1600),
         ce("l0", "mcp", "codex", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "read", "mcp:get_project_context", false, 0, 0, 5, "miss", d + 900),
         ce("l1", "cli", "codex", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "read", "cli:context", true, 2, 240, 6, "cards=2", d + 600),
-        // Today (newest 5 feed the Magpie live hop strip!)
+        // Today spread across last 24h so the 24h scrubber timeline looks alive and interactive
+        ce("l0", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 1, 182, 4, "brief hit", 21 * 3600),
+        ce("l1", "mcp", "codex", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "read", "mcp:get_project_context", true, 2, 240, 6, "cards=2", 19 * 3600),
+        ce("l2", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:memory_search", true, 3, 0, 8, "hits=3", 17 * 3600),
+        ce("l0", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 1, 182, 4, "brief hit", 15 * 3600 + 600),
+        ce("l0", "cli", "codex", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "read", "cli:context", true, 1, 182, 5, "brief hit", 15 * 3600 + 300),
+        ce("l1", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:get_project_context", true, 2, 190, 5, "cards=2", 13 * 3600),
+        ce("l2", "cli", "zcode", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "read", "cli:search", false, 0, 0, 9, "miss", 11 * 3600),
+        ce("l0", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 1, 182, 4, "brief hit", 9 * 3600 + 900),
+        ce("l1", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 3, 390, 5, "cards=3", 9 * 3600 + 300),
+        ce("l0", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:get_project_context", true, 1, 96, 5, "brief hit", 6 * 3600),
+        ce("l1", "cli", "codex", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "read", "cli:context", true, 2, 260, 6, "cards=2", 4 * 3600),
+        ce("l2", "mcp", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "mcp:memory_search", true, 4, 0, 7, "hits=4", 3 * 3600),
+        ce("l0", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 1, 182, 4, "brief hit", 2 * 3600 + 600),
+        // Newest 5 feed the Magpie live hop strip!
         ce("l2", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:memory_search", true, 3, 0, 7, "hits=3 q=幂等", 3900),
         ce("l1", "cli", "codex", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "write", "organize:cards", true, 2, 0, 12, "applied=2", 2400),
         ce("l0", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:get_project_context", true, 1, 96, 5, "brief hit", 1500),

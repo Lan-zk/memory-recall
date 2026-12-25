@@ -22,12 +22,10 @@ use crate::state::{
     usage_ratio, ActiveView, DevTab, ProjectTab,
 };
 use crate::theme::{
-    action_btn, agent_chip, agent_short_name, card_surface, notice_banner, pill,
-    spinner_action_btn, status_dot, tonal_well, BtnKind, PillTone, BG_CARD, BG_HOVER, BG_SOFT,
-    BG_WELL, BORDER, BORDER_SOFT, BORDER_STRONG, DOT_IDLE, FONT_CAPTION, FONT_CARD_TITLE,
-    FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM, INDIGO, INDIGO_ACTIVE,
-    INDIGO_BORDER, INDIGO_WASH, INK, INK_2, INK_DISABLED, INK_FOCAL, INK_MUTED, MONO_FONT,
-    OK_DOT, OK_SWITCH, ROSE,
+    action_btn, agent_chip, agent_short_name, card_surface, notice_banner, pal,
+    parse_theme_preference, pill, spinner_action_btn, status_dot, tonal_well, BtnKind, PillTone,
+    ThemePreference, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_BODY, FONT_MONO_META,
+    FONT_PAGE_TITLE, FONT_UI_SM, MONO_FONT,
 };
 use memory_core::{AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeScope};
 
@@ -41,9 +39,9 @@ pub fn render_settings_view(
         .h(px(56.))
         .flex_shrink_0()
         .px(px(18.))
-        .bg(rgb(BG_SOFT))
+        .bg(rgb(pal().bg_soft))
         .border_b_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(pal().border))
         .items_center()
         .justify_between()
         .gap(px(12.))
@@ -51,7 +49,7 @@ pub fn render_settings_view(
             div()
                 .text_size(px(FONT_PAGE_TITLE))
                 .font_weight(FontWeight::BOLD)
-                .text_color(rgb(INK_FOCAL))
+                .text_color(rgb(pal().ink_focal))
                 .child("设置"),
         )
         .child(spinner_action_btn(
@@ -71,6 +69,7 @@ pub fn render_settings_view(
             }),
         ));
 
+    let appearance_card = render_appearance_card(app, cx);
     let adapters_card = render_adapters_card(app, compact, cx);
     let custom_import_card = render_custom_source_card(app, cx);
     let privacy_card = render_privacy_card(app, cx);
@@ -106,13 +105,101 @@ pub fn render_settings_view(
                 .gap(px(14.))
                 .overflow_y_scroll()
                 .track_scroll(&app.settings_scroll_handle)
-                // NOTE: child order matters — `AUTO_CARD_SCROLL_IX` (= 3) targets `auto_card`.
+                // NOTE: child order matters — `AUTO_CARD_SCROLL_IX` (= 4) targets `auto_card`.
+                .child(appearance_card)
                 .child(adapters_card)
                 .child(custom_import_card)
                 .child(split_row)
                 .child(auto_card)
                 .child(uninstall_section)
                 .child(dev_card),
+        )
+}
+
+fn render_appearance_card(
+    app: &MemoryRecallApp,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let pref = parse_theme_preference(&app.snapshot.config.ui.theme);
+    let minimize_to_tray = app.snapshot.config.ui.minimize_to_tray;
+
+    card_surface()
+        .p(px(12.))
+        .gap(px(10.))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .flex_wrap()
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(FONT_CARD_TITLE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(pal().ink_focal))
+                                .child("外观与托盘"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(pal().ink_muted))
+                                .child("云母静室外框透出系统原生磨砂，主工作区保持实底清晰阅读"),
+                        ),
+                )
+                .child(
+                    TabBar::new("st-theme-mode-tabs")
+                        .segmented()
+                        .selected_index(pref.index())
+                        .flex_shrink_0()
+                        .child(Tab::new().label("跟随系统"))
+                        .child(Tab::new().label("浅色云母"))
+                        .child(Tab::new().label("深色曜石"))
+                        .on_click(cx.listener(|this, idx: &usize, window, cx| {
+                            this.set_theme_preference(ThemePreference::from_index(*idx), window, cx);
+                        })),
+                ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .pt(px(8.))
+                .border_t_1()
+                .border_color(rgb(pal().border_soft))
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(FONT_UI_SM))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(pal().ink))
+                                .child("关闭主窗口时驻留菜单栏 / 系统托盘"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(pal().ink_muted))
+                                .child("左键托盘图标随时打开实时微胶囊，右键查看菜单或退出"),
+                        ),
+                )
+                .child(
+                    Switch::new("st-minimize-to-tray")
+                        .checked(minimize_to_tray)
+                        .color(Hsla::from(rgb(pal().ok_switch)))
+                        .accessibility_label("关闭主窗口时驻留托盘")
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            this.set_minimize_to_tray(*checked, cx);
+                        })),
+                ),
         )
 }
 
@@ -129,20 +216,20 @@ fn auto_chip(
         .px(px(10.))
         .rounded_full()
         .border_1()
-        .border_color(rgb(if active { INDIGO_BORDER } else { BORDER }))
+        .border_color(rgb(if active { pal().indigo_border } else { pal().border }))
         .bg(rgb(if active {
-            INDIGO_WASH
+            pal().indigo_wash
         } else if disabled {
-            BG_WELL
+            pal().bg_well
         } else {
-            BG_CARD
+            pal().bg_card
         }))
         .text_color(rgb(if disabled {
-            INK_DISABLED
+            pal().ink_disabled
         } else if active {
-            INDIGO_ACTIVE
+            pal().indigo_active
         } else {
-            INK_2
+            pal().ink_2
         }))
         .text_size(px(FONT_CAPTION))
         .font_weight(if active {
@@ -163,7 +250,7 @@ fn auto_chip(
             if active {
                 s
             } else {
-                s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER_STRONG))
+                s.bg(rgb(pal().bg_hover)).border_color(rgb(pal().border_strong))
             }
         })
         .on_click(on_click)
@@ -176,7 +263,7 @@ fn auto_row_label(text: &'static str) -> Div {
         .flex_shrink_0()
         .text_size(px(FONT_CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(INK_2))
+        .text_color(rgb(pal().ink_2))
         .child(text)
 }
 
@@ -190,16 +277,16 @@ fn step_btn(
         .size(px(22.))
         .rounded(px(6.))
         .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(BG_CARD))
+        .border_color(rgb(pal().border))
+        .bg(rgb(pal().bg_card))
         .flex()
         .items_center()
         .justify_center()
         .flex_shrink_0()
         .cursor_pointer()
         .text_size(px(14.))
-        .text_color(rgb(INK_2))
-        .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER_STRONG)))
+        .text_color(rgb(pal().ink_2))
+        .hover(|s| s.bg(rgb(pal().bg_hover)).border_color(rgb(pal().border_strong)))
         .on_click(on_click)
         .child(glyph)
 }
@@ -221,7 +308,7 @@ fn cfg_stepper(
         .h(px(32.))
         .px(px(10.))
         .rounded(px(8.))
-        .bg(rgb(BG_SOFT))
+        .bg(rgb(pal().bg_soft))
         .items_center()
         .justify_between()
         .gap(px(8.))
@@ -230,7 +317,7 @@ fn cfg_stepper(
                 .min_w_0()
                 .truncate()
                 .text_size(px(FONT_CAPTION))
-                .text_color(rgb(INK_2))
+                .text_color(rgb(pal().ink_2))
                 .child(label),
         )
         .child(
@@ -253,7 +340,7 @@ fn cfg_stepper(
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_UI_SM))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK))
+                        .text_color(rgb(pal().ink))
                         .child(value_text),
                 )
                 .child(step_btn(
@@ -293,13 +380,13 @@ fn render_auto_organize_card(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK_FOCAL))
+                        .text_color(rgb(pal().ink_focal))
                         .child("自动整理记忆"),
                 )
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child("新对话积累后，由本机 CLI Agent 在后台增量更新简报与记忆"),
                 ),
         )
@@ -487,7 +574,7 @@ fn render_auto_organize_card(
         );
 
     let mut controls = tonal_well()
-        .bg(rgb(BG_SOFT))
+        .bg(rgb(pal().bg_soft))
         .p(px(11.))
         .gap(px(9.))
         .child(
@@ -527,7 +614,7 @@ fn render_auto_organize_card(
         .py(px(5.))
         .rounded(px(8.))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(BG_HOVER)))
+        .hover(|s| s.bg(rgb(pal().bg_hover)))
         .on_click(cx.listener(|this, _, _, cx| {
             this.auto_advanced_open = !this.auto_advanced_open;
             cx.notify();
@@ -543,13 +630,13 @@ fn render_auto_organize_card(
                         IconName::ChevronRight
                     })
                     .xsmall()
-                    .text_color(rgb(INK_MUTED)),
+                    .text_color(rgb(pal().ink_muted)),
                 )
                 .child(
                     div()
                         .text_size(px(FONT_UI_SM))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(pal().ink_2))
                         .child("触发阈值与每日上限"),
                 ),
         )
@@ -557,7 +644,7 @@ fn render_auto_organize_card(
             div()
                 .font_family(MONO_FONT)
                 .text_size(px(FONT_MONO_META))
-                .text_color(rgb(INK_MUTED))
+                .text_color(rgb(pal().ink_muted))
                 .whitespace_nowrap()
                 .child(usage_label.clone()),
         );
@@ -660,14 +747,14 @@ fn render_auto_organize_card(
                         .child(
                             div()
                                 .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(INK_2))
+                                .text_color(rgb(pal().ink_2))
                                 .child("今日用量"),
                         )
                         .child(
                             div()
                                 .font_family(MONO_FONT)
                                 .text_size(px(FONT_MONO_META))
-                                .text_color(rgb(INK_2))
+                                .text_color(rgb(pal().ink_2))
                                 .child(usage_label),
                         ),
                 )
@@ -676,14 +763,14 @@ fn render_auto_organize_card(
                         .w_full()
                         .h(px(4.))
                         .rounded_full()
-                        .bg(rgb(BG_WELL))
+                        .bg(rgb(pal().bg_well))
                         .overflow_hidden()
                         .child(
                             div()
                                 .h_full()
                                 .w(relative(ratio.max(0.02)))
                                 .rounded_full()
-                                .bg(rgb(INDIGO)),
+                                .bg(rgb(pal().indigo)),
                         ),
                 ),
         );
@@ -708,14 +795,14 @@ fn render_auto_organize_card(
                 div()
                     .text_size(px(FONT_UI_SM))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(INK_2))
+                    .text_color(rgb(pal().ink_2))
                     .child("最近自动整理记录"),
             )
             .child(
                 div()
                     .font_family(MONO_FONT)
                     .text_size(px(FONT_MONO_META))
-                    .text_color(rgb(INK_MUTED))
+                    .text_color(rgb(pal().ink_muted))
                     .child(runs.len().to_string()),
             ),
     );
@@ -725,9 +812,9 @@ fn render_auto_organize_card(
                 .px(px(10.))
                 .py(px(8.))
                 .rounded(px(8.))
-                .bg(rgb(BG_SOFT))
+                .bg(rgb(pal().bg_soft))
                 .text_size(px(FONT_CAPTION))
-                .text_color(rgb(INK_MUTED))
+                .text_color(rgb(pal().ink_muted))
                 .child("暂无整理记录。满足阈值后将在后台自动运行，结果会出现在这里。"),
         );
     }
@@ -765,7 +852,7 @@ fn render_auto_organize_card(
                 .h(px(34.))
                 .px(px(10.))
                 .rounded(px(8.))
-                .bg(rgb(BG_SOFT))
+                .bg(rgb(pal().bg_soft))
                 .items_center()
                 .gap(px(10.))
                 .child(
@@ -774,7 +861,7 @@ fn render_auto_organize_card(
                         .flex_shrink_0()
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_MONO_META))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child(format_run_time(&run.created_at)),
                 )
                 .child(
@@ -785,7 +872,7 @@ fn render_auto_organize_card(
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_MONO_META))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK))
+                        .text_color(rgb(pal().ink))
                         .child(run.project.clone()),
                 )
                 .child(
@@ -800,7 +887,7 @@ fn render_auto_organize_card(
                         .flex_1()
                         .truncate()
                         .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(pal().ink_2))
                         .child(format!("{trigger_prefix}{summary}")),
                 )
                 .child(
@@ -810,7 +897,7 @@ fn render_auto_organize_card(
                         .text_right()
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_MONO_META))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child(format!("{} tok", format_tokens_k(run.input_tokens))),
                 )
                 .child(
@@ -856,7 +943,7 @@ fn render_auto_organize_card(
                 div()
                     .min_w_0()
                     .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(INK_MUTED))
+                    .text_color(rgb(pal().ink_muted))
                     .child(status_text),
             )
             .child(spinner_action_btn(
@@ -911,12 +998,12 @@ fn render_adapters_card(
                                 h_flex()
                                     .items_center()
                                     .gap(px(6.))
-                                    .child(status_dot(if has_data { OK_DOT } else { DOT_IDLE }))
+                                    .child(status_dot(if has_data { pal().ok_dot } else { pal().dot_idle }))
                                     .child(
                                         div()
                                             .text_size(px(FONT_UI_SM))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(INK))
+                                            .text_color(rgb(pal().ink))
                                             .child(ag.display_name.clone()),
                                     ),
                             )
@@ -924,7 +1011,7 @@ fn render_adapters_card(
                                 div()
                                     .font_family(MONO_FONT)
                                     .text_size(px(FONT_MONO_META))
-                                    .text_color(rgb(INK_MUTED))
+                                    .text_color(rgb(pal().ink_muted))
                                     .child(if has_data {
                                         format!("{sess_cnt} 会话 / {ev_cnt} 条")
                                     } else {
@@ -970,7 +1057,7 @@ fn render_adapters_card(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK))
+                        .text_color(rgb(pal().ink))
                         .child("本地来源"),
                 )
                 .child(
@@ -980,7 +1067,7 @@ fn render_adapters_card(
                         .child(
                             Switch::new("st-watch-switch")
                                 .checked(app.snapshot.config.watch_enabled)
-                                .color(Hsla::from(rgb(OK_SWITCH)))
+                                .color(Hsla::from(rgb(pal().ok_switch)))
                                 .accessibility_label("文件监听")
                                 .on_change(cx.listener(|this, val: &bool, _, cx| {
                                     this.set_watch_enabled(*val, cx);
@@ -989,7 +1076,7 @@ fn render_adapters_card(
                         .child(
                             div()
                                 .text_size(px(FONT_UI_SM))
-                                .text_color(rgb(INK_2))
+                                .text_color(rgb(pal().ink_2))
                                 .child("文件监听"),
                         ),
                 ),
@@ -1009,7 +1096,7 @@ fn render_custom_source_card(
                 .px(px(10.))
                 .py(px(6.))
                 .rounded(px(8.))
-                .bg(rgb(BG_SOFT))
+                .bg(rgb(pal().bg_soft))
                 .items_center()
                 .justify_between()
                 .gap(px(8.))
@@ -1026,7 +1113,7 @@ fn render_custom_source_card(
                                 .truncate()
                                 .font_family(MONO_FONT)
                                 .text_size(px(FONT_MONO_META))
-                                .text_color(rgb(INK_MUTED))
+                                .text_color(rgb(pal().ink_muted))
                                 .child(rs.path.clone()),
                         ),
                 )
@@ -1039,7 +1126,7 @@ fn render_custom_source_card(
                             div()
                                 .font_family(MONO_FONT)
                                 .text_size(px(FONT_MONO_META))
-                                .text_color(rgb(INK_MUTED))
+                                .text_color(rgb(pal().ink_muted))
                                 .child(format!("{} 条", rs.event_count)),
                         )
                         .child(action_btn(
@@ -1064,7 +1151,7 @@ fn render_custom_source_card(
             div()
                 .text_size(px(FONT_CARD_TITLE))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(INK))
+                .text_color(rgb(pal().ink))
                 .child("导入自定义对话来源"),
         )
         .child(
@@ -1115,7 +1202,7 @@ fn render_privacy_card(
             div()
                 .text_size(px(FONT_CARD_TITLE))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(INK))
+                .text_color(rgb(pal().ink))
                 .child("隐私、脱敏与引导"),
         )
         .child(
@@ -1126,13 +1213,13 @@ fn render_privacy_card(
                 .child(
                     div()
                         .text_size(px(FONT_UI_SM))
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(pal().ink_2))
                         .child("暂停采集"),
                 )
                 .child(
                     Switch::new("st-privacy-pause")
                         .checked(app.snapshot.config.privacy_paused)
-                        .color(Hsla::from(rgb(OK_SWITCH)))
+                        .color(Hsla::from(rgb(pal().ok_switch)))
                         .accessibility_label("暂停采集")
                         .on_change(cx.listener(|this, val: &bool, _, cx| {
                             this.set_privacy_paused(*val, cx);
@@ -1143,7 +1230,7 @@ fn render_privacy_card(
             div()
                 .text_size(px(FONT_CAPTION))
                 .line_height(px(16.))
-                .text_color(rgb(INK_MUTED))
+                .text_color(rgb(pal().ink_muted))
                 .child("自动脱敏：Bearer · sk- · ghp_ · api_key · password · PEM"),
         )
         .child(
@@ -1179,14 +1266,14 @@ fn render_backup_card(
             div()
                 .text_size(px(FONT_CARD_TITLE))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(INK))
+                .text_color(rgb(pal().ink))
                 .child("备份与数据边界"),
         )
         .child(
             div()
                 .text_size(px(FONT_CAPTION))
                 .line_height(px(17.))
-                .text_color(rgb(INK_MUTED))
+                .text_color(rgb(pal().ink_muted))
                 .child(format!("本地存储 · {db_size}")),
         )
         .child(
@@ -1194,10 +1281,10 @@ fn render_backup_card(
                 .px(px(9.))
                 .py(px(5.))
                 .rounded(px(6.))
-                .bg(rgb(BG_WELL))
+                .bg(rgb(pal().bg_well))
                 .font_family(MONO_FONT)
                 .text_size(px(FONT_MONO_META))
-                .text_color(rgb(INK_2))
+                .text_color(rgb(pal().ink_2))
                 .truncate()
                 .child(db_path),
         )
@@ -1254,7 +1341,7 @@ fn render_uninstall_section(
         .justify_between()
         .gap(px(12.))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(BG_HOVER)))
+        .hover(|s| s.bg(rgb(pal().bg_hover)))
         .on_click(cx.listener(|this, _, _, cx| {
             this.uninstall_card_open = !this.uninstall_card_open;
             if this.uninstall_card_open {
@@ -1271,13 +1358,13 @@ fn render_uninstall_section(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK_FOCAL))
+                        .text_color(rgb(pal().ink_focal))
                         .child("卸载 Memory Recall"),
                 )
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child(subtitle),
                 ),
         )
@@ -1288,7 +1375,7 @@ fn render_uninstall_section(
                 IconName::ChevronDown
             })
             .small()
-            .text_color(rgb(INK_MUTED))
+            .text_color(rgb(pal().ink_muted))
             .flex_shrink_0(),
         );
 
@@ -1300,7 +1387,7 @@ fn render_uninstall_section(
         }
     }
 
-    let mut agents_block = v_flex().w_full().border_b_1().border_color(rgb(BORDER_SOFT));
+    let mut agents_block = v_flex().w_full().border_b_1().border_color(rgb(pal().border_soft));
     if agent_cnt > 0 {
         agents_block = agents_block.child(
             div()
@@ -1315,7 +1402,7 @@ fn render_uninstall_section(
                 .gap(px(10.))
                 .flex_wrap()
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(BG_SOFT)))
+                .hover(|s| s.bg(rgb(pal().bg_soft)))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.uninstall_agents_expanded = !this.uninstall_agents_expanded;
                     if this.uninstall_agents_expanded {
@@ -1335,13 +1422,13 @@ fn render_uninstall_section(
                                 IconName::ChevronRight
                             })
                             .xsmall()
-                            .text_color(rgb(INK_MUTED)),
+                            .text_color(rgb(pal().ink_muted)),
                         )
                         .child(
                             div()
                                 .text_size(px(FONT_UI_SM))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(INK))
+                                .text_color(rgb(pal().ink))
                                 .child(format!("{agent_cnt} 个 Agent 的接入项")),
                         ),
                 )
@@ -1355,9 +1442,9 @@ fn render_uninstall_section(
                     .px(px(14.))
                     .pl(px(34.))
                     .py(px(9.))
-                    .bg(rgb(BG_SOFT))
+                    .bg(rgb(pal().bg_soft))
                     .border_t_1()
-                    .border_color(rgb(BORDER_SOFT))
+                    .border_color(rgb(pal().border_soft))
                     .gap(px(8.));
 
                 for ag in &p.agents {
@@ -1380,7 +1467,7 @@ fn render_uninstall_section(
                                             .font_family(MONO_FONT)
                                             .text_size(px(FONT_MONO_META))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(INK_MUTED))
+                                            .text_color(rgb(pal().ink_muted))
                                             .child(kind),
                                     )
                                     .child(
@@ -1390,7 +1477,7 @@ fn render_uninstall_section(
                                             .truncate()
                                             .font_family(MONO_FONT)
                                             .text_size(px(FONT_MONO_META))
-                                            .text_color(rgb(INK_2))
+                                            .text_color(rgb(pal().ink_2))
                                             .child(path.to_string()),
                                     ),
                             );
@@ -1409,14 +1496,14 @@ fn render_uninstall_section(
                                         div()
                                             .text_size(px(FONT_CAPTION))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(INK))
+                                            .text_color(rgb(pal().ink))
                                             .child(ag.display_name.clone()),
                                     )
                                     .child(
                                         div()
                                             .font_family(MONO_FONT)
                                             .text_size(px(FONT_MONO_META))
-                                            .text_color(rgb(INK_MUTED))
+                                            .text_color(rgb(pal().ink_muted))
                                             .child(uninstall_agent_artifact_tags(ag)),
                                     ),
                             )
@@ -1440,18 +1527,18 @@ fn render_uninstall_section(
                     h_flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(Icon::new(IconName::Plug).small().text_color(rgb(INK_MUTED)))
+                        .child(Icon::new(IconName::Plug).small().text_color(rgb(pal().ink_muted)))
                         .child(
                             div()
                                 .text_size(px(FONT_UI_SM))
-                                .text_color(rgb(INK))
+                                .text_color(rgb(pal().ink))
                                 .child("Agent 接入项（MCP / Skill / Hooks）"),
                         ),
                 )
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child("未检测到"),
                 ),
         );
@@ -1461,7 +1548,7 @@ fn render_uninstall_section(
     let cli_right: AnyElement = if cli_paths.is_empty() {
         div()
             .text_size(px(FONT_CAPTION))
-            .text_color(rgb(INK_MUTED))
+            .text_color(rgb(pal().ink_muted))
             .flex_shrink_0()
             .child("未检测到")
             .into_any_element()
@@ -1476,7 +1563,7 @@ fn render_uninstall_section(
                     .truncate()
                     .font_family(MONO_FONT)
                     .text_size(px(FONT_MONO_META))
-                    .text_color(rgb(INK_2))
+                    .text_color(rgb(pal().ink_2))
                     .child(p.clone()),
             );
         }
@@ -1487,7 +1574,7 @@ fn render_uninstall_section(
         .px(px(14.))
         .py(px(10.))
         .border_b_1()
-        .border_color(rgb(BORDER_SOFT))
+        .border_color(rgb(pal().border_soft))
         .items_center()
         .justify_between()
         .gap(px(12.))
@@ -1496,11 +1583,11 @@ fn render_uninstall_section(
                 .items_center()
                 .gap(px(8.))
                 .flex_shrink_0()
-                .child(Icon::new(IconName::Terminal).small().text_color(rgb(INK_2)))
+                .child(Icon::new(IconName::Terminal).small().text_color(rgb(pal().ink_2)))
                 .child(
                     div()
                         .text_size(px(FONT_UI_SM))
-                        .text_color(rgb(INK))
+                        .text_color(rgb(pal().ink))
                         .child("PATH 中的 mrecall 命令行工具"),
                 ),
         )
@@ -1512,7 +1599,7 @@ fn render_uninstall_section(
         .px(px(14.))
         .py(px(10.))
         .border_b_1()
-        .border_color(rgb(BORDER_SOFT))
+        .border_color(rgb(pal().border_soft))
         .items_center()
         .justify_between()
         .gap(px(12.))
@@ -1521,18 +1608,18 @@ fn render_uninstall_section(
                 .items_center()
                 .gap(px(8.))
                 .flex_shrink_0()
-                .child(Icon::new(IconName::Activity).small().text_color(rgb(INK_2)))
+                .child(Icon::new(IconName::Activity).small().text_color(rgb(pal().ink_2)))
                 .child(
                     div()
                         .text_size(px(FONT_UI_SM))
-                        .text_color(rgb(INK))
+                        .text_color(rgb(pal().ink))
                         .child("后台实时监听（Watch）"),
                 ),
         )
         .child(
             div()
                 .text_size(px(FONT_CAPTION))
-                .text_color(rgb(if watch_active { INK_2 } else { INK_MUTED }))
+                .text_color(rgb(if watch_active { pal().ink_2 } else { pal().ink_muted }))
                 .flex_shrink_0()
                 .child(if watch_active {
                     "实时监听将会停止"
@@ -1547,7 +1634,7 @@ fn render_uninstall_section(
         .px(px(14.))
         .py(px(10.))
         .border_b_1()
-        .border_color(rgb(BORDER_SOFT))
+        .border_color(rgb(pal().border_soft))
         .items_center()
         .justify_between()
         .gap(px(10.))
@@ -1566,9 +1653,9 @@ fn render_uninstall_section(
                 .font_family(MONO_FONT)
                 .text_size(px(FONT_MONO_META))
                 .text_color(rgb(if app.uninstall_purge_data {
-                    ROSE
+                    pal().rose
                 } else {
-                    INK_MUTED
+                    pal().ink_muted
                 }))
                 .child(if data_size > 0 {
                     format!("数据库 {}", format_bytes(data_size))
@@ -1589,7 +1676,7 @@ fn render_uninstall_section(
         .w_full()
         .px(px(14.))
         .py(px(11.))
-        .bg(rgb(BG_SOFT))
+        .bg(rgb(pal().bg_soft))
         .items_center()
         .justify_between()
         .gap(px(12.))
@@ -1601,9 +1688,9 @@ fn render_uninstall_section(
                 .text_size(px(FONT_CAPTION))
                 .line_height(px(16.))
                 .text_color(rgb(if app.uninstall_purge_data {
-                    ROSE
+                    pal().rose
                 } else {
-                    INK_MUTED
+                    pal().ink_muted
                 }))
                 .child(reassurance),
         )
@@ -1623,7 +1710,7 @@ fn render_uninstall_section(
     let mut content = v_flex()
         .w_full()
         .border_t_1()
-        .border_color(rgb(BORDER_SOFT))
+        .border_color(rgb(pal().border_soft))
         .child(agents_block)
         .child(cli_row)
         .child(watch_row)
@@ -1648,7 +1735,7 @@ fn render_uninstall_section(
                 .px(px(2.))
                 .text_size(px(FONT_CARD_TITLE))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(INK_FOCAL))
+                .text_color(rgb(pal().ink_focal))
                 .child("卸载"),
         )
         .child(
@@ -1686,7 +1773,7 @@ fn render_dev_inspector_card(
         .cursor_pointer()
         .rounded(px(8.))
         .p(px(4.))
-        .hover(|s| s.bg(rgb(BG_HOVER)))
+        .hover(|s| s.bg(rgb(pal().bg_hover)))
         .on_click(cx.listener(|this, _, _, cx| {
             this.dev_inspector_open = !this.dev_inspector_open;
             if this.dev_inspector_open {
@@ -1706,13 +1793,13 @@ fn render_dev_inspector_card(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK))
+                        .text_color(rgb(pal().ink))
                         .child("开发者透视（高级 · 底层引擎）"),
                 )
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child("L0/L1/L2 指标 · 只读 SQL · MCP 日志"),
                 ),
         )
@@ -1729,7 +1816,7 @@ fn render_dev_inspector_card(
                         IconName::ChevronDown
                     })
                     .small()
-                    .text_color(rgb(INK_MUTED)),
+                    .text_color(rgb(pal().ink_muted)),
                 ),
         );
 
@@ -1745,7 +1832,7 @@ fn render_dev_inspector_card(
         .pt(px(9.))
         .mt(px(6.))
         .border_t_1()
-        .border_color(rgb(BORDER_SOFT))
+        .border_color(rgb(pal().border_soft))
         .gap(px(9.))
         .child(
             h_flex().w_full().child(
@@ -1812,18 +1899,18 @@ fn render_dev_tiers(
         let mut w = tonal_well()
             .flex_1()
             .min_w(px(180.))
-            .bg(rgb(BG_WELL))
+            .bg(rgb(pal().bg_well))
             .gap(px(6.))
             .child(
                 h_flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(Icon::new(icon).xsmall().text_color(rgb(INK_2)))
+                    .child(Icon::new(icon).xsmall().text_color(rgb(pal().ink_2)))
                     .child(
                         div()
                             .text_size(px(FONT_UI_SM))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(INK))
+                            .text_color(rgb(pal().ink))
                             .child(title),
                     ),
             )
@@ -1832,13 +1919,13 @@ fn render_dev_tiers(
                     .font_family(MONO_FONT)
                     .text_size(px(FONT_CARD_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(INK))
+                    .text_color(rgb(pal().ink))
                     .child(metric),
             )
             .child(
                 div()
                     .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(INK_MUTED))
+                    .text_color(rgb(pal().ink_muted))
                     .child(sub),
             );
         if let Some(f) = footer {
@@ -1918,7 +2005,7 @@ fn render_dev_tiers(
     v_flex().w_full().pb(px(12.)).gap(px(8.)).child(grid).child(
         div()
             .text_size(px(FONT_CAPTION))
-            .text_color(rgb(INK_MUTED))
+            .text_color(rgb(pal().ink_muted))
             .child("来源：自动提炼 · 对话「记住」· MCP 沉淀"),
     )
 }
@@ -1991,17 +2078,17 @@ fn render_dev_sql(
             .id("sql-result-scroll")
             .w_full()
             .rounded(px(8.))
-            .bg(rgb(BG_CARD))
+            .bg(rgb(pal().bg_card))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(pal().border))
             .overflow_x_scrollbar();
 
         // Header row
         let mut head = h_flex()
             .w_full()
-            .bg(rgb(BG_WELL))
+            .bg(rgb(pal().bg_well))
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(pal().border))
             .px(px(10.))
             .py(px(6.))
             .gap(px(12.));
@@ -2013,7 +2100,7 @@ fn render_dev_sql(
                     .font_family(MONO_FONT)
                     .text_size(px(FONT_MONO_META))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(INK_2))
+                    .text_color(rgb(pal().ink_2))
                     .child(col.clone()),
             );
         }
@@ -2022,9 +2109,9 @@ fn render_dev_sql(
         for (r_idx, r) in res.rows.iter().enumerate() {
             let mut tr = h_flex()
                 .w_full()
-                .bg(rgb(if r_idx % 2 == 1 { BG_SOFT } else { BG_CARD }))
+                .bg(rgb(if r_idx % 2 == 1 { pal().bg_soft } else { pal().bg_card }))
                 .border_b_1()
-                .border_color(rgb(BORDER_SOFT))
+                .border_color(rgb(pal().border_soft))
                 .px(px(10.))
                 .py(px(5.))
                 .gap(px(12.));
@@ -2036,7 +2123,7 @@ fn render_dev_sql(
                         .truncate()
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_MONO_BODY))
-                        .text_color(rgb(INK))
+                        .text_color(rgb(pal().ink))
                         .child(val.clone()),
                 );
             }
@@ -2048,7 +2135,7 @@ fn render_dev_sql(
                 div()
                     .font_family(MONO_FONT)
                     .text_size(px(FONT_MONO_META))
-                    .text_color(rgb(INK_MUTED))
+                    .text_color(rgb(pal().ink_muted))
                     .child(format_sql_meta(res)),
             )
             .child(table);
@@ -2069,7 +2156,7 @@ fn render_dev_mcp(
             .child(
                 div()
                     .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(INK_MUTED))
+                    .text_color(rgb(pal().ink_muted))
                     .child("最近 MCP 工具调用记录（来自本地 SQLite）"),
             )
             .child(action_btn(
@@ -2088,11 +2175,11 @@ fn render_dev_mcp(
     if app.snapshot.mcp_traces.is_empty() {
         wrap = wrap.child(
             tonal_well()
-                .bg(rgb(BG_SOFT))
+                .bg(rgb(pal().bg_soft))
                 .child(
                     div()
                         .text_size(px(FONT_UI_SM))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child("暂无 MCP 调用记录。接入 Agent 并在会话中调用 memory_* 工具后将在此实时显示。"),
                 ),
         );
@@ -2103,22 +2190,22 @@ fn render_dev_mcp(
         .id("mcp-traces-scroll")
         .w_full()
         .rounded(px(8.))
-        .bg(rgb(BG_CARD))
+        .bg(rgb(pal().bg_card))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(pal().border))
         .overflow_x_scrollbar()
         .child(
             h_flex()
                 .w_full()
-                .bg(rgb(BG_WELL))
+                .bg(rgb(pal().bg_well))
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(pal().border))
                 .px(px(10.))
                 .py(px(6.))
                 .gap(px(10.))
                 .text_size(px(FONT_CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(INK_2))
+                .text_color(rgb(pal().ink_2))
                 .child(div().w(px(68.)).flex_shrink_0().child("时间"))
                 .child(div().w(px(110.)).flex_shrink_0().child("项目"))
                 .child(div().w(px(148.)).flex_shrink_0().child("Tool"))
@@ -2130,20 +2217,20 @@ fn render_dev_mcp(
         table = table.child(
             h_flex()
                 .w_full()
-                .bg(rgb(if idx % 2 == 1 { BG_SOFT } else { BG_CARD }))
+                .bg(rgb(if idx % 2 == 1 { pal().bg_soft } else { pal().bg_card }))
                 .border_b_1()
-                .border_color(rgb(BORDER_SOFT))
+                .border_color(rgb(pal().border_soft))
                 .px(px(10.))
                 .py(px(5.))
                 .gap(px(10.))
                 .font_family(MONO_FONT)
                 .text_size(px(FONT_MONO_META))
-                .text_color(rgb(if tr.is_error { ROSE } else { INK }))
+                .text_color(rgb(if tr.is_error { pal().rose } else { pal().ink }))
                 .child(
                     div()
                         .w(px(68.))
                         .flex_shrink_0()
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child(short_hhmmss(&tr.created_at)),
                 )
                 .child(
@@ -2166,14 +2253,14 @@ fn render_dev_mcp(
                         .flex_1()
                         .min_w(px(160.))
                         .truncate()
-                        .text_color(rgb(if tr.is_error { ROSE } else { INK_2 }))
+                        .text_color(rgb(if tr.is_error { pal().rose } else { pal().ink_2 }))
                         .child(format!("{} → {}", tr.args_json, tr.result_summary)),
                 )
                 .child(
                     div()
                         .w(px(58.))
                         .flex_shrink_0()
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child(format!("{}ms", tr.duration_ms)),
                 ),
         );

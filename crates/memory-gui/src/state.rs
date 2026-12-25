@@ -1145,15 +1145,26 @@ pub fn cache_channel_label(channel: &str) -> &'static str {
     }
 }
 
+/// Returns true when a detected agent has at least one active integration channel (MCP / Hook / Skill).
+pub fn is_agent_wired(a: &AgentConnectStatus) -> bool {
+    a.detected && (a.mcp_configured || a.hook_enabled || a.skill_installed)
+}
+
+/// Returns `(wired_count, detected_count)` with a single unified definition across Sidebar, Overview, and Tray.
+pub fn count_wired_agents(agents: &[AgentConnectStatus]) -> (usize, usize) {
+    let detected = agents.iter().filter(|a| a.detected).count();
+    let wired = agents.iter().filter(|a| is_agent_wired(a)).count();
+    (wired, detected)
+}
+
 /// Returns `(label, has_connected_agent, has_cached_l0_or_l1)`.
 pub fn overall_cache_readiness(
     agents: &[AgentConnectStatus],
     l0_cnt: usize,
     l1_cnt: usize,
 ) -> (&'static str, bool, bool) {
-    let connected = agents
-        .iter()
-        .any(|a| a.detected && (a.mcp_configured || a.hook_enabled || a.skill_installed));
+    let (wired, _) = count_wired_agents(agents);
+    let connected = wired > 0;
     let populated = l0_cnt > 0 || l1_cnt > 0;
     let label = if connected && populated {
         "多级缓存已生效"

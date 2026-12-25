@@ -19,14 +19,11 @@ use memory_core::{AutoOrganizeMode, MemoryRecord, TierHitStats};
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    format_relative_age, hit_rate_pct, organize_run_can_rollback, organize_run_summary,
-    overall_cache_readiness, ActiveView, OverviewStatsWindow, ProjectTab,
+    count_wired_agents, format_relative_age, hit_rate_pct, organize_run_can_rollback,
+    organize_run_summary, overall_cache_readiness, ActiveView, OverviewStatsWindow, ProjectTab,
 };
 use crate::theme::{
-    action_btn, agent_short_name, card_surface, pill, spinner_action_btn, status_dot, tonal_well,
-    BtnKind, PillTone, BG_SOFT, BORDER, BORDER_SOFT, BORDER_STRONG, DOT_IDLE, FONT_CAPTION,
-    FONT_CARD_TITLE, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM, INDIGO, INK, INK_2, INK_FOCAL,
-    INK_MUTED, MONO_FONT, OK_DOT, STAR_GOLD, TEAL,
+    pal, action_btn, agent_short_name, card_surface, pill, spinner_action_btn, status_dot, tonal_well, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM, MONO_FONT,
 };
 use crate::views::route_canvas;
 
@@ -106,18 +103,7 @@ pub fn render_overview_view(
     } else {
         PillTone::Ochre
     };
-    let detected_cnt = app
-        .snapshot
-        .connect_agents
-        .iter()
-        .filter(|a| a.detected)
-        .count();
-    let wired_cnt = app
-        .snapshot
-        .connect_agents
-        .iter()
-        .filter(|a| a.detected && (a.mcp_configured || a.hook_enabled || a.skill_installed))
-        .count();
+    let (wired_cnt, detected_cnt) = count_wired_agents(&app.snapshot.connect_agents);
 
     let primary_cta = if !has_connected {
         action_btn(
@@ -153,9 +139,9 @@ pub fn render_overview_view(
         .h(px(56.))
         .flex_shrink_0()
         .px(px(18.))
-        .bg(rgb(BG_SOFT))
+        .bg(rgb(pal().bg_soft))
         .border_b_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(pal().border))
         .items_center()
         .justify_between()
         .gap(px(12.))
@@ -168,7 +154,7 @@ pub fn render_overview_view(
                     div()
                         .text_size(px(FONT_PAGE_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK_FOCAL))
+                        .text_color(rgb(pal().ink_focal))
                         .flex_shrink_0()
                         .child("实时总览"),
                 )
@@ -317,13 +303,13 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
         .accessibility_label("近 7 天调用与命中趋势")
         .x(|d: &DailyRow| d.day.clone())
         .y(|d: &DailyRow| d.calls)
-        .stroke(Hsla::from(rgb(INDIGO)))
-        .fill(rgba(0x4f46e524))
+        .stroke(Hsla::from(rgb(pal().indigo)))
+        .fill(rgba(pal().area_fill_1_rgba))
         .name("调用")
         .natural()
         .y(|d: &DailyRow| d.hits)
-        .stroke(Hsla::from(rgb(TEAL)))
-        .fill(rgba(0x0f766e22))
+        .stroke(Hsla::from(rgb(pal().teal)))
+        .fill(rgba(pal().area_fill_2_rgba))
         .name("命中")
         .natural()
         .x_axis(true)
@@ -351,7 +337,7 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
                     div()
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK_FOCAL))
+                        .text_color(rgb(pal().ink_focal))
                         .child("近 7 天调用与命中趋势"),
                 )
                 .child(
@@ -361,19 +347,19 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
                         .flex_shrink_0()
                         .text_size(px(FONT_MONO_META))
                         .font_family(MONO_FONT)
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child(
                             h_flex()
                                 .items_center()
                                 .gap(px(4.))
-                                .child(status_dot(INDIGO))
+                                .child(status_dot(pal().indigo))
                                 .child(format!("调用 {total_calls}")),
                         )
                         .child(
                             h_flex()
                                 .items_center()
                                 .gap(px(4.))
-                                .child(status_dot(TEAL))
+                                .child(status_dot(pal().teal))
                                 .child(if total_calls > 0 {
                                     format!("命中 {total_hits} ({rate}%)")
                                 } else {
@@ -386,7 +372,7 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
 }
 
 fn render_agent_bar_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElement {
-    let palette = [INDIGO, TEAL, 0x0369a1, 0x7c3aed, 0xb45309, BORDER_STRONG];
+    let palette = pal().bar_palette;
     let bars: Vec<AgentBarRow> = app
         .snapshot
         .cache_telemetry
@@ -420,7 +406,7 @@ fn render_agent_bar_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElement
 
     let body: AnyElement = if bars.is_empty() {
         tonal_well()
-            .bg(rgb(BG_SOFT))
+            .bg(rgb(pal().bg_soft))
             .w_full()
             .h(px(176.))
             .items_center()
@@ -428,7 +414,7 @@ fn render_agent_bar_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElement
             .child(
                 div()
                     .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(INK_MUTED))
+                    .text_color(rgb(pal().ink_muted))
                     .child("暂无 Agent 调用数据 — 接入后将自动按来源对比。"),
             )
             .into_any_element()
@@ -474,13 +460,13 @@ fn render_agent_bar_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElement
                     div()
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK_FOCAL))
+                        .text_color(rgb(pal().ink_focal))
                         .child("各 Agent 调用与命中对比"),
                 )
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child(if is_7d { "近 7 天" } else { "全部累计" }),
                 ),
         )
@@ -515,7 +501,7 @@ fn render_tier_donut_card(
             hits: l0_h,
             calls: l0_c,
             inv: format!("{l0_cnt} 简报"),
-            color: INDIGO,
+            color: pal().indigo,
         },
         TierSlice {
             label: "L1 索引卡".into(),
@@ -523,7 +509,7 @@ fn render_tier_donut_card(
             hits: l1_h,
             calls: l1_c,
             inv: format!("{l1_cnt} 条"),
-            color: TEAL,
+            color: pal().teal,
         },
         TierSlice {
             label: "L2 事件库".into(),
@@ -531,13 +517,13 @@ fn render_tier_donut_card(
             hits: l2_h,
             calls: l2_c,
             inv: format!("{} 会话", app.snapshot.overview.total_sessions),
-            color: BORDER_STRONG,
+            color: pal().border_strong,
         },
     ];
 
     let body: AnyElement = if total_hits <= 0 {
         tonal_well()
-            .bg(rgb(BG_SOFT))
+            .bg(rgb(pal().bg_soft))
             .w_full()
             .h(px(172.))
             .items_center()
@@ -545,7 +531,7 @@ fn render_tier_donut_card(
             .child(
                 div()
                     .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(INK_MUTED))
+                    .text_color(rgb(pal().ink_muted))
                     .child("暂无命中分布 — 产生缓存读取后自动绘出占比。"),
             )
             .into_any_element()
@@ -592,7 +578,7 @@ fn render_tier_donut_card(
                                         div()
                                             .text_size(px(FONT_UI_SM))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(INK))
+                                            .text_color(rgb(pal().ink))
                                             .child(s.label.clone()),
                                     ),
                             )
@@ -601,7 +587,7 @@ fn render_tier_donut_card(
                                     .font_family(MONO_FONT)
                                     .text_size(px(FONT_MONO_META))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(INK_2))
+                                    .text_color(rgb(pal().ink_2))
                                     .child(share),
                             ),
                     )
@@ -610,7 +596,7 @@ fn render_tier_donut_card(
                             .pl(px(13.))
                             .font_family(MONO_FONT)
                             .text_size(px(FONT_MONO_META))
-                            .text_color(rgb(INK_MUTED))
+                            .text_color(rgb(pal().ink_muted))
                             .child(format!("{} · 命中率 {pct}", s.inv)),
                     ),
             );
@@ -640,14 +626,14 @@ fn render_tier_donut_card(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK_FOCAL))
+                        .text_color(rgb(pal().ink_focal))
                         .child("L0 / L1 / L2 缓存层级占比"),
                 )
                 .child(
                     div()
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_MONO_META))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child(format!("共 {total_hits} 次命中")),
                 ),
         )
@@ -662,7 +648,7 @@ fn render_flow_sankey_card(
     let flows = &app.snapshot.cache_telemetry.tier_agent_flows;
     let body: AnyElement = if flows.is_empty() {
         tonal_well()
-            .bg(rgb(BG_SOFT))
+            .bg(rgb(pal().bg_soft))
             .w_full()
             .h(px(172.))
             .items_center()
@@ -670,7 +656,7 @@ fn render_flow_sankey_card(
             .child(
                 div()
                     .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(INK_MUTED))
+                    .text_color(rgb(pal().ink_muted))
                     .child("暂无流向数据 — 产生跨层级读写后绘出完整路径。"),
             )
             .into_any_element()
@@ -678,19 +664,19 @@ fn render_flow_sankey_card(
         let mut nodes = vec![
             FlowNode {
                 label: "L2 原文".into(),
-                color: BORDER_STRONG,
+                color: pal().border_strong,
             },
             FlowNode {
                 label: "L1 索引".into(),
-                color: TEAL,
+                color: pal().teal,
             },
             FlowNode {
                 label: "L0 热缓存".into(),
-                color: INDIGO,
+                color: pal().indigo,
             },
         ];
         let mut agent_idx: BTreeMap<String, usize> = BTreeMap::new();
-        let palette = [0x0369a1, 0x059669, 0x7c3aed, 0xb45309, 0xbe123c, 0x475569];
+        let palette = pal().bar_palette;
         for e in flows.iter().take(12) {
             if !agent_idx.contains_key(&e.agent) {
                 let idx = nodes.len();
@@ -769,13 +755,13 @@ fn render_flow_sankey_card(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK_FOCAL))
+                        .text_color(rgb(pal().ink_focal))
                         .child("记忆流向（L2 → L1 → L0 → Agent）"),
                 )
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child("开方缩放"),
                 ),
         )
@@ -797,11 +783,11 @@ fn render_compact_agent_matrix(
         let skill = st.map(|s| s.skill_installed).unwrap_or(false);
         let wired = detected && (mcp || hook || skill);
         let dot_col = if wired {
-            OK_DOT
+            pal().ok_dot
         } else if detected {
-            STAR_GOLD
+            pal().star_gold
         } else {
-            DOT_IDLE
+            pal().dot_idle
         };
 
         let mut tags = h_flex().flex_1().min_w_0().items_center().gap(px(4.)).flex_wrap();
@@ -818,14 +804,14 @@ fn render_compact_agent_matrix(
             tags = tags.child(
                 div()
                     .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(INK_MUTED))
+                    .text_color(rgb(pal().ink_muted))
                     .child("未接入"),
             );
         } else if !detected {
             tags = tags.child(
                 div()
                     .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(INK_MUTED))
+                    .text_color(rgb(pal().ink_muted))
                     .child("未检测"),
             );
         }
@@ -833,7 +819,7 @@ fn render_compact_agent_matrix(
         let trailing: AnyElement = if wired {
             div()
                 .text_size(px(FONT_CAPTION))
-                .text_color(rgb(INK_MUTED))
+                .text_color(rgb(pal().ink_muted))
                 .flex_shrink_0()
                 .child("已生效")
                 .into_any_element()
@@ -862,7 +848,7 @@ fn render_compact_agent_matrix(
             .items_center()
             .gap(px(8.));
         if idx > 0 {
-            r = r.border_t_1().border_color(rgb(BORDER_SOFT));
+            r = r.border_t_1().border_color(rgb(pal().border_soft));
         }
         rows = rows.child(
             r.child(
@@ -877,7 +863,7 @@ fn render_compact_agent_matrix(
                             .truncate()
                             .text_size(px(FONT_UI_SM))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(if detected { INK } else { INK_MUTED }))
+                            .text_color(rgb(if detected { pal().ink } else { pal().ink_muted }))
                             .child(agent_short_name(agent_id)),
                     ),
             )
@@ -903,13 +889,13 @@ fn render_compact_agent_matrix(
                             div()
                                 .text_size(px(FONT_CARD_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(INK_FOCAL))
+                                .text_color(rgb(pal().ink_focal))
                                 .child("Agent 生效通路"),
                         )
                         .child(
                             div()
                                 .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(INK_MUTED))
+                                .text_color(rgb(pal().ink_muted))
                                 .child(format!("已接 {wired_cnt}/{detected_cnt}")),
                         ),
                 )
@@ -946,13 +932,13 @@ fn render_auto_engine_strip(
     if runs.is_empty() {
         list = list.child(
             tonal_well()
-                .bg(rgb(BG_SOFT))
+                .bg(rgb(pal().bg_soft))
                 .p(px(10.))
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .line_height(px(17.))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child("暂无自动更新记录。达到增量阈值后，后台会自动提炼并淘汰过时记忆。"),
                 ),
         );
@@ -971,7 +957,7 @@ fn render_auto_engine_strip(
                 .justify_between()
                 .gap(px(8.));
             if idx > 0 {
-                r = r.border_t_1().border_color(rgb(BORDER_SOFT));
+                r = r.border_t_1().border_color(rgb(pal().border_soft));
             }
             list = list.child(
                 r.child(
@@ -988,14 +974,14 @@ fn render_auto_engine_strip(
                                         .font_family(MONO_FONT)
                                         .text_size(px(FONT_MONO_META))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(INK))
+                                        .text_color(rgb(pal().ink))
                                         .truncate()
                                         .child(run.project.clone()),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(FONT_CAPTION))
-                                        .text_color(rgb(INK_MUTED))
+                                        .text_color(rgb(pal().ink_muted))
                                         .flex_shrink_0()
                                         .child(format_relative_age(run.created_epoch, now_epoch)),
                                 ),
@@ -1004,7 +990,7 @@ fn render_auto_engine_strip(
                             div()
                                 .truncate()
                                 .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(INK_2))
+                                .text_color(rgb(pal().ink_2))
                                 .child(organize_run_summary(run)),
                         ),
                 )
@@ -1056,7 +1042,7 @@ fn render_auto_engine_strip(
                             div()
                                 .text_size(px(FONT_CARD_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(INK_FOCAL))
+                                .text_color(rgb(pal().ink_focal))
                                 .child("后台自治动态"),
                         )
                         .child(pill(mode_label.0, mode_label.1)),
@@ -1068,7 +1054,7 @@ fn render_auto_engine_strip(
                 .w_full()
                 .pt(px(8.))
                 .border_t_1()
-                .border_color(rgb(BORDER_SOFT))
+                .border_color(rgb(pal().border_soft))
                 .items_center()
                 .justify_between()
                 .child(action_btn(

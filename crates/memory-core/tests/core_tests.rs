@@ -3780,4 +3780,45 @@ fn cache_telemetry_daily_flows_write_exclusion_and_bulk_legacy_resolve() {
     assert_eq!(count, 1);
     assert_eq!(memory_core::get_memory(&db, &conflict.id).unwrap().unwrap().status, "active");
     assert_eq!(memory_core::get_memory(&db, &old.id).unwrap().unwrap().status, "stale");
+
+    // Verify 24h hourly buckets and write/read separation
+    let cur_hour_start = (now_epoch / 3600) * 3600;
+    db.record_cache_event_at(
+        &NewCacheEvent {
+            tier: "l1".into(),
+            channel: "mcp".into(),
+            agent: "opencode".into(),
+            project: "mr".into(),
+            session_id: "sess-prev".into(),
+            session_title: "Prev Hour".into(),
+            operation: "read".into(),
+            action: "context".into(),
+            hit: true,
+            items_returned: 2,
+            tokens_served: 140,
+            latency_ms: 8,
+            detail: "ok".into(),
+        },
+        &now_iso,
+        cur_hour_start - 1800,
+    )
+    .unwrap();
+    let s2 = db.cache_telemetry_summary(None, 20).unwrap();
+    assert_eq!(s2.hourly_24h.len(), 24);
+    let prev_bucket = &s2.hourly_24h[22];
+    assert_eq!(prev_bucket.read_calls, 1);
+    assert_eq!(prev_bucket.hits, 1);
+    assert_eq!(prev_bucket.tokens_served, 140);
+    assert_eq!(prev_bucket.top_tier, "l1");
+    assert_eq!(prev_bucket.top_agent, "opencode");
+    assert!(prev_bucket.latest_event_id.is_some());
+
+    // Backwards-compatible UiPreferences deserialization
+    let legacy_ui: memory_core::UiPreferences =
+        serde_json::from_str(r#"{"theme":"nordic-mist"}"#).unwrap();
+    assert_eq!(legacy_ui.theme, "nordic-mist");
+    assert!(legacy_ui.minimize_to_tray);
+    let default_ui = memory_core::UiPreferences::default();
+    assert_eq!(default_ui.theme, "system");
+    assert!(default_ui.minimize_to_tray);
 }

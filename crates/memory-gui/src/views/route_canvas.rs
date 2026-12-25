@@ -8,20 +8,17 @@ use std::f32::consts::PI;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{h_flex, v_flex, Icon};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use memory_core::{truncate_chars, CacheEventRecord, MemoryRecord};
+use memory_core::{truncate_chars, CacheEventRecord, HourlyCacheBucket, MemoryRecord};
 
 use crate::app::MemoryRecallApp;
 use crate::state::{cache_channel_label, cache_tier_label, short_hhmm};
 use crate::theme::{
-    action_btn, agent_short_name, card_surface, pill, status_dot, BtnKind, PillTone, BG_CARD,
-    BG_HOVER, BG_SOFT, BG_WELL, BORDER, BORDER_SELECTED, BORDER_SOFT, BORDER_STRONG, DOT_IDLE,
-    FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, INDIGO, INDIGO_ACTIVE,
-    INDIGO_BORDER, INDIGO_SOFT, INDIGO_WASH, INK, INK_2, INK_FOCAL, INK_MUTED, MONO_FONT, OK,
-    OK_DOT, TEAL, TEAL_BORDER, TEAL_SOFT,
+    action_btn, agent_short_name, brand_mark, card_surface, pal, pill, status_dot, BtnKind,
+    PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
 };
 
 const CANVAS_H: f32 = 242.0;
@@ -60,10 +57,26 @@ pub fn render_route_canvas(
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let recent = &app.snapshot.cache_telemetry.recent_events;
+    let hourly = &app.snapshot.cache_telemetry.hourly_24h;
+    let scrub_bucket: Option<(usize, &HourlyCacheBucket)> = app
+        .route_scrub_hour
+        .and_then(|idx| hourly.get(idx).map(|b| (idx, b)));
+    let filtered_events: Vec<&CacheEventRecord> = match scrub_bucket {
+        Some((_, b)) => recent
+            .iter()
+            .filter(|e| e.created_epoch >= b.start_epoch && e.created_epoch < b.end_epoch)
+            .collect(),
+        None => recent.iter().collect(),
+    };
     let active_ev: Option<&CacheEventRecord> = app
         .route_focus_event_id
-        .and_then(|fid| recent.iter().find(|e| e.id == fid))
-        .or_else(|| recent.first());
+        .and_then(|fid| filtered_events.iter().copied().find(|e| e.id == fid))
+        .or_else(|| {
+            scrub_bucket
+                .and_then(|(_, b)| b.latest_event_id)
+                .and_then(|lid| filtered_events.iter().copied().find(|e| e.id == lid))
+        })
+        .or_else(|| filtered_events.first().copied());
 
     let agents = build_agent_slots(app, active_ev);
     let tier_counts = [
@@ -75,25 +88,25 @@ pub fn render_route_canvas(
                 active_l0_all.len(),
                 active_l0_all.iter().map(|m| m.token_estimate).sum::<i64>()
             ),
-            INDIGO,
-            INDIGO_SOFT,
-            INDIGO_BORDER,
+            pal().indigo,
+            pal().indigo_soft,
+            pal().indigo_border,
         ),
         (
             "l1",
             "L1 索引卡",
             format!("{} 条生效", active_l1_all.len()),
-            TEAL,
-            TEAL_SOFT,
-            TEAL_BORDER,
+            pal().teal,
+            pal().teal_soft,
+            pal().teal_border,
         ),
         (
             "l2",
             "L2 事件库",
             format!("{} 段会话", app.snapshot.overview.total_sessions),
-            INK_2,
-            BG_WELL,
-            BORDER,
+            pal().ink_2,
+            pal().bg_well,
+            pal().border,
         ),
     ];
 
@@ -109,9 +122,9 @@ pub fn render_route_canvas(
         };
         let is_write = ev.operation == "write" || ev.operation == "sync";
         let color_hex = match tier_idx {
-            0 => INDIGO,
-            1 => TEAL,
-            _ => INK_2,
+            0 => pal().indigo,
+            1 => pal().teal,
+            _ => pal().ink_2,
         };
         let badge_text = if is_write {
             if ev.items_returned > 0 {
@@ -183,17 +196,21 @@ pub fn render_route_canvas(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK_FOCAL))
+                        .text_color(rgb(pal().ink_focal))
                         .flex_shrink_0()
                         .child("实时记忆路由"),
                 )
                 .child(pill(
-                    if active_ev.is_some() {
-                        "实时流转"
+                    if let Some((_, b)) = scrub_bucket {
+                        format!("回放 {}", b.hour_label)
+                    } else if active_ev.is_some() {
+                        "实时流转".to_string()
                     } else {
-                        "待机监听"
+                        "待机监听".to_string()
                     },
-                    if active_ev.is_some() {
+                    if scrub_bucket.is_some() {
+                        PillTone::Accent
+                    } else if active_ev.is_some() {
                         PillTone::Ok
                     } else {
                         PillTone::Neutral
@@ -205,7 +222,7 @@ pub fn render_route_canvas(
                             .min_w_0()
                             .truncate()
                             .text_size(px(FONT_CAPTION))
-                            .text_color(rgb(INK_MUTED))
+                            .text_color(rgb(pal().ink_muted))
                             .child(active_summary.clone()),
                     )
                 }),
@@ -215,6 +232,19 @@ pub fn render_route_canvas(
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(4.))
+                .when(scrub_bucket.is_some(), |el| {
+                    el.child(action_btn(
+                        "rc-back-live-top",
+                        "回到实时",
+                        BtnKind::Secondary,
+                        None,
+                        true,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.set_route_scrub_hour(None, cx);
+                        }),
+                    ))
+                })
                 .when_some(
                     active_ev.filter(|e| !e.session_id.is_empty()).cloned(),
                     |el, ev| {
@@ -347,13 +377,13 @@ pub fn render_route_canvas(
             .map(|f| f.agent_idx == idx)
             .unwrap_or(false);
         let dot_col = if is_active {
-            OK_DOT
+            pal().ok_dot
         } else if slot.wired {
-            INDIGO
+            pal().indigo
         } else if slot.detected {
-            BORDER_STRONG
+            pal().border_strong
         } else {
-            DOT_IDLE
+            pal().dot_idle
         };
         let sub_text = if !slot.session_title.is_empty() {
             truncate_chars(&slot.session_title, if compact { 10 } else { 15 })
@@ -371,19 +401,19 @@ pub fn render_route_canvas(
             .px(px(9.))
             .py(px(5.))
             .rounded(px(8.))
-            .bg(rgb(if is_active { INDIGO_WASH } else { BG_CARD }))
+            .bg(rgb(if is_active { pal().indigo_wash } else { pal().bg_card }))
             .border_1()
             .border_color(rgb(if is_active {
-                BORDER_SELECTED
+                pal().border_selected
             } else {
-                BORDER_SOFT
+                pal().border_soft
             }))
             .flex()
             .flex_col()
             .gap(px(1.))
             .when(!sid_jump.is_empty(), |el| {
                 el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                    .hover(|s| s.bg(rgb(pal().bg_hover)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.jump_to_session_event(sid_jump.clone(), None, cx);
                     }))
@@ -405,9 +435,9 @@ pub fn render_route_canvas(
                                 FontWeight::MEDIUM
                             })
                             .text_color(rgb(if slot.detected || slot.wired {
-                                INK_FOCAL
+                                pal().ink_focal
                             } else {
-                                INK_MUTED
+                                pal().ink_muted
                             }))
                             .child(agent_short_name(&slot.agent_id)),
                     ),
@@ -417,7 +447,7 @@ pub fn render_route_canvas(
                     .pl(px(13.))
                     .truncate()
                     .text_size(px(FONT_MONO_META))
-                    .text_color(rgb(INK_MUTED))
+                    .text_color(rgb(pal().ink_muted))
                     .child(sub_text),
             );
         left_col = left_col.child(node);
@@ -431,7 +461,7 @@ pub fn render_route_canvas(
     let hub_badge_color = active_flight
         .as_ref()
         .map(|f| f.color_hex)
-        .unwrap_or(INK_MUTED);
+        .unwrap_or(pal().ink_muted);
     let hub_col = v_flex()
         .flex_1()
         .h_full()
@@ -443,39 +473,32 @@ pub fn render_route_canvas(
                 .size(px(HUB_RADIUS * 2.0))
                 .rounded_full()
                 .bg(rgb(if active_flight.is_some() {
-                    INDIGO
+                    pal().indigo_soft
                 } else {
-                    BG_WELL
+                    pal().bg_well
                 }))
                 .border_1()
                 .border_color(rgb(if active_flight.is_some() {
-                    INDIGO_ACTIVE
+                    pal().indigo_border
                 } else {
-                    BORDER
+                    pal().border
                 }))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(
-                    Icon::new(IconName::Layers)
-                        .text_color(rgb(if active_flight.is_some() {
-                            BG_CARD
-                        } else {
-                            INK_MUTED
-                        })),
-                ),
+                .child(brand_mark(28.)),
         )
         .child(
             div()
                 .px(px(8.))
                 .py(px(2.))
                 .rounded_full()
-                .bg(rgb(BG_CARD))
+                .bg(rgb(pal().bg_card))
                 .border_1()
                 .border_color(rgb(if active_flight.is_some() {
-                    BORDER_SELECTED
+                    pal().border_selected
                 } else {
-                    BORDER_SOFT
+                    pal().border_soft
                 }))
                 .font_family(MONO_FONT)
                 .text_size(px(FONT_MONO_META))
@@ -502,22 +525,22 @@ pub fn render_route_canvas(
                 .px(px(10.))
                 .py(px(8.))
                 .rounded(px(8.))
-                .bg(rgb(if is_active { *tint_bg } else { BG_CARD }))
+                .bg(rgb(if is_active { *tint_bg } else { pal().bg_card }))
                 .border_1()
-                .border_color(rgb(if is_active { *tint_brd } else { BORDER_SOFT }))
+                .border_color(rgb(if is_active { *tint_brd } else { pal().border_soft }))
                 .gap(px(2.))
                 .child(
                     div()
                         .text_size(px(FONT_UI_SM))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if is_active { *fg } else { INK }))
+                        .text_color(rgb(if is_active { *fg } else { pal().ink }))
                         .child(*label),
                 )
                 .child(
                     div()
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_MONO_META))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .truncate()
                         .child(sub.clone()),
                 ),
@@ -529,7 +552,7 @@ pub fn render_route_canvas(
         .w_full()
         .h(px(CANVAS_H))
         .rounded(px(10.))
-        .bg(rgb(BG_SOFT))
+        .bg(rgb(pal().bg_soft))
         .overflow_hidden()
         .child(tracks_canvas)
         .child(magpie_layer)
@@ -547,13 +570,13 @@ pub fn render_route_canvas(
         );
 
     // Clickable live-hop ticker strip (select any recent flight to inspect & animate)
-    let hop_items: Vec<CacheEventRecord> = recent.iter().take(4).cloned().collect();
+    let hop_items: Vec<CacheEventRecord> = filtered_events.iter().take(4).map(|e| (*e).clone()).collect();
     let active_id = active_ev.map(|e| e.id);
     let mut ticker = h_flex()
         .w_full()
         .pt(px(8.))
         .border_t_1()
-        .border_color(rgb(BORDER_SOFT))
+        .border_color(rgb(pal().border_soft))
         .items_center()
         .gap(px(6.))
         .flex_wrap();
@@ -561,16 +584,24 @@ pub fn render_route_canvas(
         ticker = ticker.child(
             div()
                 .text_size(px(FONT_CAPTION))
-                .text_color(rgb(INK_MUTED))
-                .child("接通任一 Agent 后，喜鹊会实时往返展示「Agent / 会话 ↔ L0 / L1 / L2」的读写轨迹。"),
+                .text_color(rgb(pal().ink_muted))
+                .child(if let Some((_, b)) = scrub_bucket {
+                    format!("{} 时段暂无缓存流转记录 — 点击其他柱状条或「回到实时」。", b.hour_label)
+                } else {
+                    "接通任一 Agent 后，喜鹊会实时往返展示「Agent / 会话 ↔ L0 / L1 / L2」的读写轨迹。".to_string()
+                }),
         );
     } else {
         ticker = ticker.child(
             div()
                 .text_size(px(FONT_CAPTION))
-                .text_color(rgb(INK_MUTED))
+                .text_color(rgb(pal().ink_muted))
                 .flex_shrink_0()
-                .child("最近流转："),
+                .child(if let Some((_, b)) = scrub_bucket {
+                    format!("{} 流转：", b.hour_label)
+                } else {
+                    "最近流转：".to_string()
+                }),
         );
         for ev in hop_items {
             let selected = active_id == Some(ev.id);
@@ -591,36 +622,36 @@ pub fn render_route_canvas(
                     .px(px(8.))
                     .py(px(3.))
                     .rounded_full()
-                    .bg(rgb(if selected { INDIGO_SOFT } else { BG_WELL }))
+                    .bg(rgb(if selected { pal().indigo_soft } else { pal().bg_well }))
                     .border_1()
                     .border_color(rgb(if selected {
-                        INDIGO_BORDER
+                        pal().indigo_border
                     } else {
-                        BORDER_SOFT
+                        pal().border_soft
                     }))
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(5.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                    .hover(|s| s.bg(rgb(pal().bg_hover)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.route_focus_event_id = Some(eid);
                         this.route_replay_enabled = true;
                         cx.notify();
                     }))
                     .child(status_dot(if is_w {
-                        INDIGO
+                        pal().indigo
                     } else if ev.hit {
-                        OK_DOT
+                        pal().ok_dot
                     } else {
-                        DOT_IDLE
+                        pal().dot_idle
                     }))
                     .child(
                         div()
                             .font_family(MONO_FONT)
                             .text_size(px(FONT_MONO_META))
-                            .text_color(rgb(if selected { INDIGO_ACTIVE } else { INK_2 }))
+                            .text_color(rgb(if selected { pal().indigo_active } else { pal().ink_2 }))
                             .whitespace_nowrap()
                             .child(label),
                     ),
@@ -628,14 +659,180 @@ pub fn render_route_canvas(
         }
     }
 
-    let _ = OK;
+    let scrubber = render_24h_scrubber(app, hourly, scrub_bucket, cx);
+
     card_surface()
         .w_full()
         .p(px(14.))
         .gap(px(10.))
         .child(header)
         .child(stage)
+        .child(scrubber)
         .child(ticker)
+}
+
+fn render_24h_scrubber(
+    _app: &MemoryRecallApp,
+    hourly: &[HourlyCacheBucket],
+    scrub_bucket: Option<(usize, &HourlyCacheBucket)>,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let total_24h_reads: i64 = hourly.iter().map(|b| b.read_calls).sum();
+    let max_activity = hourly
+        .iter()
+        .map(|b| b.read_calls + b.writes)
+        .max()
+        .unwrap_or(0)
+        .max(1);
+
+    let summary_text = if let Some((_, b)) = scrub_bucket {
+        if b.read_calls == 0 && b.writes == 0 {
+            format!("{} · 无读写事件", b.hour_label)
+        } else {
+            let ag = if b.top_agent.is_empty() {
+                String::new()
+            } else {
+                format!(" · 主力 {}", agent_short_name(&b.top_agent))
+            };
+            format!(
+                "{} · {} 读 / {} 命中 · {} 写{ag}",
+                b.hour_label, b.read_calls, b.hits, b.writes
+            )
+        }
+    } else {
+        format!("近 24h 共 {total_24h_reads} 次读 · 点击时段回放")
+    };
+
+    let mut bars = h_flex().w_full().h(px(36.)).items_end().gap(px(3.));
+    for (idx, b) in hourly.iter().enumerate() {
+        let activity = b.read_calls + b.writes;
+        let is_active = scrub_bucket.map(|(si, _)| si == idx).unwrap_or(false);
+        let bar_h = if activity <= 0 {
+            3.0
+        } else {
+            6.0 + ((activity as f32 / max_activity as f32) * 26.0).round()
+        };
+        let bar_col = if activity <= 0 {
+            pal().border
+        } else if b.read_calls == 0 && b.writes > 0 {
+            pal().indigo_border
+        } else {
+            match b.top_tier.as_str() {
+                "l0" => pal().indigo,
+                "l1" => pal().teal,
+                _ => pal().ink_2,
+            }
+        };
+
+        bars = bars.child(
+            div()
+                .id(SharedString::from(format!("rc-hr-{idx}")))
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .px(px(1.))
+                .pt(px(2.))
+                .pb(px(1.))
+                .rounded(px(4.))
+                .bg(if is_active {
+                    rgb(pal().indigo_wash).into()
+                } else {
+                    gpui::transparent_black()
+                })
+                .border_1()
+                .border_color(if is_active {
+                    rgb(pal().indigo_border).into()
+                } else {
+                    gpui::transparent_black()
+                })
+                .flex()
+                .items_end()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(pal().bg_hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let next = if this.route_scrub_hour == Some(idx) {
+                        None
+                    } else {
+                        Some(idx)
+                    };
+                    this.set_route_scrub_hour(next, cx);
+                }))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(bar_h))
+                        .rounded(px(2.))
+                        .bg(rgb(bar_col)),
+                ),
+        );
+    }
+
+    let axis = h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .font_family(MONO_FONT)
+        .text_size(px(FONT_MONO_META))
+        .text_color(rgb(pal().ink_muted))
+        .child("-24h")
+        .child("-18h")
+        .child("-12h")
+        .child("-6h")
+        .child("现在");
+
+    v_flex()
+        .w_full()
+        .gap(px(5.))
+        .pt(px(6.))
+        .border_t_1()
+        .border_color(rgb(pal().border_soft))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .flex_wrap()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(pal().ink_2))
+                                .child("24h 命中时间轴"),
+                        )
+                        .child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_size(px(FONT_MONO_META))
+                                .text_color(rgb(if scrub_bucket.is_some() {
+                                    pal().indigo_active
+                                } else {
+                                    pal().ink_muted
+                                }))
+                                .child(summary_text),
+                        ),
+                )
+                .when(scrub_bucket.is_some(), |el| {
+                    el.child(action_btn(
+                        "rc-back-live-bar",
+                        "回到实时",
+                        BtnKind::Ghost,
+                        None,
+                        true,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.set_route_scrub_hour(None, cx);
+                        }),
+                    ))
+                }),
+        )
+        .child(bars)
+        .child(axis)
 }
 
 fn build_agent_slots(app: &MemoryRecallApp, active_ev: Option<&CacheEventRecord>) -> Vec<AgentSlot> {
@@ -749,7 +946,7 @@ fn paint_route_tracks(
     let hub_x = (left_x + right_x) * 0.5;
     let hub_y = bounds.origin.y.as_f32() + bounds.size.height.as_f32() * 0.5 - 10.0;
 
-    let muted_stroke: Hsla = rgb(BORDER).into();
+    let muted_stroke: Hsla = rgb(pal().border).into();
     let muted_alpha = Hsla {
         a: 0.72,
         ..muted_stroke
@@ -794,7 +991,7 @@ fn paint_route_tracks(
         let accent: Hsla = rgb(if f.hit || f.is_write {
             f.color_hex
         } else {
-            DOT_IDLE
+            pal().dot_idle
         })
         .into();
 
@@ -870,7 +1067,7 @@ fn paint_magpie_and_packet(
     let accent: Hsla = rgb(if f.hit || f.is_write {
         f.color_hex
     } else {
-        DOT_IDLE
+        pal().dot_idle
     })
     .into();
     let halo = Hsla { a: 0.22, ..accent };
@@ -908,7 +1105,7 @@ fn paint_magpie_and_packet(
     body.line_to(xf(10.5, 1.4));    // throat
     body.close();
     if let Ok(path) = body.build() {
-        window.paint_path(path, Hsla::from(rgb(INK_FOCAL)));
+        window.paint_path(path, Hsla::from(rgb(pal().magpie_body)));
     }
 
     // 2. Animated flapping upper wing with crisp splayed contour
@@ -919,7 +1116,7 @@ fn paint_magpie_and_packet(
     wing_top.line_to(xf(-5.2, -1.4));
     wing_top.close();
     if let Ok(path) = wing_top.build() {
-        window.paint_path(path, Hsla::from(rgb(INK_FOCAL)));
+        window.paint_path(path, Hsla::from(rgb(pal().magpie_body)));
     }
 
     // 3. Signature white belly / shoulder patch of a magpie
@@ -930,7 +1127,7 @@ fn paint_magpie_and_packet(
     patch.line_to(xf(5.0, 3.9));
     patch.close();
     if let Ok(path) = patch.build() {
-        window.paint_path(path, Hsla::from(rgb(BG_CARD)));
+        window.paint_path(path, Hsla::from(rgb(pal().magpie_patch)));
     }
 
     // 4. Semantic accent beak & wingtip flash carrying the cache tier color

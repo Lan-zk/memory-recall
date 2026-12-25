@@ -12,26 +12,57 @@ mod demo;
 mod paths;
 mod state;
 mod theme;
+mod tray;
 mod views;
 
 use gpui_kit::assets::AllAssets;
-use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
 use memory_core::{MemoryDb, MemoryHome};
 
 use crate::app::{
-    parse_view_arg, should_seed_demo_from_args_or_env, ClosePalette, MemoryRecallApp, PaletteDown,
-    PaletteEnter, PaletteUp, TogglePalette,
+    parse_view_arg, should_seed_demo_from_args_or_env, ClosePalette, PaletteDown, PaletteEnter,
+    PaletteUp, TogglePalette,
 };
 use crate::demo::seed_demo_workspace;
 use crate::state::is_demo_mode_from_args;
-use crate::theme::apply_nordic_mist_theme;
+use crate::theme::{
+    apply_mica_quiet_theme, parse_theme_preference, resolve_is_dark, ThemePreference,
+};
+use crate::tray::{
+    handle_window_closed, open_or_activate_main_window, open_tray_capsule, start_tray_event_loop,
+    TrayAppController,
+};
+
+fn parse_theme_arg(args: &[String]) -> Option<ThemePreference> {
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--theme" {
+            if let Some(val) = args.get(i + 1) {
+                return Some(match val.trim().to_ascii_lowercase().as_str() {
+                    "light" => ThemePreference::Light,
+                    "dark" => ThemePreference::Dark,
+                    _ => ThemePreference::System,
+                });
+            }
+        }
+        if let Some(rest) = args[i].strip_prefix("--theme=") {
+            return Some(match rest.trim().to_ascii_lowercase().as_str() {
+                "light" => ThemePreference::Light,
+                "dark" => ThemePreference::Dark,
+                _ => ThemePreference::System,
+            });
+        }
+        i += 1;
+    }
+    None
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let home = MemoryHome::resolve().expect("failed to resolve MEMORY_RECALL_HOME");
-    home.ensure_dirs().expect("failed to create memory-recall home directory");
+    home.ensure_dirs()
+        .expect("failed to create memory-recall home directory");
 
     if should_seed_demo_from_args_or_env(&args) {
         let db = MemoryDb::open_home(&home).expect("failed to open memory.db for demo seeding");
@@ -39,16 +70,37 @@ fn main() {
     }
 
     let initial_view = parse_view_arg(&args);
-    // `--demo`, `--seed-demo`, or any `--view` driver flag => NEVER spawn real CLI agents.
-    let is_demo_mode =
-        should_seed_demo_from_args_or_env(&args)
-            || is_demo_mode_from_args(&args, initial_view.as_deref());
+    let cli_theme_override = parse_theme_arg(&args);
+    // `--demo`, `--seed-demo`, or any `--view` driver flag => NEVER spawn real CLI agents or real OS tray icons.
+    let is_demo_mode = should_seed_demo_from_args_or_env(&args)
+        || is_demo_mode_from_args(&args, initial_view.as_deref());
+    let driver_headless = cfg!(feature = "driver")
+        && std::env::var("GPUI_KIT_DRIVER").is_ok()
+        && std::env::var("GPUI_KIT_DRIVER_FOREGROUND").as_deref() != Ok("1");
+
+    let cfg = home.load_config().unwrap_or_default();
+    let minimize_to_tray = cfg.ui.minimize_to_tray;
+    let initial_pref = cli_theme_override.unwrap_or_else(|| parse_theme_preference(&cfg.ui.theme));
+    let stay_resident = minimize_to_tray && !is_demo_mode && !driver_headless;
 
     gpui_kit::application()
         .with_assets(AllAssets)
+        .with_quit_mode(if stay_resident {
+            QuitMode::Explicit
+        } else {
+            QuitMode::LastWindowClosed
+        })
         .run(move |cx| {
             gpui_kit::init(cx);
-            apply_nordic_mist_theme(cx);
+
+            let win_appearance = match initial_pref {
+                ThemePreference::System => None,
+                ThemePreference::Light => Some(WindowAppearance::Light),
+                ThemePreference::Dark => Some(WindowAppearance::Dark),
+            };
+            cx.set_window_appearance(win_appearance);
+            let dark = resolve_is_dark(initial_pref, cx.window_appearance());
+            apply_mica_quiet_theme(dark, cx);
 
             #[cfg(target_os = "macos")]
             let palette_binding = KeyBinding::new("cmd-k", TogglePalette, Some("MemoryRecall"));
@@ -63,29 +115,26 @@ fn main() {
                 KeyBinding::new("enter", PaletteEnter, Some("MemoryRecall")),
             ]);
 
-            let mut options = TitleBar::window_options();
-            if let Some(ref mut tb) = options.titlebar {
-                tb.title = Some("Memory Recall".into());
-            }
-            options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1360.), px(860.)),
-                cx,
-            )));
-            options.window_min_size = Some(size(px(960.), px(640.)));
+            let controller = TrayAppController::new(
+                home.clone(),
+                is_demo_mode,
+                driver_headless,
+                minimize_to_tray,
+                cli_theme_override,
+            );
+            controller.init_os_tray();
+            cx.set_global(controller);
 
-            let home_for_win = home.clone();
-            let view_for_win = initial_view.clone();
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| MemoryRecallApp::new(home_for_win, view_for_win, is_demo_mode, window, cx))
+            cx.on_window_closed(|cx, closed_id| {
+                handle_window_closed(cx, closed_id);
             })
-            .detach_and_log_err(cx);
+            .detach();
 
-            let driver_headless = cfg!(feature = "driver")
-                && std::env::var("GPUI_KIT_DRIVER").is_ok()
-                && std::env::var("GPUI_KIT_DRIVER_FOREGROUND").as_deref() != Ok("1");
-            if !driver_headless {
-                cx.activate(true);
+            if initial_view.as_deref() == Some("tray-capsule") {
+                open_tray_capsule(cx, true);
+            } else {
+                open_or_activate_main_window(cx, initial_view.clone(), None, None);
+                start_tray_event_loop(cx);
             }
         });
 }

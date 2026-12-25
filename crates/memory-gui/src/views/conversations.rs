@@ -12,11 +12,7 @@ use crate::state::{
     event_tool_display_text, is_tool_or_empty_event, short_date, short_hhmm, ProjectTab,
 };
 use crate::theme::{
-    action_btn, agent_short_name, empty_state_card, ghost_btn, pill, pill_with_icon,
-    BtnKind, PillTone, BG_CARD, BG_HOVER, BG_LIST_COL, BG_SOFT, BG_WELL, BORDER, BORDER_SELECTED,
-    BORDER_SOFT, FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_SECTION_TITLE,
-    FONT_UI_SM, INDIGO_ACTIVE, INDIGO_BORDER, INDIGO_META, INDIGO_SOFT, INDIGO_WASH, INK, INK_2,
-    INK_FOCAL, INK_MUTED, MONO_FONT, OCHRE_BORDER, OCHRE_META, OCHRE_SOFT, ROSE, STAR_GOLD,
+    pal, action_btn, agent_short_name, empty_state_card, ghost_btn, pill, pill_with_icon, BtnKind, PillTone, FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_SECTION_TITLE, FONT_UI_SM, MONO_FONT,
 };
 
 pub fn render_conversations_view(
@@ -37,7 +33,7 @@ pub fn render_conversations_view(
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
-                .bg(rgb(BG_SOFT))
+                .bg(rgb(pal().bg_soft))
                 .child(render_session_list_col(app, list_width, cx))
                 .child(render_reader_col(app, cx)),
         )
@@ -125,7 +121,7 @@ fn render_session_list_col(
                             FontWeight::MEDIUM
                         })
                         .line_height(px(18.))
-                        .text_color(rgb(if active { INK_FOCAL } else { INK }))
+                        .text_color(rgb(if active { pal().ink_focal } else { pal().ink }))
                         .truncate()
                         .child(sess.title.clone()),
                 );
@@ -133,7 +129,7 @@ fn render_session_list_col(
                 title_line = title_line.child(
                     Icon::new(IconName::Star)
                         .xsmall()
-                        .text_color(rgb(STAR_GOLD))
+                        .text_color(rgb(pal().star_gold))
                         .flex_shrink_0(),
                 );
             }
@@ -143,7 +139,7 @@ fn render_session_list_col(
                 .gap(px(5.))
                 .min_w_0()
                 .text_size(px(FONT_CAPTION))
-                .text_color(rgb(INK_MUTED))
+                .text_color(rgb(pal().ink_muted))
                 .child(
                     div()
                         .min_w_0()
@@ -161,7 +157,7 @@ fn render_session_list_col(
                         .flex_shrink_0()
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(ROSE))
+                        .text_color(rgb(pal().rose))
                         .child("· 私密"),
                 );
             }
@@ -176,12 +172,12 @@ fn render_session_list_col(
                     .rounded(px(9.))
                     .border_1()
                     .border_color(if active {
-                        rgb(BORDER_SELECTED).into()
+                        rgb(pal().border_selected).into()
                     } else {
                         gpui::transparent_black()
                     })
                     .bg(if active {
-                        rgb(BG_CARD).into()
+                        rgb(pal().bg_card).into()
                     } else {
                         gpui::transparent_black()
                     })
@@ -193,7 +189,7 @@ fn render_session_list_col(
                         if active {
                             s
                         } else {
-                            s.bg(rgb(BG_HOVER))
+                            s.bg(rgb(pal().bg_hover))
                         }
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -209,13 +205,13 @@ fn render_session_list_col(
         .p(px(10.))
         .gap(px(7.))
         .border_b_1()
-        .border_color(rgb(BORDER_SOFT))
+        .border_color(rgb(pal().border_soft))
         .child(
             Input::new(&app.conv_search_input)
                 .h(px(32.))
                 .cleanable(true)
                 .aria_label("搜索对话")
-                .prefix(Icon::new(IconName::Search).small().text_color(rgb(INK_MUTED))),
+                .prefix(Icon::new(IconName::Search).small().text_color(rgb(pal().ink_muted))),
         );
 
     let starred_cnt = app.snapshot.starred_count;
@@ -226,22 +222,22 @@ fn render_session_list_col(
             .py(px(3.))
             .rounded_full()
             .bg(rgb(if app.conv_starred_only {
-                INDIGO_SOFT
+                pal().indigo_soft
             } else {
-                BG_WELL
+                pal().bg_well
             }))
             .border_1()
             .border_color(rgb(if app.conv_starred_only {
-                INDIGO_BORDER
+                pal().indigo_border
             } else {
-                BORDER_SOFT
+                pal().border_soft
             }))
             .flex()
             .flex_row()
             .items_center()
             .gap(px(4.))
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(BG_HOVER)))
+            .hover(|s| s.bg(rgb(pal().bg_hover)))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.conv_starred_only = !this.conv_starred_only;
                 this.refresh_sessions_async(cx);
@@ -251,9 +247,9 @@ fn render_session_list_col(
                 Icon::new(IconName::Star)
                     .xsmall()
                     .text_color(rgb(if app.conv_starred_only {
-                        INDIGO_ACTIVE
+                        pal().indigo_active
                     } else {
-                        STAR_GOLD
+                        pal().star_gold
                     })),
             )
             .child(
@@ -261,9 +257,9 @@ fn render_session_list_col(
                     .text_size(px(FONT_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(if app.conv_starred_only {
-                        INDIGO_ACTIVE
+                        pal().indigo_active
                     } else {
-                        INK_2
+                        pal().ink_2
                     }))
                     .child(format!("收藏 ({starred_cnt})")),
             ),
@@ -290,9 +286,9 @@ fn render_session_list_col(
         .h_full()
         .min_h_0()
         .flex_shrink_0()
-        .bg(rgb(BG_LIST_COL))
+        .bg(rgb(pal().bg_list_col))
         .border_r_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(pal().border))
         .child(head)
         .child(list_body)
 }
@@ -306,7 +302,7 @@ fn render_reader_col(
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(rgb(BG_CARD))
+            .bg(rgb(pal().bg_card))
             .p(px(24.))
             .items_center()
             .justify_center()
@@ -333,7 +329,7 @@ fn render_reader_col(
             .text_size(px(FONT_SECTION_TITLE))
             .font_weight(FontWeight::BOLD)
             .line_height(px(24.))
-            .text_color(rgb(INK_FOCAL))
+            .text_color(rgb(pal().ink_focal))
             .child(sess.title.clone()),
     );
     if is_private {
@@ -354,9 +350,9 @@ fn render_reader_col(
         .w_full()
         .px(px(20.))
         .py(px(14.))
-        .bg(rgb(BG_SOFT))
+        .bg(rgb(pal().bg_soft))
         .border_b_1()
-        .border_color(rgb(BORDER_SOFT))
+        .border_color(rgb(pal().border_soft))
         .items_start()
         .justify_between()
         .gap(px(12.))
@@ -374,12 +370,12 @@ fn render_reader_col(
                         .items_center()
                         .gap(px(5.))
                         .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child(
                             div()
                                 .flex_shrink_0()
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(INK_2))
+                                .text_color(rgb(pal().ink_2))
                                 .child(agent_short_name(&sess.source)),
                         )
                         .child("·")
@@ -470,9 +466,9 @@ fn render_reader_col(
         .px(px(16.))
         .py(px(7.))
         .gap(px(10.))
-        .bg(rgb(BG_CARD))
+        .bg(rgb(pal().bg_card))
         .border_b_1()
-        .border_color(rgb(BORDER_SOFT))
+        .border_color(rgb(pal().border_soft))
         .items_center()
         .flex_wrap()
         .child(
@@ -481,7 +477,7 @@ fn render_reader_col(
                     .h(px(26.))
                     .cleanable(true)
                     .aria_label("在当前对话内查找")
-                    .prefix(Icon::new(IconName::Search).xsmall().text_color(rgb(INK_MUTED))),
+                    .prefix(Icon::new(IconName::Search).xsmall().text_color(rgb(pal().ink_muted))),
             ),
         );
 
@@ -503,15 +499,15 @@ fn render_reader_col(
                 .px(px(9.))
                 .rounded_full()
                 .border_1()
-                .border_color(rgb(if showing { INDIGO_BORDER } else { BORDER_SOFT }))
-                .bg(rgb(if showing { INDIGO_SOFT } else { BG_WELL }))
-                .text_color(rgb(if showing { INDIGO_ACTIVE } else { INK_MUTED }))
+                .border_color(rgb(if showing { pal().indigo_border } else { pal().border_soft }))
+                .bg(rgb(if showing { pal().indigo_soft } else { pal().bg_well }))
+                .text_color(rgb(if showing { pal().indigo_active } else { pal().ink_muted }))
                 .text_size(px(FONT_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .hover(move |s| {
-                    s.bg(rgb(if showing { INDIGO_WASH } else { BG_HOVER }))
-                        .text_color(rgb(if showing { INDIGO_ACTIVE } else { INK }))
+                    s.bg(rgb(if showing { pal().indigo_wash } else { pal().bg_hover }))
+                        .text_color(rgb(if showing { pal().indigo_active } else { pal().ink }))
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.show_tool_calls = !this.show_tool_calls;
@@ -520,7 +516,7 @@ fn render_reader_col(
                 .child(
                     Icon::new(if showing { IconName::Wrench } else { IconName::EyeOff })
                         .xsmall()
-                        .text_color(rgb(if showing { INDIGO_ACTIVE } else { INK_MUTED })),
+                        .text_color(rgb(if showing { pal().indigo_active } else { pal().ink_muted })),
                 )
                 .child(toggle_label),
         );
@@ -554,13 +550,13 @@ fn render_reader_col(
         let is_user = !is_tool_or_empty && ev.role == "user";
         let is_hl = app.highlight_event_id == Some(ev.id);
         let (card_bg, card_brd, meta_color) = if is_hl {
-            (OCHRE_SOFT, OCHRE_BORDER, OCHRE_META)
+            (pal().ochre_soft, pal().ochre_border, pal().ochre_meta)
         } else if is_user {
-            (INDIGO_WASH, INDIGO_BORDER, INDIGO_META)
+            (pal().indigo_wash, pal().indigo_border, pal().indigo_meta)
         } else if is_tool_or_empty {
-            (BG_WELL, BORDER_SOFT, INK_MUTED)
+            (pal().bg_well, pal().border_soft, pal().ink_muted)
         } else {
-            (BG_CARD, BORDER_SOFT, INK_MUTED)
+            (pal().bg_card, pal().border_soft, pal().ink_muted)
         };
 
         let who = if is_user {
@@ -636,7 +632,7 @@ fn render_reader_col(
             .text_size(px(FONT_CAPTION))
             .text_color(rgb(meta_color));
         if is_tool_or_empty {
-            meta_left = meta_left.child(Icon::new(IconName::Wrench).xsmall().text_color(rgb(INK_MUTED)));
+            meta_left = meta_left.child(Icon::new(IconName::Wrench).xsmall().text_color(rgb(pal().ink_muted)));
         }
         meta_left = meta_left.child(
             div()
@@ -653,7 +649,7 @@ fn render_reader_col(
 
         let mut body_el = div()
             .min_w_0()
-            .text_color(rgb(if is_tool_or_empty { INK_2 } else { INK }))
+            .text_color(rgb(if is_tool_or_empty { pal().ink_2 } else { pal().ink }))
             .child(display_text);
         if is_tool_or_empty {
             body_el = body_el
@@ -728,7 +724,7 @@ fn render_reader_col(
         .min_w_0()
         .h_full()
         .min_h_0()
-        .bg(rgb(BG_CARD))
+        .bg(rgb(pal().bg_card))
         .child(header)
         .child(toolbar)
         .child(

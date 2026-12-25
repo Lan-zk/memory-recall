@@ -7,9 +7,9 @@ use crate::config::{backup_file, MemoryHome};
 use crate::error::{MemoryError, Result};
 use crate::models::{
     AgentCacheUsage, CacheEventRecord, CacheFlowEdge, CacheTelemetrySummary, DailyCachePoint,
-    EventRecord, McpTraceRecord, NewCacheEvent, NewEvent, OverviewStats, ProjectSummary,
-    RegisteredSourceRecord, SearchHit, SearchQuery, SessionDetail, SessionFilter, SessionRecord,
-    SourceKind, SourceStats, TierHitStats, WatermarkRecord,
+    EventRecord, HourlyCacheBucket, McpTraceRecord, NewCacheEvent, NewEvent, OverviewStats,
+    ProjectSummary, RegisteredSourceRecord, SearchHit, SearchQuery, SessionDetail, SessionFilter,
+    SessionRecord, SourceKind, SourceStats, TierHitStats, WatermarkRecord,
 };
 use crate::text::{canonical_project_from_path, now_iso_and_epoch, snippet_around, truncate_chars};
 use crate::tokenizer::{build_fts_query, tokenize_for_fts};
@@ -1306,24 +1306,50 @@ impl MemoryDb {
         let mut flow_all: std::collections::BTreeMap<(String, String), i64> =
             std::collections::BTreeMap::new();
 
+        let current_hour_start = (now_epoch / 3600) * 3600;
+        let hourly_start = current_hour_start - 23 * 3600;
+        let hourly_end = current_hour_start + 3600;
+        let mut hourly_24h: Vec<HourlyCacheBucket> = (0..24)
+            .map(|i| {
+                let start = hourly_start + i * 3600;
+                let end = start + 3600;
+                let hour_label = chrono::DateTime::from_timestamp(start, 0)
+                    .map(|dt| dt.with_timezone(&chrono::Local).format("%H:00").to_string())
+                    .unwrap_or_else(|| format!("{:02}:00", i));
+                HourlyCacheBucket {
+                    hour_label,
+                    start_epoch: start,
+                    end_epoch: end,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        let mut hourly_tier_counts: Vec<std::collections::BTreeMap<String, i64>> =
+            vec![std::collections::BTreeMap::new(); 24];
+        let mut hourly_agent_counts: Vec<std::collections::BTreeMap<String, i64>> =
+            vec![std::collections::BTreeMap::new(); 24];
+        let mut hourly_latest_read: Vec<Option<(i64, i64)>> = vec![None; 24];
+        let mut hourly_latest_any: Vec<Option<(i64, i64)>> = vec![None; 24];
+
         let sql = if proj.is_some() {
-            "SELECT tier, channel, agent, operation, hit, tokens_served, created_at, created_epoch
+            "SELECT id, tier, channel, agent, operation, hit, tokens_served, created_at, created_epoch
              FROM cache_events WHERE project = ?1"
         } else {
-            "SELECT tier, channel, agent, operation, hit, tokens_served, created_at, created_epoch
+            "SELECT id, tier, channel, agent, operation, hit, tokens_served, created_at, created_epoch
              FROM cache_events"
         };
         let mut stmt = self.conn.prepare(sql)?;
         let mapper = |row: &rusqlite::Row<'_>| {
             Ok((
-                row.get::<_, String>(0)?,
+                row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
-                row.get::<_, i64>(4)? != 0,
-                row.get::<_, i64>(5)?,
-                row.get::<_, String>(6)?,
-                row.get::<_, i64>(7)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)? != 0,
+                row.get::<_, i64>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, i64>(8)?,
             ))
         };
         let rows: Vec<_> = if let Some(p) = proj {
@@ -1335,16 +1361,49 @@ impl MemoryDb {
         };
         drop(stmt);
 
-        for (tier_raw, channel, agent_raw, operation, hit, tokens, created_at, created_epoch) in rows {
-            // Read metrics strictly reflect cache reads so autonomous writes/syncs don't skew hit rates.
-            if !operation.is_empty() && operation != "read" {
-                continue;
-            }
+        for (id, tier_raw, channel, agent_raw, operation, hit, tokens, created_at, created_epoch) in rows {
             let tier = match tier_raw.as_str() {
                 "l0" => "l0",
                 "l1" => "l1",
                 _ => "l2",
             };
+            let agent_key = if agent_raw.trim().is_empty() {
+                "cli".to_string()
+            } else {
+                agent_raw
+            };
+            let is_read = operation.is_empty() || operation == "read";
+
+            if created_epoch >= hourly_start && created_epoch < hourly_end {
+                let idx = ((created_epoch - hourly_start) / 3600) as usize;
+                if let Some(bucket) = hourly_24h.get_mut(idx) {
+                    let key = (created_epoch, id);
+                    if hourly_latest_any[idx].map_or(true, |prev| key >= prev) {
+                        hourly_latest_any[idx] = Some(key);
+                    }
+                    if is_read {
+                        bucket.read_calls += 1;
+                        if hit {
+                            bucket.hits += 1;
+                            bucket.tokens_served += tokens;
+                        }
+                        *hourly_tier_counts[idx].entry(tier.to_string()).or_insert(0) += 1;
+                        *hourly_agent_counts[idx].entry(agent_key.clone()).or_insert(0) += 1;
+                        if hourly_latest_read[idx].map_or(true, |prev| key >= prev) {
+                            hourly_latest_read[idx] = Some(key);
+                        }
+                    } else if operation == "write" || operation == "sync" {
+                        bucket.writes += 1;
+                        *hourly_tier_counts[idx].entry(tier.to_string()).or_insert(0) += 0;
+                        *hourly_agent_counts[idx].entry(agent_key.clone()).or_insert(0) += 0;
+                    }
+                }
+            }
+
+            // Read metrics strictly reflect cache reads so autonomous writes/syncs don't skew hit rates.
+            if !is_read {
+                continue;
+            }
             let in_7d = created_epoch >= cutoff_7d;
             total_calls_all += 1;
             if hit {
@@ -1393,11 +1452,6 @@ impl MemoryDb {
                 }
             }
 
-            let agent_key = if agent_raw.trim().is_empty() {
-                "cli".to_string()
-            } else {
-                agent_raw
-            };
             *flow_all.entry((tier.to_string(), agent_key.clone())).or_insert(0) += 1;
             if in_7d {
                 *flow_7d.entry((tier.to_string(), agent_key.clone())).or_insert(0) += 1;
@@ -1434,6 +1488,24 @@ impl MemoryDb {
                 usage.last_active_epoch = created_epoch;
                 usage.last_active_at = Some(created_at);
             }
+        }
+
+        for (idx, bucket) in hourly_24h.iter_mut().enumerate() {
+            bucket.top_tier = hourly_tier_counts[idx]
+                .iter()
+                .filter(|(_, &cnt)| cnt > 0)
+                .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+                .map(|(k, _)| k.clone())
+                .unwrap_or_default();
+            bucket.top_agent = hourly_agent_counts[idx]
+                .iter()
+                .filter(|(_, &cnt)| cnt > 0)
+                .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+                .map(|(k, _)| k.clone())
+                .unwrap_or_default();
+            bucket.latest_event_id = hourly_latest_read[idx]
+                .or(hourly_latest_any[idx])
+                .map(|(_, id)| id);
         }
 
         let mut by_agent: Vec<AgentCacheUsage> = agent_map
@@ -1474,6 +1546,7 @@ impl MemoryDb {
             recent_events,
             daily_7d,
             tier_agent_flows,
+            hourly_24h,
         })
     }
 

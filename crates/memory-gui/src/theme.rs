@@ -1,19 +1,389 @@
-//! Nordic Mist (北欧雾蓝) design tokens, theme bootstrap, and shared UI primitives.
+//! Mica Quiet (云母静室 · 外虚内实) design tokens, Light/Dark reactive theme engine,
+//! brand mark, and shared UI primitives.
 //!
-//! Strictly implements `docs/design/nordic-gpui-spec.md`:
-//! - Single-elevation discipline: resting cards use 1px border only; shadows are reserved
-//!   for floating overlays (`Dialog`, Command Palette, Toast) and active segmented pills.
-//! - Hard 11px floor on all functional UI text (12px preferred for CJK nav/buttons/pills).
-//! - Hue-derived secondary ink on every tinted surface.
-//! - Zero gradients, zero fake traffic lights, zero side-stripe accent bars, zero emoji icons.
+//! Architecture:
+//! - Outer chrome (titlebar, left rail, status bar) uses translucent rgba tints over
+//!   native OS blur (`WindowBackgroundAppearance::Blurred` on macOS, `MicaBackdrop` on Windows).
+//! - Main workspace sits inside a crisp, solid-matte floating inset sheet (`bg_inset`)
+//!   for zero readability noise over any wallpaper.
+//! - Follows OS Light/Dark appearance automatically unless overridden in Settings.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{h_flex, v_flex, Icon, Sizable, Theme};
+use gpui_kit::component::{h_flex, v_flex, Icon, Sizable, Theme, ThemeMode};
 use gpui_kit::*;
 
 // ---------------------------------------------------------------------------
-// Motion Easing (matches impeccable/reference/animate.md)
+// Theme Preference & Reactive Dark/Light State
+// ---------------------------------------------------------------------------
+
+static IS_DARK: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemePreference {
+    pub fn as_config_str(self) -> &'static str {
+        match self {
+            ThemePreference::System => "system",
+            ThemePreference::Light => "light",
+            ThemePreference::Dark => "dark",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            ThemePreference::System => 0,
+            ThemePreference::Light => 1,
+            ThemePreference::Dark => 2,
+        }
+    }
+
+    pub fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => ThemePreference::Light,
+            2 => ThemePreference::Dark,
+            _ => ThemePreference::System,
+        }
+    }
+}
+
+pub fn parse_theme_preference(raw: &str) -> ThemePreference {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "light" => ThemePreference::Light,
+        "dark" => ThemePreference::Dark,
+        _ => ThemePreference::System,
+    }
+}
+
+pub fn resolve_is_dark(pref: ThemePreference, appearance: WindowAppearance) -> bool {
+    match pref {
+        ThemePreference::Light => false,
+        ThemePreference::Dark => true,
+        ThemePreference::System => matches!(
+            appearance,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        ),
+    }
+}
+
+pub fn is_dark_mode() -> bool {
+    IS_DARK.load(Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    // Frosted outer chrome (RGBA)
+    pub chrome_rgba: u32,
+    pub titlebar_rgba: u32,
+    pub sidebar_rgba: u32,
+    pub statusbar_rgba: u32,
+    pub chrome_border_rgba: u32,
+
+    // Solid floating inset sheet & surfaces (RGB)
+    pub bg_inset: u32,
+    pub border_inset: u32,
+    pub bg_canvas: u32,
+    pub bg_list_col: u32,
+    pub bg_card: u32,
+    pub bg_soft: u32,
+    pub bg_well: u32,
+    pub bg_hover: u32,
+    pub bg_selected: u32,
+    pub bg_backdrop: u32,
+
+    pub border_soft: u32,
+    pub border: u32,
+    pub border_control: u32,
+    pub border_strong: u32,
+    pub border_focus: u32,
+    pub border_selected: u32,
+
+    // Ink hierarchy (3-tier)
+    pub ink_focal: u32,
+    pub ink: u32,
+    pub ink_2: u32,
+    pub ink_muted: u32,
+    pub ink_disabled: u32,
+    pub ink_inverse: u32,
+
+    // Brand & semantic accents
+    pub indigo: u32,
+    pub indigo_hover: u32,
+    pub indigo_active: u32,
+    pub indigo_soft: u32,
+    pub indigo_wash: u32,
+    pub indigo_border: u32,
+    pub indigo_meta: u32,
+
+    pub teal: u32,
+    pub teal_soft: u32,
+    pub teal_border: u32,
+
+    pub ochre: u32,
+    pub ochre_soft: u32,
+    pub ochre_border: u32,
+    pub ochre_subtle_border: u32,
+    pub ochre_meta: u32,
+    pub star_gold: u32,
+
+    pub ok: u32,
+    pub ok_switch: u32,
+    pub ok_dot: u32,
+    pub ok_soft: u32,
+    pub ok_border: u32,
+    pub ok_meta: u32,
+
+    pub rose: u32,
+    pub rose_soft: u32,
+    pub rose_border: u32,
+    pub rose_strong_border: u32,
+
+    pub diff_add_bg: u32,
+    pub diff_add_fg: u32,
+    pub diff_rem_bg: u32,
+    pub diff_rem_fg: u32,
+
+    pub dot_idle: u32,
+
+    // Button hover/active secondary fills
+    pub teal_hover: u32,
+    pub teal_active: u32,
+    pub ochre_hover: u32,
+    pub ochre_active: u32,
+    pub ok_hover: u32,
+    pub ok_active: u32,
+    pub rose_hover: u32,
+    pub rose_active: u32,
+    pub danger_solid_hover: u32,
+    pub danger_solid_active: u32,
+
+    // Charts, chrome controls & magpie canvas
+    pub tab_bar: u32,
+    pub switch_off: u32,
+    pub scroll_thumb_rgba: u32,
+    pub scroll_thumb_hover_rgba: u32,
+    pub area_fill_1_rgba: u32,
+    pub area_fill_2_rgba: u32,
+    pub bar_palette: [u32; 6],
+    pub magpie_body: u32,
+    pub magpie_patch: u32,
+    pub toast_undo_bg: u32,
+    pub toast_undo_hover: u32,
+    pub link_active: u32,
+    pub indigo_tint_strong: u32,
+}
+
+pub const LIGHT_PALETTE: Palette = Palette {
+    chrome_rgba: 0xe3ebf5cc,
+    titlebar_rgba: 0xe3ebf5c4,
+    sidebar_rgba: 0xe3ebf5b8,
+    statusbar_rgba: 0xe3ebf5cc,
+    chrome_border_rgba: 0x0f172a18,
+
+    bg_inset: 0xf7f9fc,
+    border_inset: 0xd4dfec,
+    bg_canvas: 0xf7f9fc,
+    bg_list_col: 0xf2f6fb,
+    bg_card: 0xffffff,
+    bg_soft: 0xf8fafd,
+    bg_well: 0xeef3f8,
+    bg_hover: 0xe6eef7,
+    bg_selected: 0xdbeafe,
+    bg_backdrop: 0x0f172a5c,
+
+    border_soft: 0xe2e8f0,
+    border: 0xcbd5e1,
+    border_control: 0x748499,
+    border_strong: 0x64748b,
+    border_focus: 0x4f46e5,
+    border_selected: 0x6366f1,
+
+    ink_focal: 0x0f172a,
+    ink: 0x1e293b,
+    ink_2: 0x334155,
+    ink_muted: 0x526378,
+    ink_disabled: 0x64748b,
+    ink_inverse: 0xf8fafc,
+
+    indigo: 0x4f46e5,
+    indigo_hover: 0x4338ca,
+    indigo_active: 0x3730a3,
+    indigo_soft: 0xe0e7ff,
+    indigo_wash: 0xeef2ff,
+    indigo_border: 0xc7d2fe,
+    indigo_meta: 0x3f4f73,
+
+    teal: 0x0f766e,
+    teal_soft: 0xccfbf1,
+    teal_border: 0x5eead4,
+
+    ochre: 0x92400e,
+    ochre_soft: 0xfef3c7,
+    ochre_border: 0xd97706,
+    ochre_subtle_border: 0xfcd34d,
+    ochre_meta: 0x78350f,
+    star_gold: 0xb45309,
+
+    ok: 0x065f46,
+    ok_switch: 0x047857,
+    ok_dot: 0x059669,
+    ok_soft: 0xd1fae5,
+    ok_border: 0x6ee7b7,
+    ok_meta: 0x064e3b,
+
+    rose: 0xbe123c,
+    rose_soft: 0xffe4e6,
+    rose_border: 0xfda4af,
+    rose_strong_border: 0xe11d48,
+
+    diff_add_bg: 0xdcfce7,
+    diff_add_fg: 0x166534,
+    diff_rem_bg: 0xffe4e6,
+    diff_rem_fg: 0x9f1239,
+
+    dot_idle: 0x64748b,
+
+    teal_hover: 0xb2f5ea,
+    teal_active: 0x99f6e4,
+    ochre_hover: 0xfde68a,
+    ochre_active: 0xfcd34d,
+    ok_hover: 0xa7f3d0,
+    ok_active: 0x6ee7b7,
+    rose_hover: 0xfecdd3,
+    rose_active: 0xfda4af,
+    danger_solid_hover: 0x9f1239,
+    danger_solid_active: 0x881337,
+
+    tab_bar: 0xe2e8f0,
+    switch_off: 0x94a3b8,
+    scroll_thumb_rgba: 0x47586c52,
+    scroll_thumb_hover_rgba: 0x47586c80,
+    area_fill_1_rgba: 0x4f46e524,
+    area_fill_2_rgba: 0x0f766e22,
+    bar_palette: [0x4f46e5, 0x0f766e, 0x0369a1, 0x7c3aed, 0xb45309, 0x64748b],
+    magpie_body: 0x0f172a,
+    magpie_patch: 0xffffff,
+    toast_undo_bg: 0x334155,
+    toast_undo_hover: 0x475569,
+    link_active: 0x312e81,
+    indigo_tint_strong: 0xdbe3ff,
+};
+
+pub const DARK_PALETTE: Palette = Palette {
+    chrome_rgba: 0x0d121cd0,
+    titlebar_rgba: 0x0d121cc8,
+    sidebar_rgba: 0x0d121cb8,
+    statusbar_rgba: 0x0d121cd0,
+    chrome_border_rgba: 0xffffff1c,
+
+    bg_inset: 0x121823,
+    border_inset: 0x253044,
+    bg_canvas: 0x121823,
+    bg_list_col: 0x151c29,
+    bg_card: 0x1a2232,
+    bg_soft: 0x161d2b,
+    bg_well: 0x202a3d,
+    bg_hover: 0x263248,
+    bg_selected: 0x1e3354,
+    bg_backdrop: 0x0206178f,
+
+    border_soft: 0x263248,
+    border: 0x33425c,
+    border_control: 0x4f6382,
+    border_strong: 0x64748b,
+    border_focus: 0x818cf8,
+    border_selected: 0x818cf8,
+
+    ink_focal: 0xf1f5f9,
+    ink: 0xe2e8f0,
+    ink_2: 0xcbd5e1,
+    ink_muted: 0x94a3b8,
+    ink_disabled: 0x64748b,
+    ink_inverse: 0x0b1120,
+
+    indigo: 0x6366f1,
+    indigo_hover: 0x818cf8,
+    indigo_active: 0xa5b4fc,
+    indigo_soft: 0x1f254a,
+    indigo_wash: 0x1a2040,
+    indigo_border: 0x3b4482,
+    indigo_meta: 0xa5b4fc,
+
+    teal: 0x2dd4bf,
+    teal_soft: 0x102e30,
+    teal_border: 0x1e5e5a,
+
+    ochre: 0xfbbf24,
+    ochre_soft: 0x332510,
+    ochre_border: 0x785216,
+    ochre_subtle_border: 0x5c4014,
+    ochre_meta: 0xfcd34d,
+    star_gold: 0xfbbf24,
+
+    ok: 0x34d399,
+    ok_switch: 0x10b981,
+    ok_dot: 0x10b981,
+    ok_soft: 0x0e2d24,
+    ok_border: 0x1c5c46,
+    ok_meta: 0x6ee7b7,
+
+    rose: 0xfb7185,
+    rose_soft: 0x361520,
+    rose_border: 0x7f2239,
+    rose_strong_border: 0xe11d48,
+
+    diff_add_bg: 0x102b1d,
+    diff_add_fg: 0x86efac,
+    diff_rem_bg: 0x34151e,
+    diff_rem_fg: 0xfda4af,
+
+    dot_idle: 0x64748b,
+
+    teal_hover: 0x143e42,
+    teal_active: 0x1a5054,
+    ochre_hover: 0x453214,
+    ochre_active: 0x573e18,
+    ok_hover: 0x133e32,
+    ok_active: 0x194f3f,
+    rose_hover: 0x471c2b,
+    rose_active: 0x592335,
+    danger_solid_hover: 0xf43f5e,
+    danger_solid_active: 0xe11d48,
+
+    tab_bar: 0x202a3d,
+    switch_off: 0x475569,
+    scroll_thumb_rgba: 0x94a3b84a,
+    scroll_thumb_hover_rgba: 0x94a3b87a,
+    area_fill_1_rgba: 0x818cf830,
+    area_fill_2_rgba: 0x2dd4bf2a,
+    bar_palette: [0x818cf8, 0x2dd4bf, 0x38bdf8, 0xc084fc, 0xfbbf24, 0x94a3b8],
+    magpie_body: 0xe2e8f0,
+    magpie_patch: 0x0f172a,
+    toast_undo_bg: 0x334155,
+    toast_undo_hover: 0x475569,
+    link_active: 0xc7d2fe,
+    indigo_tint_strong: 0x2b3466,
+};
+
+#[inline]
+pub fn pal() -> &'static Palette {
+    if is_dark_mode() {
+        &DARK_PALETTE
+    } else {
+        &LIGHT_PALETTE
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Motion Easing
 // ---------------------------------------------------------------------------
 pub fn ease_out_expo(t: f32) -> f32 {
     if t >= 1.0 {
@@ -26,79 +396,7 @@ pub fn ease_out_expo(t: f32) -> f32 {
 }
 
 // ---------------------------------------------------------------------------
-// Surface & Border Tokens
-// ---------------------------------------------------------------------------
-pub const BG_CANVAS: u32 = 0xeaf0f6;
-pub const BG_SIDEBAR: u32 = 0xe0e8f1;
-pub const BG_LIST_COL: u32 = 0xf2f6fb;
-pub const BG_CARD: u32 = 0xffffff;
-pub const BG_SOFT: u32 = 0xf8fafd;
-pub const BG_WELL: u32 = 0xf1f5f9;
-pub const BG_HOVER: u32 = 0xe6eef7;
-pub const BG_SELECTED: u32 = 0xdbeafe;
-pub const BG_BACKDROP: u32 = 0x0f172a5c;
-
-pub const BORDER_SOFT: u32 = 0xdbe3ed;
-pub const BORDER: u32 = 0xcbd5e1;
-pub const BORDER_CONTROL: u32 = 0x748499;
-pub const BORDER_STRONG: u32 = 0x64748b;
-pub const BORDER_FOCUS: u32 = 0x4f46e5;
-pub const BORDER_SELECTED: u32 = 0x6366f1;
-
-// ---------------------------------------------------------------------------
-// Ink Hierarchy (3-tier: Focal L1 -> Primary L2 -> Quiet Slate L3)
-// ---------------------------------------------------------------------------
-pub const INK_FOCAL: u32 = 0x0f172a;
-pub const INK: u32 = 0x1e293b;
-pub const INK_2: u32 = 0x334155;
-pub const INK_MUTED: u32 = 0x526378;
-pub const INK_DISABLED: u32 = 0x5b6b80;
-pub const INK_INVERSE: u32 = 0xf8fafc;
-
-// ---------------------------------------------------------------------------
-// Brand & Semantic Accents (with Hue-Derived Secondary Inks)
-// ---------------------------------------------------------------------------
-pub const INDIGO: u32 = 0x4f46e5;
-pub const INDIGO_HOVER: u32 = 0x4338ca;
-pub const INDIGO_ACTIVE: u32 = 0x3730a3;
-pub const INDIGO_SOFT: u32 = 0xe0e7ff;
-pub const INDIGO_WASH: u32 = 0xeef2ff;
-pub const INDIGO_BORDER: u32 = 0xc7d2fe;
-pub const INDIGO_META: u32 = 0x3f4f73;
-
-pub const TEAL: u32 = 0x0f766e;
-pub const TEAL_SOFT: u32 = 0xccfbf1;
-pub const TEAL_BORDER: u32 = 0x5eead4;
-
-pub const OCHRE: u32 = 0x92400e;
-pub const OCHRE_SOFT: u32 = 0xfef3c7;
-pub const OCHRE_BORDER: u32 = 0xd97706;
-pub const OCHRE_SUBTLE_BORDER: u32 = 0xfcd34d;
-pub const OCHRE_META: u32 = 0x78350f;
-pub const STAR_GOLD: u32 = 0xb45309;
-
-pub const OK: u32 = 0x065f46;
-pub const OK_SWITCH: u32 = 0x047857;
-pub const OK_DOT: u32 = 0x059669;
-pub const OK_SOFT: u32 = 0xd1fae5;
-pub const OK_BORDER: u32 = 0x6ee7b7;
-pub const OK_META: u32 = 0x064e3b;
-
-pub const ROSE: u32 = 0xbe123c;
-pub const ROSE_SOFT: u32 = 0xffe4e6;
-pub const ROSE_BORDER: u32 = 0xfda4af;
-pub const ROSE_STRONG_BORDER: u32 = 0xe11d48;
-
-pub const DIFF_ADD_BG: u32 = 0xdcfce7;
-pub const DIFF_ADD_FG: u32 = 0x166534;
-pub const DIFF_REM_BG: u32 = 0xffe4e6;
-pub const DIFF_REM_FG: u32 = 0x9f1239;
-
-pub const DOT_IDLE: u32 = 0x64748b;
-
-// ---------------------------------------------------------------------------
 // Typography Scale (11px hard floor; theme.font_size stays 16px!)
-// Clear 3-tier hierarchy: L1 18-19px Bold / L2 13.5px / L3 11.5-12px muted
 // ---------------------------------------------------------------------------
 pub const FONT_PAGE_TITLE: f32 = 19.0;
 pub const FONT_SECTION_TITLE: f32 = 18.0;
@@ -128,7 +426,19 @@ pub const PALETTE_SHORTCUT_LABEL: &str = "⌘K";
 #[cfg(not(target_os = "macos"))]
 pub const PALETTE_SHORTCUT_LABEL: &str = "Ctrl+K";
 
-pub fn apply_nordic_mist_theme(cx: &mut App) {
+pub fn apply_mica_quiet_theme(dark: bool, cx: &mut App) {
+    IS_DARK.store(dark, Ordering::Relaxed);
+    Theme::change(
+        if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+        None,
+        cx,
+    );
+    let p = pal();
+    let primary_fg = if dark { 0xf8fafc } else { p.bg_card };
     Theme::update(cx, |theme| {
         // Leave theme.font_size at px(16.) so Root::render preserves 1rem = 16px for gpui-component.
         theme.font_family = UI_FONT.into();
@@ -140,103 +450,195 @@ pub fn apply_nordic_mist_theme(cx: &mut App) {
         theme.focus_ring = true;
 
         let c = &mut theme.colors;
-        c.background = rgb(BG_CANVAS).into();
-        c.foreground = rgb(INK).into();
-        c.sidebar = rgb(BG_SIDEBAR).into();
-        c.sidebar_foreground = rgb(INK_2).into();
-        c.sidebar_border = rgb(BORDER).into();
-        c.sidebar_accent = rgb(BG_HOVER).into();
-        c.sidebar_accent_foreground = rgb(INK).into();
-        c.sidebar_primary = rgb(INDIGO).into();
-        c.sidebar_primary_foreground = rgb(BG_CARD).into();
-        c.title_bar = rgb(BG_SIDEBAR).into();
-        c.title_bar_border = rgb(BORDER).into();
-        c.status_bar = rgb(BG_SIDEBAR).into();
-        c.status_bar_border = rgb(BORDER).into();
-        c.border = rgb(BORDER).into();
-        c.input = rgb(BORDER_CONTROL).into();
-        c.ring = rgb(BORDER_FOCUS).into();
-        c.caret = rgb(BORDER_FOCUS).into();
-        c.selection = rgb(BG_SELECTED).into();
-        c.muted = rgb(BG_WELL).into();
-        c.muted_foreground = rgb(INK_MUTED).into();
-        c.accent = rgb(BG_HOVER).into();
-        c.accent_foreground = rgb(INK).into();
-        c.popover = rgb(BG_CARD).into();
-        c.popover_foreground = rgb(INK).into();
-        c.overlay = rgba(BG_BACKDROP).into();
-        c.primary = rgb(INDIGO).into();
-        c.primary_hover = rgb(INDIGO_HOVER).into();
-        c.primary_active = rgb(INDIGO_ACTIVE).into();
-        c.primary_foreground = rgb(BG_CARD).into();
-        c.secondary = rgb(BG_CARD).into();
-        c.secondary_hover = rgb(BG_HOVER).into();
-        c.secondary_active = rgb(BORDER_SOFT).into();
-        c.secondary_foreground = rgb(INK).into();
-        c.button = rgb(BG_CARD).into();
-        c.button_hover = rgb(BG_HOVER).into();
-        c.button_active = rgb(BORDER_SOFT).into();
-        c.button_foreground = rgb(INK).into();
-        c.button_primary = rgb(INDIGO).into();
-        c.button_primary_hover = rgb(INDIGO_HOVER).into();
-        c.button_primary_active = rgb(INDIGO_ACTIVE).into();
-        c.button_primary_foreground = rgb(BG_CARD).into();
-        c.info = rgb(INDIGO_ACTIVE).into();
-        c.info_foreground = rgb(BG_CARD).into();
-        c.success = rgb(OK).into();
-        c.success_foreground = rgb(BG_CARD).into();
-        c.warning = rgb(OCHRE).into();
-        c.warning_foreground = rgb(BG_CARD).into();
-        c.danger = rgb(ROSE).into();
-        c.danger_foreground = rgb(BG_CARD).into();
-        c.link = rgb(INDIGO_ACTIVE).into();
-        c.link_hover = rgb(INDIGO_HOVER).into();
-        c.link_active = rgb(0x312e81).into();
-        c.switch = rgb(0x94a3b8).into();
-        c.switch_thumb = rgb(BG_CARD).into();
-        c.tab_bar = rgb(0xe2e8f0).into();
-        c.tab_bar_segmented = rgb(0xe2e8f0).into();
+        c.background = rgb(p.bg_inset).into();
+        c.foreground = rgb(p.ink).into();
+        c.sidebar = rgba(p.sidebar_rgba).into();
+        c.sidebar_foreground = rgb(p.ink_2).into();
+        c.sidebar_border = rgba(p.chrome_border_rgba).into();
+        c.sidebar_accent = rgb(p.bg_hover).into();
+        c.sidebar_accent_foreground = rgb(p.ink).into();
+        c.sidebar_primary = rgb(p.indigo).into();
+        c.sidebar_primary_foreground = rgb(primary_fg).into();
+        c.title_bar = rgba(p.titlebar_rgba).into();
+        c.title_bar_border = rgba(p.chrome_border_rgba).into();
+        c.status_bar = rgba(p.statusbar_rgba).into();
+        c.status_bar_border = rgba(p.chrome_border_rgba).into();
+        c.border = rgb(p.border).into();
+        c.input = rgb(p.border_control).into();
+        c.ring = rgb(p.border_focus).into();
+        c.caret = rgb(p.border_focus).into();
+        c.selection = rgb(p.bg_selected).into();
+        c.muted = rgb(p.bg_well).into();
+        c.muted_foreground = rgb(p.ink_muted).into();
+        c.accent = rgb(p.bg_hover).into();
+        c.accent_foreground = rgb(p.ink).into();
+        c.popover = rgb(p.bg_card).into();
+        c.popover_foreground = rgb(p.ink).into();
+        c.overlay = rgba(p.bg_backdrop).into();
+        c.primary = rgb(p.indigo).into();
+        c.primary_hover = rgb(p.indigo_hover).into();
+        c.primary_active = rgb(p.indigo_active).into();
+        c.primary_foreground = rgb(primary_fg).into();
+        c.secondary = rgb(p.bg_card).into();
+        c.secondary_hover = rgb(p.bg_hover).into();
+        c.secondary_active = rgb(p.border_soft).into();
+        c.secondary_foreground = rgb(p.ink).into();
+        c.button = rgb(p.bg_card).into();
+        c.button_hover = rgb(p.bg_hover).into();
+        c.button_active = rgb(p.border_soft).into();
+        c.button_foreground = rgb(p.ink).into();
+        c.button_primary = rgb(p.indigo).into();
+        c.button_primary_hover = rgb(p.indigo_hover).into();
+        c.button_primary_active = rgb(p.indigo_active).into();
+        c.button_primary_foreground = rgb(primary_fg).into();
+        c.info = rgb(p.indigo_active).into();
+        c.info_foreground = rgb(primary_fg).into();
+        c.success = rgb(p.ok).into();
+        c.success_foreground = rgb(p.ink_inverse).into();
+        c.warning = rgb(p.ochre).into();
+        c.warning_foreground = rgb(p.ink_inverse).into();
+        c.danger = rgb(p.rose).into();
+        c.danger_foreground = rgb(p.ink_inverse).into();
+        c.link = rgb(p.indigo_active).into();
+        c.link_hover = rgb(p.indigo_hover).into();
+        c.link_active = rgb(p.link_active).into();
+        c.switch = rgb(p.switch_off).into();
+        c.switch_thumb = rgb(0xffffff).into();
+        c.tab_bar = rgb(p.tab_bar).into();
+        c.tab_bar_segmented = rgb(p.tab_bar).into();
         c.tab = gpui::transparent_black();
-        c.tab_foreground = rgb(INK_MUTED).into();
-        c.tab_active = rgb(BG_CARD).into();
-        c.tab_active_foreground = rgb(INK).into();
-        c.list = rgb(BG_LIST_COL).into();
-        c.list_head = rgb(BG_WELL).into();
-        c.list_even = rgb(BG_SOFT).into();
-        c.list_hover = rgb(BG_HOVER).into();
-        c.list_active = rgb(BG_CARD).into();
-        c.list_active_border = rgb(BORDER_SELECTED).into();
-        c.list_highlight_foreground = rgb(INDIGO_ACTIVE).into();
-        c.table = rgb(BG_CARD).into();
-        c.table_head = rgb(BG_WELL).into();
-        c.table_head_foreground = rgb(INK_2).into();
-        c.table_even = rgb(BG_SOFT).into();
-        c.table_hover = rgb(BG_HOVER).into();
-        c.table_active = rgb(INDIGO_WASH).into();
-        c.table_active_border = rgb(BORDER_SELECTED).into();
-        c.table_row_border = rgb(BORDER_SOFT).into();
+        c.tab_foreground = rgb(p.ink_muted).into();
+        c.tab_active = rgb(p.bg_card).into();
+        c.tab_active_foreground = rgb(p.ink_focal).into();
+        c.list = rgb(p.bg_list_col).into();
+        c.list_head = rgb(p.bg_well).into();
+        c.list_even = rgb(p.bg_soft).into();
+        c.list_hover = rgb(p.bg_hover).into();
+        c.list_active = rgb(p.bg_card).into();
+        c.list_active_border = rgb(p.border_selected).into();
+        c.list_highlight_foreground = rgb(p.indigo_active).into();
+        c.table = rgb(p.bg_card).into();
+        c.table_head = rgb(p.bg_well).into();
+        c.table_head_foreground = rgb(p.ink_2).into();
+        c.table_even = rgb(p.bg_soft).into();
+        c.table_hover = rgb(p.bg_hover).into();
+        c.table_active = rgb(p.indigo_wash).into();
+        c.table_active_border = rgb(p.border_selected).into();
+        c.table_row_border = rgb(p.border_soft).into();
         c.scrollbar = gpui::transparent_black();
-        c.scrollbar_thumb = rgba(0x47586c52).into();
-        c.scrollbar_thumb_hover = rgba(0x47586c80).into();
+        c.scrollbar_thumb = rgba(p.scroll_thumb_rgba).into();
+        c.scrollbar_thumb_hover = rgba(p.scroll_thumb_hover_rgba).into();
     });
+}
+
+// ---------------------------------------------------------------------------
+// Brand Mark: E · 折翼书签 M (vector GPU canvas matching app icon)
+// ---------------------------------------------------------------------------
+pub fn brand_mark(size_px: f32) -> impl IntoElement {
+    let radius = size_px * 0.24;
+    div()
+        .size(px(size_px))
+        .rounded(px(radius))
+        .flex_shrink_0()
+        .bg(rgb(0xe8eef6))
+        .border_1()
+        .border_color(rgba(if is_dark_mode() {
+            0xffffff48
+        } else {
+            0x0f172a1c
+        }))
+        .overflow_hidden()
+        .child(
+            canvas(
+                |_bounds, _window, _cx| (),
+                move |bounds, (), window, _cx| {
+                    let ox = bounds.origin.x.as_f32();
+                    let oy = bounds.origin.y.as_f32();
+                    let w = bounds.size.width.as_f32();
+                    let h = bounds.size.height.as_f32();
+                    let pt = |nx: f32, ny: f32| point(px(ox + nx * w), px(oy + ny * h));
+
+                    // Left vertical stem (slate-ink)
+                    let mut stem = PathBuilder::fill();
+                    stem.move_to(pt(0.18, 0.26));
+                    stem.line_to(pt(0.35, 0.43));
+                    stem.line_to(pt(0.35, 0.78));
+                    stem.line_to(pt(0.18, 0.78));
+                    stem.close();
+                    if let Ok(path) = stem.build() {
+                        window.paint_path(path, Hsla::from(rgb(0x0f172a)));
+                    }
+
+                    // Upper-left folded crown (mid slate)
+                    let mut crown = PathBuilder::fill();
+                    crown.move_to(pt(0.18, 0.26));
+                    crown.line_to(pt(0.28, 0.16));
+                    crown.line_to(pt(0.60, 0.46));
+                    crown.line_to(pt(0.47, 0.60));
+                    crown.line_to(pt(0.18, 0.34));
+                    crown.close();
+                    if let Ok(path) = crown.build() {
+                        window.paint_path(path, Hsla::from(rgb(0x334155)));
+                    }
+
+                    // Right ascending wing (electric indigo)
+                    let mut wing = PathBuilder::fill();
+                    wing.move_to(pt(0.41, 0.54));
+                    wing.line_to(pt(0.74, 0.20));
+                    wing.line_to(pt(0.84, 0.28));
+                    wing.line_to(pt(0.55, 0.67));
+                    wing.close();
+                    if let Ok(path) = wing.build() {
+                        window.paint_path(path, Hsla::from(rgb(0x4f46e5)));
+                    }
+
+                    // Forward bookmark chevron (sky blue)
+                    let mut chev = PathBuilder::fill();
+                    chev.move_to(pt(0.61, 0.78));
+                    chev.line_to(pt(0.82, 0.50));
+                    chev.line_to(pt(0.82, 0.78));
+                    chev.close();
+                    if let Ok(path) = chev.build() {
+                        window.paint_path(path, Hsla::from(rgb(0x0ea5e9)));
+                    }
+                },
+            )
+            .size_full(),
+        )
 }
 
 // ---------------------------------------------------------------------------
 // Shadows (GPUI blur_radius is Gaussian sigma = CSS blur / 2)
 // ---------------------------------------------------------------------------
 pub fn modal_shadow() -> Vec<BoxShadow> {
-    vec![
-        BoxShadow::new(px(0.), px(12.), rgba(0x0f172a2e).into())
-            .blur_radius(px(15.))
-            .spread_radius(px(-6.)),
-        BoxShadow::new(px(0.), px(0.), rgba(0x0f172a1a).into())
-            .blur_radius(px(0.))
-            .spread_radius(px(1.)),
-    ]
+    if is_dark_mode() {
+        vec![
+            BoxShadow::new(px(0.), px(14.), rgba(0x00000066).into())
+                .blur_radius(px(18.))
+                .spread_radius(px(-6.)),
+            BoxShadow::new(px(0.), px(0.), rgba(0xffffff1a).into())
+                .blur_radius(px(0.))
+                .spread_radius(px(1.)),
+        ]
+    } else {
+        vec![
+            BoxShadow::new(px(0.), px(12.), rgba(0x0f172a2e).into())
+                .blur_radius(px(15.))
+                .spread_radius(px(-6.)),
+            BoxShadow::new(px(0.), px(0.), rgba(0x0f172a1a).into())
+                .blur_radius(px(0.))
+                .spread_radius(px(1.)),
+        ]
+    }
 }
 
 pub fn toast_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow::new(px(0.), px(6.), rgba(0x0f172a33).into())
+    let col = if is_dark_mode() {
+        0x00000066
+    } else {
+        0x0f172a33
+    };
+    vec![BoxShadow::new(px(0.), px(6.), rgba(col).into())
         .blur_radius(px(7.))
         .spread_radius(px(-3.))]
 }
@@ -256,13 +658,14 @@ pub enum PillTone {
 
 impl PillTone {
     pub fn colors(self) -> (u32, u32, u32) {
+        let p = pal();
         match self {
-            PillTone::Neutral => (BG_WELL, INK_2, BORDER_SOFT),
-            PillTone::Accent => (INDIGO_SOFT, INDIGO_ACTIVE, INDIGO_BORDER),
-            PillTone::Teal => (TEAL_SOFT, TEAL, TEAL_BORDER),
-            PillTone::Ochre => (OCHRE_SOFT, OCHRE, OCHRE_SUBTLE_BORDER),
-            PillTone::Ok => (OK_SOFT, OK, OK_BORDER),
-            PillTone::Rose => (ROSE_SOFT, ROSE, ROSE_BORDER),
+            PillTone::Neutral => (p.bg_well, p.ink_2, p.border_soft),
+            PillTone::Accent => (p.indigo_soft, p.indigo_active, p.indigo_border),
+            PillTone::Teal => (p.teal_soft, p.teal, p.teal_border),
+            PillTone::Ochre => (p.ochre_soft, p.ochre, p.ochre_subtle_border),
+            PillTone::Ok => (p.ok_soft, p.ok, p.ok_border),
+            PillTone::Rose => (p.rose_soft, p.rose, p.rose_border),
         }
     }
 }
@@ -332,14 +735,27 @@ pub fn agent_short_name(agent: &str) -> &'static str {
 }
 
 pub fn agent_chip_colors(agent: &str) -> (u32, u32, u32) {
-    match agent.to_ascii_lowercase().as_str() {
-        "claude" | "claude-code" => (0xfef3c7, 0x92400e, 0xfcd34d),
-        "codex" | "codex-cli" => (0xd1fae5, 0x065f46, 0x6ee7b7),
-        "dsh" => (0xe0f2fe, 0x075985, 0x7dd3fc),
-        "opencode" => (0xede9fe, 0x5b21b6, 0xc4b5fd),
-        "antigravity" | "agy" | "orca" => (0xfce7f3, 0x9d174d, 0xf9a8d4),
-        "zcode" => (0xe2e8f0, 0x475569, 0xcbd5e1),
-        _ => (BG_WELL, INK_2, BORDER_SOFT),
+    let p = pal();
+    if is_dark_mode() {
+        match agent.to_ascii_lowercase().as_str() {
+            "claude" | "claude-code" => (0x332510, 0xfcd34d, 0x785216),
+            "codex" | "codex-cli" => (0x0e2d24, 0x6ee7b7, 0x1c5c46),
+            "dsh" => (0x0c2940, 0x7dd3fc, 0x1d4e75),
+            "opencode" => (0x251b45, 0xc4b5fd, 0x4c378a),
+            "antigravity" | "agy" | "orca" => (0x3b152a, 0xf9a8d4, 0x732850),
+            "zcode" => (0x202a3d, 0xcbd5e1, 0x3b4c6b),
+            _ => (p.bg_well, p.ink_2, p.border_soft),
+        }
+    } else {
+        match agent.to_ascii_lowercase().as_str() {
+            "claude" | "claude-code" => (0xfef3c7, 0x92400e, 0xfcd34d),
+            "codex" | "codex-cli" => (0xd1fae5, 0x065f46, 0x6ee7b7),
+            "dsh" => (0xe0f2fe, 0x075985, 0x7dd3fc),
+            "opencode" => (0xede9fe, 0x5b21b6, 0xc4b5fd),
+            "antigravity" | "agy" | "orca" => (0xfce7f3, 0x9d174d, 0xf9a8d4),
+            "zcode" => (0xe2e8f0, 0x475569, 0xcbd5e1),
+            _ => (p.bg_well, p.ink_2, p.border_soft),
+        }
     }
 }
 
@@ -371,30 +787,32 @@ pub fn status_dot(color_hex: u32) -> Div {
 }
 
 pub fn card_surface() -> Div {
+    let p = pal();
     v_flex()
-        .bg(rgb(BG_CARD))
+        .bg(rgb(p.bg_card))
         .border_1()
-        .border_color(rgb(BORDER_SOFT))
+        .border_color(rgb(p.border_soft))
         .rounded(px(12.))
         .p(px(14.))
 }
 
 pub fn tonal_well() -> Div {
     v_flex()
-        .bg(rgb(BG_SOFT))
+        .bg(rgb(pal().bg_soft))
         .rounded(px(8.))
         .p(px(10.))
 }
 
 pub fn code_well() -> Div {
+    let p = pal();
     v_flex()
-        .bg(rgb(BG_WELL))
+        .bg(rgb(p.bg_well))
         .rounded(px(8.))
         .p(px(10.))
         .font_family(MONO_FONT)
         .text_size(px(FONT_MONO_BODY))
         .line_height(px(18.))
-        .text_color(rgb(INK_2))
+        .text_color(rgb(p.ink_2))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -409,8 +827,7 @@ pub enum BtnKind {
     DangerSolid,
 }
 
-/// Crisp Nordic Mist button with uniform hover, active, disabled, and icon geometry.
-/// Single elevation (border only, no blurred shadows on resting buttons).
+/// Crisp button with uniform hover, active, disabled, and icon geometry.
 pub fn action_btn(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -420,36 +837,98 @@ pub fn action_btn(
     disabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let p = pal();
+    let solid_fg = if is_dark_mode() { 0xf8fafc } else { p.bg_card };
     let (bg, fg, brd, hover_bg, active_bg, hover_brd) = match kind {
-        BtnKind::Primary => (INDIGO, BG_CARD, INDIGO, INDIGO_HOVER, INDIGO_ACTIVE, INDIGO_HOVER),
-        BtnKind::Secondary => (BG_CARD, INK, BORDER, BG_HOVER, BORDER_SOFT, BORDER_STRONG),
-        BtnKind::Ghost => (BG_SOFT, INK_2, BG_SOFT, BG_HOVER, BORDER_SOFT, BG_HOVER),
-        BtnKind::Teal => (TEAL_SOFT, TEAL, TEAL_BORDER, 0xb2f5ea, 0x99f6e4, TEAL),
-        BtnKind::Ochre => (OCHRE_SOFT, OCHRE, OCHRE_BORDER, 0xfde68a, 0xfcd34d, OCHRE),
-        BtnKind::Ok => (OK_SOFT, OK, OK_BORDER, 0xa7f3d0, 0x6ee7b7, OK),
-        BtnKind::Danger => (ROSE_SOFT, ROSE, ROSE_BORDER, 0xfecdd3, 0xfda4af, ROSE_STRONG_BORDER),
-        BtnKind::DangerSolid => (ROSE, BG_CARD, ROSE, 0x9f1239, 0x881337, 0x9f1239),
+        BtnKind::Primary => (
+            p.indigo,
+            solid_fg,
+            p.indigo,
+            p.indigo_hover,
+            p.indigo_active,
+            p.indigo_hover,
+        ),
+        BtnKind::Secondary => (
+            p.bg_card,
+            p.ink,
+            p.border,
+            p.bg_hover,
+            p.border_soft,
+            p.border_strong,
+        ),
+        BtnKind::Ghost => (
+            p.bg_soft,
+            p.ink_2,
+            p.bg_soft,
+            p.bg_hover,
+            p.border_soft,
+            p.bg_hover,
+        ),
+        BtnKind::Teal => (
+            p.teal_soft,
+            p.teal,
+            p.teal_border,
+            p.teal_hover,
+            p.teal_active,
+            p.teal,
+        ),
+        BtnKind::Ochre => (
+            p.ochre_soft,
+            p.ochre,
+            p.ochre_border,
+            p.ochre_hover,
+            p.ochre_active,
+            p.ochre,
+        ),
+        BtnKind::Ok => (
+            p.ok_soft,
+            p.ok,
+            p.ok_border,
+            p.ok_hover,
+            p.ok_active,
+            p.ok,
+        ),
+        BtnKind::Danger => (
+            p.rose_soft,
+            p.rose,
+            p.rose_border,
+            p.rose_hover,
+            p.rose_active,
+            p.rose_strong_border,
+        ),
+        BtnKind::DangerSolid => (
+            p.rose,
+            if is_dark_mode() { 0x0b1120 } else { 0xffffff },
+            p.rose,
+            p.danger_solid_hover,
+            p.danger_solid_active,
+            p.danger_solid_hover,
+        ),
     };
 
     let height = if compact { px(26.) } else { px(30.) };
     let pad_x = if compact { px(9.) } else { px(12.) };
-    let font_sz = if compact { px(FONT_CAPTION) } else { px(FONT_UI_SM) };
+    let font_sz = if compact {
+        px(FONT_CAPTION)
+    } else {
+        px(FONT_UI_SM)
+    };
 
     let base_bg = if matches!(kind, BtnKind::Ghost) {
         gpui::transparent_black()
     } else if disabled {
-        rgb(BG_WELL).into()
+        rgb(p.bg_well).into()
     } else {
         rgb(bg).into()
     };
     let base_brd = if matches!(kind, BtnKind::Ghost) {
         gpui::transparent_black()
     } else if disabled {
-        rgb(BORDER_SOFT).into()
+        rgb(p.border_soft).into()
     } else {
         rgb(brd).into()
     };
-    let text_col = if disabled { INK_DISABLED } else { fg };
+    let text_col = if disabled { p.ink_disabled } else { fg };
 
     let label_str: SharedString = label.into();
     let mut el = div()
@@ -519,46 +998,108 @@ pub fn spinner_action_btn(
     disabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let p = pal();
     let is_disabled = disabled || loading;
+    let solid_fg = if is_dark_mode() { 0xf8fafc } else { p.bg_card };
     let (bg, fg, brd, hover_bg, active_bg, hover_brd) = match kind {
-        BtnKind::Primary => (INDIGO, BG_CARD, INDIGO, INDIGO_HOVER, INDIGO_ACTIVE, INDIGO_HOVER),
-        BtnKind::Secondary => (BG_CARD, INK, BORDER, BG_HOVER, BORDER_SOFT, BORDER_STRONG),
-        BtnKind::Ghost => (BG_SOFT, INK_2, BG_SOFT, BG_HOVER, BORDER_SOFT, BG_HOVER),
-        BtnKind::Teal => (TEAL_SOFT, TEAL, TEAL_BORDER, 0xb2f5ea, 0x99f6e4, TEAL),
-        BtnKind::Ochre => (OCHRE_SOFT, OCHRE, OCHRE_BORDER, 0xfde68a, 0xfcd34d, OCHRE),
-        BtnKind::Ok => (OK_SOFT, OK, OK_BORDER, 0xa7f3d0, 0x6ee7b7, OK),
-        BtnKind::Danger => (ROSE_SOFT, ROSE, ROSE_BORDER, 0xfecdd3, 0xfda4af, ROSE_STRONG_BORDER),
-        BtnKind::DangerSolid => (ROSE, BG_CARD, ROSE, 0x9f1239, 0x881337, 0x9f1239),
+        BtnKind::Primary => (
+            p.indigo,
+            solid_fg,
+            p.indigo,
+            p.indigo_hover,
+            p.indigo_active,
+            p.indigo_hover,
+        ),
+        BtnKind::Secondary => (
+            p.bg_card,
+            p.ink,
+            p.border,
+            p.bg_hover,
+            p.border_soft,
+            p.border_strong,
+        ),
+        BtnKind::Ghost => (
+            p.bg_soft,
+            p.ink_2,
+            p.bg_soft,
+            p.bg_hover,
+            p.border_soft,
+            p.bg_hover,
+        ),
+        BtnKind::Teal => (
+            p.teal_soft,
+            p.teal,
+            p.teal_border,
+            p.teal_hover,
+            p.teal_active,
+            p.teal,
+        ),
+        BtnKind::Ochre => (
+            p.ochre_soft,
+            p.ochre,
+            p.ochre_border,
+            p.ochre_hover,
+            p.ochre_active,
+            p.ochre,
+        ),
+        BtnKind::Ok => (
+            p.ok_soft,
+            p.ok,
+            p.ok_border,
+            p.ok_hover,
+            p.ok_active,
+            p.ok,
+        ),
+        BtnKind::Danger => (
+            p.rose_soft,
+            p.rose,
+            p.rose_border,
+            p.rose_hover,
+            p.rose_active,
+            p.rose_strong_border,
+        ),
+        BtnKind::DangerSolid => (
+            p.rose,
+            if is_dark_mode() { 0x0b1120 } else { 0xffffff },
+            p.rose,
+            p.danger_solid_hover,
+            p.danger_solid_active,
+            p.danger_solid_hover,
+        ),
     };
 
     let height = if compact { px(26.) } else { px(30.) };
     let pad_x = if compact { px(9.) } else { px(12.) };
-    let font_sz = if compact { px(FONT_CAPTION) } else { px(FONT_UI_SM) };
+    let font_sz = if compact {
+        px(FONT_CAPTION)
+    } else {
+        px(FONT_UI_SM)
+    };
 
     let base_bg = if loading && matches!(kind, BtnKind::Primary) {
-        rgb(INDIGO).into()
+        rgb(p.indigo).into()
     } else if loading && matches!(kind, BtnKind::DangerSolid) {
-        rgb(ROSE).into()
+        rgb(p.rose).into()
     } else if matches!(kind, BtnKind::Ghost) {
         gpui::transparent_black()
     } else if is_disabled && !loading {
-        rgb(BG_WELL).into()
+        rgb(p.bg_well).into()
     } else {
         rgb(bg).into()
     };
     let base_brd = if loading && matches!(kind, BtnKind::Primary) {
-        rgb(INDIGO).into()
+        rgb(p.indigo).into()
     } else if loading && matches!(kind, BtnKind::DangerSolid) {
-        rgb(ROSE).into()
+        rgb(p.rose).into()
     } else if matches!(kind, BtnKind::Ghost) {
         gpui::transparent_black()
     } else if is_disabled && !loading {
-        rgb(BORDER_SOFT).into()
+        rgb(p.border_soft).into()
     } else {
         rgb(brd).into()
     };
     let text_col = if is_disabled && !loading {
-        INK_DISABLED
+        p.ink_disabled
     } else {
         fg
     };
@@ -620,12 +1161,35 @@ pub fn icon_action_btn(
     disabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let p = pal();
+    let solid_fg = if is_dark_mode() { 0xf8fafc } else { p.bg_card };
     let (bg, fg, brd, hover_bg, active_bg, hover_brd) = match kind {
-        BtnKind::Primary => (INDIGO, BG_CARD, INDIGO, INDIGO_HOVER, INDIGO_ACTIVE, INDIGO_HOVER),
-        BtnKind::Secondary => (BG_CARD, INK_2, BORDER, BG_HOVER, BORDER_SOFT, BORDER_STRONG),
-        _ => (BG_SOFT, INK_2, BG_SOFT, BG_HOVER, BORDER_SOFT, BG_HOVER),
+        BtnKind::Primary => (
+            p.indigo,
+            solid_fg,
+            p.indigo,
+            p.indigo_hover,
+            p.indigo_active,
+            p.indigo_hover,
+        ),
+        BtnKind::Secondary => (
+            p.bg_card,
+            p.ink_2,
+            p.border,
+            p.bg_hover,
+            p.border_soft,
+            p.border_strong,
+        ),
+        _ => (
+            p.bg_soft,
+            p.ink_2,
+            p.bg_soft,
+            p.bg_hover,
+            p.border_soft,
+            p.bg_hover,
+        ),
     };
-    let text_col = if disabled { INK_DISABLED } else { fg };
+    let text_col = if disabled { p.ink_disabled } else { fg };
     let el = div()
         .id(id.into())
         .aria_label(aria_label.into())
@@ -638,7 +1202,7 @@ pub fn icon_action_btn(
         .bg(if matches!(kind, BtnKind::Ghost) {
             gpui::transparent_black()
         } else if disabled {
-            rgb(BG_WELL).into()
+            rgb(p.bg_well).into()
         } else {
             rgb(bg).into()
         })
@@ -646,7 +1210,7 @@ pub fn icon_action_btn(
         .border_color(if matches!(kind, BtnKind::Ghost) {
             gpui::transparent_black()
         } else if disabled {
-            rgb(BORDER_SOFT).into()
+            rgb(p.border_soft).into()
         } else {
             rgb(brd).into()
         })
@@ -667,7 +1231,7 @@ pub fn icon_action_btn(
     }
 }
 
-/// Soft Nordic Mist info/ok/warn/error banner without side-stripe accent bars.
+/// Soft info/ok/warn/error banner without side-stripe accent bars.
 pub fn notice_banner(
     icon: IconName,
     tone: PillTone,
@@ -686,7 +1250,13 @@ pub fn notice_banner(
         .text_color(rgb(fg))
         .text_size(px(FONT_UI_SM))
         .line_height(px(17.))
-        .child(Icon::new(icon).small().text_color(rgb(fg)).mt(px(1.)).flex_shrink_0())
+        .child(
+            Icon::new(icon)
+                .small()
+                .text_color(rgb(fg))
+                .mt(px(1.))
+                .flex_shrink_0(),
+        )
         .child(div().flex_1().min_w_0().child(message.into()))
 }
 
@@ -696,36 +1266,37 @@ pub fn empty_state_card(
     description: impl Into<SharedString>,
     action: Option<AnyElement>,
 ) -> Div {
+    let p = pal();
     let mut box_el = v_flex()
         .items_center()
         .justify_center()
         .gap(px(8.))
         .p(px(24.))
         .rounded(px(12.))
-        .bg(rgb(BG_SOFT))
+        .bg(rgb(p.bg_soft))
         .border_1()
-        .border_color(rgb(BORDER_SOFT))
+        .border_color(rgb(p.border_soft))
         .child(
             div()
                 .size(px(36.))
                 .rounded_full()
-                .bg(rgb(BG_WELL))
+                .bg(rgb(p.bg_well))
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Icon::new(icon).text_color(rgb(INK_MUTED))),
+                .child(Icon::new(icon).text_color(rgb(p.ink_muted))),
         )
         .child(
             div()
                 .text_size(px(FONT_CARD_TITLE))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(INK))
+                .text_color(rgb(p.ink))
                 .child(title.into()),
         )
         .child(
             div()
                 .text_size(px(FONT_UI_SM))
-                .text_color(rgb(INK_MUTED))
+                .text_color(rgb(p.ink_muted))
                 .max_w(px(380.))
                 .child(description.into()),
         );

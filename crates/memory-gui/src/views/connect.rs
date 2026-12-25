@@ -16,12 +16,7 @@ use memory_core::ConnectScope;
 
 use crate::app::MemoryRecallApp;
 use crate::theme::{
-    action_btn, card_surface, empty_state_card, icon_action_btn, notice_banner, pill,
-    pill_with_icon, spinner_action_btn, status_dot, BtnKind, PillTone, BG_CANVAS, BG_CARD,
-    BG_HOVER, BG_LIST_COL, BG_SOFT, BG_WELL, BORDER, BORDER_SELECTED, BORDER_SOFT, DIFF_ADD_BG,
-    DIFF_ADD_FG, DIFF_REM_BG, DIFF_REM_FG, DOT_IDLE, FONT_CAPTION, FONT_CARD_TITLE,
-    FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM, INDIGO_ACTIVE, INK, INK_2,
-    INK_DISABLED, INK_FOCAL, INK_MUTED, MONO_FONT, OK, OK_DOT, OK_SWITCH, STAR_GOLD,
+    pal, action_btn, card_surface, empty_state_card, icon_action_btn, notice_banner, pill, pill_with_icon, spinner_action_btn, status_dot, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM, MONO_FONT,
 };
 
 pub fn render_connect_view(
@@ -48,9 +43,9 @@ pub fn render_connect_view(
         .h(px(56.))
         .flex_shrink_0()
         .px(px(18.))
-        .bg(rgb(BG_SOFT))
+        .bg(rgb(pal().bg_soft))
         .border_b_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(pal().border))
         .items_center()
         .justify_between()
         .gap(px(12.))
@@ -62,7 +57,7 @@ pub fn render_connect_view(
                     div()
                         .text_size(px(FONT_PAGE_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK))
+                        .text_color(rgb(pal().ink))
                         .child("Agent 接入"),
                 )
                 .child(pill(
@@ -96,9 +91,9 @@ pub fn render_connect_view(
         .h_full()
         .min_h_0()
         .flex_shrink_0()
-        .bg(rgb(BG_LIST_COL))
+        .bg(rgb(pal().bg_list_col))
         .border_r_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(pal().border))
         .p(px(8.))
         .gap(px(3.))
         .overflow_y_scrollbar();
@@ -107,11 +102,11 @@ pub fn render_connect_view(
         let aid = ag.agent.clone();
         let active = app.connect_agent_id == ag.agent;
         let dot_color = if !ag.detected {
-            DOT_IDLE
+            pal().dot_idle
         } else if ag.mcp_configured {
-            OK_DOT
+            pal().ok_dot
         } else {
-            STAR_GOLD
+            pal().star_gold
         };
 
         let summary = if !ag.detected {
@@ -143,12 +138,12 @@ pub fn render_connect_view(
                 .rounded(px(8.))
                 .border_1()
                 .border_color(if active {
-                    rgb(BORDER_SELECTED).into()
+                    rgb(pal().border_selected).into()
                 } else {
                     gpui::transparent_black()
                 })
                 .bg(if active {
-                    rgb(BG_CARD).into()
+                    rgb(pal().bg_card).into()
                 } else {
                     gpui::transparent_black()
                 })
@@ -160,7 +155,7 @@ pub fn render_connect_view(
                     if active {
                         s
                     } else {
-                        s.bg(rgb(BG_HOVER))
+                        s.bg(rgb(pal().bg_hover))
                     }
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -186,9 +181,9 @@ pub fn render_connect_view(
                                     FontWeight::MEDIUM
                                 })
                                 .text_color(rgb(if !ag.detected {
-                                    INK_DISABLED
+                                    pal().ink_disabled
                                 } else {
-                                    INK
+                                    pal().ink
                                 }))
                                 .child(ag.display_name.clone()),
                         )
@@ -196,7 +191,7 @@ pub fn render_connect_view(
                             el.child(
                                 Icon::new(IconName::ChevronRight)
                                     .xsmall()
-                                    .text_color(rgb(INDIGO_ACTIVE)),
+                                    .text_color(rgb(pal().indigo_active)),
                             )
                         }),
                 )
@@ -206,9 +201,9 @@ pub fn render_connect_view(
                         .truncate()
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(if !ag.detected {
-                            INK_DISABLED
+                            pal().ink_disabled
                         } else {
-                            INK_MUTED
+                            pal().ink_muted
                         }))
                         .child(summary),
                 ),
@@ -222,7 +217,7 @@ pub fn render_connect_view(
         .min_h_0()
         .min_w_0()
         .overflow_hidden()
-        .bg(rgb(BG_CANVAS))
+        .bg(rgb(pal().bg_canvas))
         .child(header)
         .child(
             h_flex()
@@ -342,7 +337,7 @@ fn render_connect_detail(
                             div()
                                 .text_size(px(FONT_PAGE_TITLE))
                                 .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(INK_FOCAL))
+                                .text_color(rgb(pal().ink_focal))
                                 .child(ag.display_name.clone()),
                         )
                         .child(
@@ -351,8 +346,8 @@ fn render_connect_detail(
                                 .gap(px(5.))
                                 .text_size(px(FONT_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(if mcp_connected { OK } else { INK_MUTED }))
-                                .child(status_dot(if mcp_connected { OK_DOT } else { STAR_GOLD }))
+                                .text_color(rgb(if mcp_connected { pal().ok } else { pal().ink_muted }))
+                                .child(status_dot(if mcp_connected { pal().ok_dot } else { pal().star_gold }))
                                 .child(if mcp_connected { "已连接" } else { "待接入" }),
                         ),
                 )
@@ -362,7 +357,7 @@ fn render_connect_detail(
                         .truncate()
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_MONO_META))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child(ag.config_path.clone()),
                 ),
         )
@@ -431,7 +426,7 @@ fn render_connect_detail(
             .w_full()
             .p(px(10.))
             .rounded(px(8.))
-            .bg(rgb(BG_WELL))
+            .bg(rgb(pal().bg_well))
             .font_family(MONO_FONT)
             .text_size(px(FONT_MONO_BODY))
             .line_height(px(18.))
@@ -443,17 +438,17 @@ fn render_connect_detail(
                     if cfg.unified_diff.trim().is_empty() {
                         diff_view = diff_view.child(
                             div()
-                                .text_color(rgb(INK_MUTED))
+                                .text_color(rgb(pal().ink_muted))
                                 .child("无差异：当前配置已同步。"),
                         );
                     } else {
                         for line in cfg.unified_diff.lines() {
                             let (bg, fg) = if line.starts_with('+') && !line.starts_with("+++") {
-                                (Some(DIFF_ADD_BG), DIFF_ADD_FG)
+                                (Some(pal().diff_add_bg), pal().diff_add_fg)
                             } else if line.starts_with('-') && !line.starts_with("---") {
-                                (Some(DIFF_REM_BG), DIFF_REM_FG)
+                                (Some(pal().diff_rem_bg), pal().diff_rem_fg)
                             } else {
-                                (None, INK_2)
+                                (None, pal().ink_2)
                             };
                             let mut line_el = div()
                                 .px(px(6.))
@@ -472,7 +467,7 @@ fn render_connect_detail(
                 Err(err) => {
                     diff_view = diff_view.child(
                         div()
-                            .text_color(rgb(DIFF_REM_FG))
+                            .text_color(rgb(pal().diff_rem_fg))
                             .child(format!("无法生成配置预览：{err}")),
                     );
                 }
@@ -503,7 +498,7 @@ fn render_connect_detail(
                 .px(px(16.))
                 .py(px(14.))
                 .border_b_1()
-                .border_color(rgb(BORDER_SOFT))
+                .border_color(rgb(pal().border_soft))
                 .child(
                     h_flex()
                         .w_full()
@@ -519,13 +514,13 @@ fn render_connect_detail(
                                     div()
                                         .text_size(px(FONT_CARD_TITLE))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(INK))
+                                        .text_color(rgb(pal().ink))
                                         .child("MCP 服务"),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(FONT_CAPTION))
-                                        .text_color(rgb(if mcp_connected { OK } else { INK_MUTED }))
+                                        .text_color(rgb(if mcp_connected { pal().ok } else { pal().ink_muted }))
                                         .child(if mcp_connected { "已写入" } else { "未配置" }),
                                 ),
                         )
@@ -584,7 +579,7 @@ fn render_connect_detail(
                 .px(px(16.))
                 .py(px(14.))
                 .border_b_1()
-                .border_color(rgb(BORDER_SOFT))
+                .border_color(rgb(pal().border_soft))
                 .items_center()
                 .justify_between()
                 .gap(px(12.))
@@ -596,14 +591,14 @@ fn render_connect_detail(
                             div()
                                 .text_size(px(FONT_CARD_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(INK))
+                                .text_color(rgb(pal().ink))
                                 .child("CLI Skill"),
                         )
                         .child(
                             div()
                                 .font_family(MONO_FONT)
                                 .text_size(px(FONT_MONO_META))
-                                .text_color(rgb(INK_MUTED))
+                                .text_color(rgb(pal().ink_muted))
                                 .child("memory-recall"),
                         ),
                 )
@@ -614,7 +609,7 @@ fn render_connect_detail(
                         .child(
                             div()
                                 .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(if skill_installed { OK } else { INK_MUTED }))
+                                .text_color(rgb(if skill_installed { pal().ok } else { pal().ink_muted }))
                                 .child(if skill_installed { "已安装" } else { "未安装" }),
                         )
                         .child(action_btn(
@@ -647,14 +642,14 @@ fn render_connect_detail(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if hook_supported { INK } else { INK_DISABLED }))
+                        .text_color(rgb(if hook_supported { pal().ink } else { pal().ink_disabled }))
                         .child("会话 Hooks"),
                 )
                 .child(if hook_supported {
                     Switch::new("sw-cn-hooks")
                         .checked(hook_enabled)
                         .disabled(false)
-                        .color(Hsla::from(rgb(OK_SWITCH)))
+                        .color(Hsla::from(rgb(pal().ok_switch)))
                         .accessibility_label("会话 Hooks")
                         .on_change(cx.listener(move |this, val: &bool, _, cx| {
                             this.toggle_agent_hook(aid_hook.clone(), *val, cx);
@@ -663,7 +658,7 @@ fn render_connect_detail(
                 } else {
                     div()
                         .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child("暂不支持")
                         .into_any_element()
                 }),
@@ -685,11 +680,11 @@ fn render_connect_detail(
                 .items_center()
                 .gap(px(6.))
                 .text_size(px(FONT_CAPTION))
-                .text_color(rgb(INK_MUTED))
+                .text_color(rgb(pal().ink_muted))
                 .child(
                     Icon::new(IconName::ShieldCheck)
                         .xsmall()
-                        .text_color(rgb(INK_MUTED)),
+                        .text_color(rgb(pal().ink_muted)),
                 )
                 .child("写入前自动备份至 backups/"),
         );

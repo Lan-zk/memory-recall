@@ -41,7 +41,7 @@ fn default_context_budget() -> usize {
 }
 
 fn default_theme_mode() -> String {
-    "nordic-mist".to_string()
+    "system".to_string()
 }
 
 fn default_organize_agent_id() -> String {
@@ -232,6 +232,8 @@ pub struct UiPreferences {
     pub last_selected_project: Option<String>,
     #[serde(default = "default_true")]
     pub redact_on_export: bool,
+    #[serde(default = "default_true")]
+    pub minimize_to_tray: bool,
 }
 
 impl Default for UiPreferences {
@@ -242,6 +244,7 @@ impl Default for UiPreferences {
             developer_insights_expanded: false,
             last_selected_project: None,
             redact_on_export: true,
+            minimize_to_tray: true,
         }
     }
 }

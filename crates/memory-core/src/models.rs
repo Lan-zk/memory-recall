@@ -675,6 +675,20 @@ pub struct CacheFlowEdge {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HourlyCacheBucket {
+    pub hour_label: String,
+    pub start_epoch: i64,
+    pub end_epoch: i64,
+    pub read_calls: i64,
+    pub hits: i64,
+    pub writes: i64,
+    pub tokens_served: i64,
+    pub top_tier: String,
+    pub top_agent: String,
+    pub latest_event_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CacheTelemetrySummary {
     pub total_calls_7d: i64,
     pub total_hits_7d: i64,
@@ -688,4 +702,6 @@ pub struct CacheTelemetrySummary {
     pub daily_7d: Vec<DailyCachePoint>,
     #[serde(default)]
     pub tier_agent_flows: Vec<CacheFlowEdge>,
+    #[serde(default)]
+    pub hourly_24h: Vec<HourlyCacheBucket>,
 }

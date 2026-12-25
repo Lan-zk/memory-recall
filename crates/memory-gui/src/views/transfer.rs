@@ -11,12 +11,7 @@ use gpui_kit::*;
 use crate::app::MemoryRecallApp;
 use crate::state::{compose_selective_draft, is_text_turn, ActiveView, TransferMode};
 use crate::theme::{
-    action_btn, agent_short_name, card_surface, code_well, empty_state_card, ghost_btn,
-    notice_banner, pill, pill_with_icon, spinner_action_btn, tonal_well, BtnKind, PillTone,
-    BG_CARD, BG_HOVER, BG_SOFT, BG_WELL, BORDER, BORDER_FOCUS, BORDER_SOFT, FONT_BODY,
-    FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM,
-    INDIGO_BORDER, INDIGO_META, INDIGO_WASH, INK, INK_2, INK_DISABLED, INK_MUTED, MONO_FONT, OK,
-    OK_BORDER, OK_META, OK_SOFT,
+    pal, action_btn, agent_short_name, card_surface, code_well, empty_state_card, ghost_btn, notice_banner, pill, pill_with_icon, spinner_action_btn, tonal_well, BtnKind, PillTone, FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM, MONO_FONT,
 };
 
 pub fn render_transfer_view(
@@ -61,9 +56,9 @@ pub fn render_transfer_view(
         .w_full()
         .px(px(18.))
         .py(px(12.))
-        .bg(rgb(BG_SOFT))
+        .bg(rgb(pal().bg_soft))
         .border_b_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(pal().border))
         .items_center()
         .justify_between()
         .gap(px(12.))
@@ -92,14 +87,14 @@ pub fn render_transfer_view(
                             div()
                                 .text_size(px(FONT_PAGE_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(INK))
+                                .text_color(rgb(pal().ink))
                                 .truncate()
                                 .child(format!("带到其他 Agent 继续 · {}", sess.title)),
                         )
                         .child(
                             div()
                                 .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(INK_MUTED))
+                                .text_color(rgb(pal().ink_muted))
                                 .truncate()
                                 .child(format!(
                                     "来源：{} · 原项目 {}",
@@ -187,7 +182,7 @@ fn render_native_mode(
             div()
                 .text_size(px(FONT_CARD_TITLE))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(if disabled { INK_DISABLED } else { INK }))
+                .text_color(rgb(if disabled { pal().ink_disabled } else { pal().ink }))
                 .child(*label),
         );
         if *support == "experimental" {
@@ -204,18 +199,18 @@ fn render_native_mode(
             .rounded(px(10.))
             .border_1()
             .border_color(rgb(if selected {
-                BORDER_FOCUS
+                pal().border_focus
             } else if disabled {
-                BORDER_SOFT
+                pal().border_soft
             } else {
-                BORDER
+                pal().border
             }))
             .bg(rgb(if selected {
-                INDIGO_WASH
+                pal().indigo_wash
             } else if disabled {
-                BG_WELL
+                pal().bg_well
             } else {
-                BG_CARD
+                pal().bg_card
             }))
             .flex()
             .flex_col()
@@ -225,11 +220,11 @@ fn render_native_mode(
                 div()
                     .text_size(px(FONT_CAPTION))
                     .text_color(rgb(if selected {
-                        INDIGO_META
+                        pal().indigo_meta
                     } else if disabled {
-                        INK_DISABLED
+                        pal().ink_disabled
                     } else {
-                        INK_MUTED
+                        pal().ink_muted
                     }))
                     .child(if disabled {
                         "未安装"
@@ -246,7 +241,7 @@ fn render_native_mode(
                     if selected {
                         s
                     } else {
-                        s.bg(rgb(BG_SOFT)).border_color(rgb(INDIGO_BORDER))
+                        s.bg(rgb(pal().bg_soft)).border_color(rgb(pal().indigo_border))
                     }
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -288,7 +283,7 @@ fn render_native_mode(
                         div()
                             .text_size(px(FONT_UI_SM))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(INK))
+                            .text_color(rgb(pal().ink))
                             .flex_shrink_0()
                             .child("目标项目目录"),
                     )
@@ -299,10 +294,10 @@ fn render_native_mode(
                             .px(px(10.))
                             .py(px(6.))
                             .rounded(px(8.))
-                            .bg(rgb(BG_WELL))
+                            .bg(rgb(pal().bg_well))
                             .font_family(MONO_FONT)
                             .text_size(px(FONT_MONO_META))
-                            .text_color(rgb(INK_2))
+                            .text_color(rgb(pal().ink_2))
                             .truncate()
                             .child(target_dir),
                     ),
@@ -344,20 +339,20 @@ fn render_native_mode(
         let mut r_box = v_flex()
             .p(px(14.))
             .rounded(px(12.))
-            .bg(rgb(OK_SOFT))
+            .bg(rgb(pal().ok_soft))
             .border_1()
-            .border_color(rgb(OK_BORDER))
+            .border_color(rgb(pal().ok_border))
             .gap(px(8.))
             .child(
                 h_flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(Icon::new(IconName::CircleCheck).small().text_color(rgb(OK)))
+                    .child(Icon::new(IconName::CircleCheck).small().text_color(rgb(pal().ok)))
                     .child(
                         div()
                             .text_size(px(FONT_CARD_TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(OK))
+                            .text_color(rgb(pal().ok))
                             .child(if receipt.reused {
                                 format!(
                                     "已复用既有原生会话（{}）",
@@ -374,7 +369,7 @@ fn render_native_mode(
             .child(
                 div()
                     .text_size(px(FONT_UI_SM))
-                    .text_color(rgb(OK_META))
+                    .text_color(rgb(pal().ok_meta))
                     .child(format!(
                         "写入 {} 条脱敏正文 · 已脱敏 {} 处敏感信息 · 备份：{backup_desc}",
                         receipt.events_written, receipt.secrets_redacted
@@ -384,7 +379,7 @@ fn render_native_mode(
                 div()
                     .font_family(MONO_FONT)
                     .text_size(px(FONT_MONO_META))
-                    .text_color(rgb(OK_META))
+                    .text_color(rgb(pal().ok_meta))
                     .child(format!("目标路径：{}", receipt.target_path)),
             );
 
@@ -392,7 +387,7 @@ fn render_native_mode(
             r_box = r_box.child(
                 div()
                     .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(OK_META))
+                    .text_color(rgb(pal().ok_meta))
                     .child(receipt.warnings.join(" · ")),
             );
         }
@@ -407,12 +402,12 @@ fn render_native_mode(
                             .px(px(10.))
                             .py(px(5.))
                             .rounded(px(6.))
-                            .bg(rgb(BG_CARD))
+                            .bg(rgb(pal().bg_card))
                             .border_1()
-                            .border_color(rgb(OK_BORDER))
+                            .border_color(rgb(pal().ok_border))
                             .font_family(MONO_FONT)
                             .text_size(px(FONT_MONO_BODY))
-                            .text_color(rgb(INK))
+                            .text_color(rgb(pal().ink))
                             .child(receipt.resume_command.clone()),
                     )
                     .child(action_btn(
@@ -438,13 +433,13 @@ fn render_native_mode(
         let is_user = ev.role == "user";
         verify_rows = verify_rows.child(
             tonal_well()
-                .bg(rgb(if is_user { INDIGO_WASH } else { BG_SOFT }))
+                .bg(rgb(if is_user { pal().indigo_wash } else { pal().bg_soft }))
                 .gap(px(4.))
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if is_user { INDIGO_META } else { INK_MUTED }))
+                        .text_color(rgb(if is_user { pal().indigo_meta } else { pal().ink_muted }))
                         .child(format!(
                             "{} · {}",
                             idx + 1,
@@ -455,7 +450,7 @@ fn render_native_mode(
                     div()
                         .text_size(px(FONT_BODY))
                         .line_height(px(20.))
-                        .text_color(rgb(INK))
+                        .text_color(rgb(pal().ink))
                         .child(memory_core::redact_secrets(&ev.content)),
                 ),
         );
@@ -474,13 +469,13 @@ fn render_native_mode(
                         div()
                             .text_size(px(FONT_CARD_TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(INK))
+                            .text_color(rgb(pal().ink))
                             .child(format!("核对将写入的正文（{} 条）", text_events.len())),
                     )
                     .child(
                         div()
                             .text_size(px(FONT_CAPTION))
-                            .text_color(rgb(INK_MUTED))
+                            .text_color(rgb(pal().ink_muted))
                             .child("仅含用户与助手文本"),
                     ),
             )
@@ -528,9 +523,9 @@ fn render_draft_mode(
                 .id(SharedString::from(format!("draft-ev-{ev_id}")))
                 .p(px(10.))
                 .rounded(px(8.))
-                .bg(rgb(if checked { INDIGO_WASH } else { BG_SOFT }))
+                .bg(rgb(if checked { pal().indigo_wash } else { pal().bg_soft }))
                 .cursor_pointer()
-                .hover(move |s| s.bg(rgb(if checked { 0xe0e7ff } else { BG_HOVER })))
+                .hover(move |s| s.bg(rgb(if checked { 0xe0e7ff } else { pal().bg_hover })))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.transfer_picked_events.remove(&ev_id) {
                         this.transfer_picked_events.insert(ev_id);
@@ -557,7 +552,7 @@ fn render_draft_mode(
                             div()
                                 .text_size(px(FONT_UI_SM))
                                 .line_height(px(18.))
-                                .text_color(rgb(if checked { INDIGO_META } else { INK_2 }))
+                                .text_color(rgb(if checked { pal().indigo_meta } else { pal().ink_2 }))
                                 .child(memory_core::truncate_chars(&ev.content, 200)),
                         ),
                 ),
@@ -577,7 +572,7 @@ fn render_draft_mode(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK))
+                        .text_color(rgb(pal().ink))
                         .child(format!("勾选要带走的轮次（{picked_count}/{}）", text_events.len())),
                 )
                 .child(
@@ -627,7 +622,7 @@ fn render_draft_mode(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK))
+                        .text_color(rgb(pal().ink))
                         .child("精选续聊交接稿预览"),
                 )
                 .child(pill_with_icon(
@@ -643,7 +638,7 @@ fn render_draft_mode(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(pal().ink_2))
                         .child("补充我的下一句问题（可选）"),
                 )
                 .child(

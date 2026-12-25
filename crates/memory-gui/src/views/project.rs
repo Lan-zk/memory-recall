@@ -19,12 +19,7 @@ use crate::state::{
     short_origin_path, ProjectTab, ReviewScope,
 };
 use crate::theme::{
-    action_btn, agent_chip, agent_short_name, card_surface, code_well, empty_state_card,
-    memory_kind_label, memory_kind_tone, mono_pill, pill, pill_with_icon, spinner_action_btn,
-    tonal_well, BtnKind, PillTone, BG_CARD, BG_HOVER, BG_SOFT, BG_WELL, BORDER, BORDER_SOFT,
-    BORDER_STRONG, DIFF_ADD_BG, DIFF_ADD_FG, FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE,
-    FONT_MONO_META, FONT_UI_SM, INDIGO, INDIGO_ACTIVE, INDIGO_BORDER, INDIGO_META, INDIGO_WASH,
-    INK, INK_2, INK_FOCAL, INK_MUTED, MONO_FONT, OK_BORDER, OK_SWITCH,
+    pal, action_btn, agent_chip, agent_short_name, card_surface, code_well, empty_state_card, memory_kind_label, memory_kind_tone, mono_pill, pill, pill_with_icon, spinner_action_btn, tonal_well, BtnKind, PillTone, FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
 };
 
 pub fn render_project_view(
@@ -67,19 +62,19 @@ pub fn render_project_view(
         .h(px(32.))
         .px(px(10.))
         .rounded(px(8.))
-        .bg(rgb(BG_CARD))
+        .bg(rgb(pal().bg_card))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(pal().border))
         .cursor_pointer()
         .flex_shrink_0()
-        .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER_STRONG)))
+        .hover(|s| s.bg(rgb(pal().bg_hover)).border_color(rgb(pal().border_strong)))
         .on_click(cx.listener(|this, _, window, cx| {
             this.open_project_picker(window, cx);
         }))
         .child(
             Icon::new(IconName::BookOpen)
                 .small()
-                .text_color(rgb(INDIGO_ACTIVE))
+                .text_color(rgb(pal().indigo_active))
                 .flex_shrink_0(),
         )
         .child(
@@ -89,7 +84,7 @@ pub fn render_project_view(
                 .font_family(MONO_FONT)
                 .text_size(px(FONT_UI_SM))
                 .font_weight(FontWeight::BOLD)
-                .text_color(rgb(INK_FOCAL))
+                .text_color(rgb(pal().ink_focal))
                 .child(if app.active_project.is_empty() {
                     "选择项目".to_string()
                 } else {
@@ -100,14 +95,14 @@ pub fn render_project_view(
             div()
                 .font_family(MONO_FONT)
                 .text_size(px(FONT_CAPTION))
-                .text_color(rgb(INK_MUTED))
+                .text_color(rgb(pal().ink_muted))
                 .flex_shrink_0()
                 .child(format!("{total_projects}")),
         )
         .child(
             Icon::new(IconName::ChevronDown)
                 .xsmall()
-                .text_color(rgb(INK_MUTED))
+                .text_color(rgb(pal().ink_muted))
                 .flex_shrink_0(),
         );
 
@@ -126,7 +121,7 @@ pub fn render_project_view(
                 .truncate()
                 .font_family(MONO_FONT)
                 .text_size(px(FONT_MONO_META))
-                .text_color(rgb(INK_MUTED))
+                .text_color(rgb(pal().ink_muted))
                 .child(proj_path.to_string()),
         );
     }
@@ -137,9 +132,9 @@ pub fn render_project_view(
         .h(px(56.))
         .flex_shrink_0()
         .px(px(18.))
-        .bg(rgb(BG_SOFT))
+        .bg(rgb(pal().bg_soft))
         .border_b_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(pal().border))
         .items_center()
         .justify_between()
         .gap(px(12.))
@@ -299,9 +294,9 @@ fn render_context_tab(
             .px(px(12.))
             .py(px(5.))
             .rounded(px(10.))
-            .bg(rgb(BG_SOFT))
+            .bg(rgb(pal().bg_soft))
             .border_1()
-            .border_color(rgb(BORDER_SOFT))
+            .border_color(rgb(pal().border_soft))
             .child(
                 h_flex()
                     .min_w_0()
@@ -311,7 +306,7 @@ fn render_context_tab(
                     .child(
                         Icon::new(IconName::Sparkles)
                             .xsmall()
-                            .text_color(rgb(INDIGO_ACTIVE))
+                            .text_color(rgb(pal().indigo_active))
                             .flex_shrink_0(),
                     )
                     .child(
@@ -319,7 +314,7 @@ fn render_context_tab(
                             .min_w_0()
                             .truncate()
                             .text_size(px(FONT_UI_SM))
-                            .text_color(rgb(INK_2))
+                            .text_color(rgb(pal().ink_2))
                             .child(text),
                     ),
             )
@@ -330,9 +325,9 @@ fn render_context_tab(
         .px(px(14.))
         .py(px(10.))
         .rounded(px(10.))
-        .bg(rgb(INDIGO_WASH))
+        .bg(rgb(pal().indigo_wash))
         .border_1()
-        .border_color(rgb(INDIGO_BORDER))
+        .border_color(rgb(pal().indigo_border))
         .gap(px(7.))
         .child(
             h_flex()
@@ -347,26 +342,26 @@ fn render_context_tab(
                         .child(
                             Icon::new(IconName::BookOpen)
                                 .small()
-                                .text_color(rgb(INDIGO_ACTIVE)),
+                                .text_color(rgb(pal().indigo_active)),
                         )
                         .child(
                             div()
                                 .text_size(px(FONT_UI_SM))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(INDIGO_ACTIVE))
+                                .text_color(rgb(pal().indigo_active))
                                 .child(format!("自动装载 {loaded_cnt} 条记忆")),
                         )
                         .child(
                             div()
                                 .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(INDIGO_META))
+                                .text_color(rgb(pal().indigo_meta))
                                 .child("·"),
                         )
                         .child(
                             div()
                                 .font_family(MONO_FONT)
                                 .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(INDIGO_META))
+                                .text_color(rgb(pal().indigo_meta))
                                 .child(if agents_line.is_empty() {
                                     format!("{total_tok} / {budget} tokens ({pct:.0}%)")
                                 } else {
@@ -440,14 +435,14 @@ fn render_context_tab(
                 .w_full()
                 .h(px(4.))
                 .rounded_full()
-                .bg(rgb(0xdbe3ff))
+                .bg(rgb(pal().indigo_tint_strong))
                 .overflow_hidden()
                 .child(
                     div()
                         .h_full()
                         .w(relative(pct / 100.0))
                         .rounded_full()
-                        .bg(rgb(INDIGO)),
+                        .bg(rgb(pal().indigo)),
                 ),
         );
 
@@ -466,7 +461,7 @@ fn render_context_tab(
                         div()
                             .text_size(px(FONT_CARD_TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(INK_FOCAL))
+                            .text_color(rgb(pal().ink_focal))
                             .child("编辑项目简报"),
                     )
                     .child(
@@ -501,7 +496,7 @@ fn render_context_tab(
             .child(
                 div()
                     .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(INK_MUTED))
+                    .text_color(rgb(pal().ink_muted))
                     .child("支持多行要点（技术栈、构建命令与当前推进），保存时自动脱敏常见密钥。"),
             )
     } else if let Some(text) = brief_body {
@@ -514,7 +509,7 @@ fn render_context_tab(
                         .w_full()
                         .text_size(px(FONT_BODY))
                         .line_height(px(20.))
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(pal().ink_2))
                         .child(trimmed.to_string()),
                 );
             }
@@ -542,26 +537,26 @@ fn render_context_tab(
                                 div()
                                     .text_size(px(FONT_CARD_TITLE))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(INK_FOCAL))
+                                    .text_color(rgb(pal().ink_focal))
                                     .child("项目简报"),
                             )
                             .child(
                                 div()
                                     .text_size(px(FONT_CAPTION))
-                                    .text_color(rgb(INK_MUTED))
+                                    .text_color(rgb(pal().ink_muted))
                                     .child("高频硬事实 · 开场直载"),
                             )
                             .child(
                                 div()
                                     .text_size(px(FONT_CAPTION))
-                                    .text_color(rgb(INK_MUTED))
+                                    .text_color(rgb(pal().ink_muted))
                                     .child("·"),
                             )
                             .child(
                                 div()
                                     .font_family(MONO_FONT)
                                     .text_size(px(FONT_MONO_META))
-                                    .text_color(rgb(INK_MUTED))
+                                    .text_color(rgb(pal().ink_muted))
                                     .child(brief_meta),
                             ),
                     )
@@ -630,7 +625,7 @@ fn render_context_tab(
                     .px(px(12.))
                     .py(px(10.))
                     .rounded(px(8.))
-                    .bg(rgb(BG_SOFT))
+                    .bg(rgb(pal().bg_soft))
                     .overflow_y_scrollbar()
                     .child(lines_col),
             )
@@ -653,13 +648,13 @@ fn render_context_tab(
                                 div()
                                     .text_size(px(FONT_CARD_TITLE))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(INK_FOCAL))
+                                    .text_color(rgb(pal().ink_focal))
                                     .child("项目简报"),
                             )
                             .child(
                                 div()
                                     .text_size(px(FONT_UI_SM))
-                                    .text_color(rgb(INK_MUTED))
+                                    .text_color(rgb(pal().ink_muted))
                                     .child("高频硬事实 · 开场直载（构建前提、联调入口与项目红线）。"),
                             ),
                     )
@@ -729,13 +724,13 @@ fn render_context_tab(
             .px(px(12.))
             .py(px(6.))
             .rounded(px(10.))
-            .bg(rgb(BG_SOFT))
+            .bg(rgb(pal().bg_soft))
             .border_1()
-            .border_color(rgb(BORDER_SOFT))
+            .border_color(rgb(pal().border_soft))
             .child(
                 div()
                     .text_size(px(FONT_UI_SM))
-                    .text_color(rgb(INK_2))
+                    .text_color(rgb(pal().ink_2))
                     .child(format!("发现 {legacy_pending_cnt} 条旧版待确认记忆（新版已默认全自动生效）")),
             )
             .child(
@@ -783,14 +778,14 @@ fn render_context_tab(
                         div()
                             .text_size(px(15.))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(INK_FOCAL))
+                            .text_color(rgb(pal().ink_focal))
                             .child("已生效记忆"),
                     )
                     .child(
                         div()
                             .font_family(MONO_FONT)
                             .text_size(px(FONT_CAPTION))
-                            .text_color(rgb(INK_MUTED))
+                            .text_color(rgb(pal().ink_muted))
                             .child(format!("{} 条 · 点击展开详情", own_cards.len())),
                     ),
             ),
@@ -832,7 +827,7 @@ fn render_context_tab(
 
             let mut item = v_flex().w_full();
             if idx > 0 {
-                item = item.border_t_1().border_color(rgb(BORDER_SOFT));
+                item = item.border_t_1().border_color(rgb(pal().border_soft));
             }
             let summary_row = div()
                 .id(SharedString::from(format!("pj-row-{mid}")))
@@ -845,7 +840,7 @@ fn render_context_tab(
                 .justify_between()
                 .gap(px(10.))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(BG_SOFT)))
+                .hover(|s| s.bg(rgb(pal().bg_soft)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_memory_expanded(mid_toggle.clone(), cx);
                 }))
@@ -862,7 +857,7 @@ fn render_context_tab(
                                 IconName::ChevronRight
                             })
                             .xsmall()
-                            .text_color(rgb(INK_MUTED))
+                            .text_color(rgb(pal().ink_muted))
                             .flex_shrink_0(),
                         )
                         .child(pill(memory_kind_label(&mem.kind), memory_kind_tone(&mem.kind)))
@@ -870,7 +865,7 @@ fn render_context_tab(
                             div()
                                 .text_size(px(FONT_UI_SM))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(INK_FOCAL))
+                                .text_color(rgb(pal().ink_focal))
                                 .flex_shrink_0()
                                 .max_w(px(if compact { 180. } else { 260. }))
                                 .truncate()
@@ -882,7 +877,7 @@ fn render_context_tab(
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(INK_MUTED))
+                                .text_color(rgb(pal().ink_muted))
                                 .child(snippet),
                         ),
                 )
@@ -895,7 +890,7 @@ fn render_context_tab(
                             div()
                                 .font_family(MONO_FONT)
                                 .text_size(px(FONT_MONO_META))
-                                .text_color(rgb(INK_MUTED))
+                                .text_color(rgb(pal().ink_muted))
                                 .child(format!(
                                     "{} · ~{}",
                                     agent_short_name(src_agent),
@@ -905,7 +900,7 @@ fn render_context_tab(
                         .child(
                             Switch::new(SharedString::from(format!("pj-sw-{mid}")))
                                 .checked(auto_load)
-                                .color(Hsla::from(rgb(OK_SWITCH)))
+                                .color(Hsla::from(rgb(pal().ok_switch)))
                                 .accessibility_label("自动装载")
                                 .on_change(cx.listener(move |this, val: &bool, _, cx| {
                                     this.toggle_memory_autoload(mem_clone.clone(), *val, cx);
@@ -936,24 +931,24 @@ fn render_context_tab(
                 } else {
                     div()
                         .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child("手动添加")
                         .into_any_element()
                 };
                 item = item.child(
                     v_flex()
                         .w_full()
-                        .bg(rgb(BG_SOFT))
+                        .bg(rgb(pal().bg_soft))
                         .px(px(34.))
                         .py(px(10.))
                         .gap(px(8.))
                         .border_t_1()
-                        .border_color(rgb(BORDER_SOFT))
+                        .border_color(rgb(pal().border_soft))
                         .child(
                             div()
                                 .text_size(px(FONT_UI_SM))
                                 .line_height(px(19.))
-                                .text_color(rgb(INK_2))
+                                .text_color(rgb(pal().ink_2))
                                 .child(mem.body.clone()),
                         )
                         .child(
@@ -1047,13 +1042,13 @@ fn render_native_memories_section(
                         IconName::ChevronRight
                     })
                     .small()
-                    .text_color(rgb(INK_MUTED)),
+                    .text_color(rgb(pal().ink_muted)),
                 )
                 .child(
                     div()
                         .text_size(px(15.))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(INK_FOCAL))
+                        .text_color(rgb(pal().ink_focal))
                         .child(format!("各 Agent 原生记忆 ({total_cnt})")),
                 ),
         )
@@ -1084,10 +1079,10 @@ fn render_native_memories_section(
         let global_cnt = app.snapshot.global_native_memories.len();
         let body: AnyElement = if all_total > 0 {
             let breakdown = format_native_agent_breakdown(&app.snapshot.all_native_by_agent);
-            let mut box_el = tonal_well().bg(rgb(BG_SOFT)).p(px(14.)).gap(px(9.)).child(
+            let mut box_el = tonal_well().bg(rgb(pal().bg_soft)).p(px(14.)).gap(px(9.)).child(
                 div()
                     .text_size(px(FONT_UI_SM))
-                    .text_color(rgb(INK_2))
+                    .text_color(rgb(pal().ink_2))
                     .child(format!(
                         "当前项目暂无原生记忆；全库已发现 {all_total} 条（{breakdown}）"
                     )),
@@ -1135,12 +1130,12 @@ fn render_native_memories_section(
             box_el.into_any_element()
         } else {
             tonal_well()
-                .bg(rgb(BG_SOFT))
+                .bg(rgb(pal().bg_soft))
                 .p(px(14.))
                 .child(
                     div()
                         .text_size(px(FONT_UI_SM))
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child("暂未在本项目发现 Claude Code / ZCode / Codex 等 Agent 的原生记忆文件。"),
                 )
                 .into_any_element()
@@ -1218,7 +1213,7 @@ fn render_native_memories_section(
                             .ml_auto()
                             .font_family(MONO_FONT)
                             .text_size(px(FONT_MONO_META))
-                            .text_color(rgb(INK_MUTED))
+                            .text_color(rgb(pal().ink_muted))
                             .child(format!("~{} tok", nm.token_estimate.max(1))),
                     ),
             )
@@ -1227,14 +1222,14 @@ fn render_native_memories_section(
                     .text_size(px(FONT_CARD_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(px(18.))
-                    .text_color(rgb(INK))
+                    .text_color(rgb(pal().ink))
                     .child(nm.title.clone()),
             )
             .child(
                 div()
                     .text_size(px(FONT_UI_SM))
                     .line_height(px(18.))
-                    .text_color(rgb(INK_2))
+                    .text_color(rgb(pal().ink_2))
                     .child(body_text),
             );
 
@@ -1243,7 +1238,7 @@ fn render_native_memories_section(
                 div()
                     .font_family(MONO_FONT)
                     .text_size(px(FONT_MONO_META))
-                    .text_color(rgb(INK_MUTED))
+                    .text_color(rgb(pal().ink_muted))
                     .truncate()
                     .child(short_origin_path(&nm.origin_path)),
             );
@@ -1277,7 +1272,7 @@ fn render_native_memories_section(
                     .pt(px(8.))
                     .mt(px(2.))
                     .border_t_1()
-                    .border_color(rgb(BORDER_SOFT))
+                    .border_color(rgb(pal().border_soft))
                     .items_center()
                     .justify_between()
                     .gap(px(6.))
@@ -1314,7 +1309,7 @@ fn render_globals_card(
         pref_pills = pref_pills.child(
             div()
                 .text_size(px(FONT_CAPTION))
-                .text_color(rgb(INK_MUTED))
+                .text_color(rgb(pal().ink_muted))
                 .child("暂无全局个人偏好"),
         );
     } else {
@@ -1345,7 +1340,7 @@ fn render_globals_card(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK))
+                        .text_color(rgb(pal().ink))
                         .child("全局共享个人偏好"),
                 )
                 .child(
@@ -1378,7 +1373,7 @@ fn render_globals_card(
             .pt(px(8.))
             .mt(px(2.))
             .border_t_1()
-            .border_color(rgb(BORDER_SOFT))
+            .border_color(rgb(pal().border_soft))
             .flex()
             .flex_row()
             .items_center()
@@ -1401,13 +1396,13 @@ fn render_globals_card(
                             IconName::ChevronRight
                         })
                         .xsmall()
-                        .text_color(rgb(INK_MUTED)),
+                        .text_color(rgb(pal().ink_muted)),
                     )
                     .child(
                         div()
                             .text_size(px(FONT_UI_SM))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(INK_2))
+                            .text_color(rgb(pal().ink_2))
                             .child(format!("各 Agent 全局记忆与指令 ({gn_cnt})")),
                     ),
             )
@@ -1446,7 +1441,7 @@ fn render_globals_card(
                         .px(px(10.))
                         .py(px(8.))
                         .rounded(px(8.))
-                        .bg(rgb(BG_SOFT))
+                        .bg(rgb(pal().bg_soft))
                         .items_center()
                         .justify_between()
                         .gap(px(10.))
@@ -1467,14 +1462,14 @@ fn render_globals_card(
                                             div()
                                                 .text_size(px(FONT_UI_SM))
                                                 .font_weight(FontWeight::MEDIUM)
-                                                .text_color(rgb(INK))
+                                                .text_color(rgb(pal().ink))
                                                 .truncate()
                                                 .child(gn.title.clone()),
                                         )
                                         .child(
                                             div()
                                                 .text_size(px(FONT_CAPTION))
-                                                .text_color(rgb(INK_MUTED))
+                                                .text_color(rgb(pal().ink_muted))
                                                 .truncate()
                                                 .child(gn.summary.clone()),
                                         ),
@@ -1519,9 +1514,9 @@ fn native_filter_pill(
         .px(px(10.))
         .rounded_full()
         .border_1()
-        .border_color(rgb(if active { INDIGO_BORDER } else { BORDER }))
-        .bg(rgb(if active { INDIGO_WASH } else { BG_CARD }))
-        .text_color(rgb(if active { INDIGO_ACTIVE } else { INK_2 }))
+        .border_color(rgb(if active { pal().indigo_border } else { pal().border }))
+        .bg(rgb(if active { pal().indigo_wash } else { pal().bg_card }))
+        .text_color(rgb(if active { pal().indigo_active } else { pal().ink_2 }))
         .text_size(px(FONT_CAPTION))
         .font_weight(if active {
             FontWeight::SEMIBOLD
@@ -1536,7 +1531,7 @@ fn native_filter_pill(
             if active {
                 s
             } else {
-                s.bg(rgb(BG_HOVER))
+                s.bg(rgb(pal().bg_hover))
             }
         })
         .on_click(on_click)
@@ -1588,7 +1583,7 @@ fn render_handoff_tab(
                     .id(SharedString::from(format!("relay-item-{ev_id}")))
                     .p(px(10.))
                     .rounded(px(8.))
-                    .bg(rgb(if picked { INDIGO_WASH } else { BG_SOFT }))
+                    .bg(rgb(if picked { pal().indigo_wash } else { pal().bg_soft }))
                     .gap(px(6.))
                     .child(
                         h_flex()
@@ -1612,7 +1607,7 @@ fn render_handoff_tab(
                                 div()
                                     .font_family(MONO_FONT)
                                     .text_size(px(FONT_MONO_META))
-                                    .text_color(rgb(if picked { INDIGO_META } else { INK_MUTED }))
+                                    .text_color(rgb(if picked { pal().indigo_meta } else { pal().ink_muted }))
                                     .child(format!(
                                         "{} · 第 {ev_id} 条",
                                         crate::state::short_date(&ev.ts)
@@ -1625,14 +1620,14 @@ fn render_handoff_tab(
                                     .px(px(8.))
                                     .py(px(2.))
                                     .rounded_full()
-                                    .bg(rgb(BG_CARD))
+                                    .bg(rgb(pal().bg_card))
                                     .border_1()
-                                    .border_color(rgb(BORDER))
+                                    .border_color(rgb(pal().border))
                                     .text_size(px(FONT_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(INK_2))
+                                    .text_color(rgb(pal().ink_2))
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(BG_HOVER)))
+                                    .hover(|s| s.bg(rgb(pal().bg_hover)))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.relay_kinds.insert(ev_id, next_kind.to_string());
                                         this.relay_picked_ids.insert(ev_id);
@@ -1645,7 +1640,7 @@ fn render_handoff_tab(
                         div()
                             .text_size(px(FONT_UI_SM))
                             .line_height(px(18.))
-                            .text_color(rgb(if picked { INDIGO_META } else { INK_2 }))
+                            .text_color(rgb(if picked { pal().indigo_meta } else { pal().ink_2 }))
                             .child(memory_core::truncate_chars(&ev.content, 200)),
                     ),
             );
@@ -1670,13 +1665,13 @@ fn render_handoff_tab(
                             div()
                                 .text_size(px(FONT_CARD_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(INK))
+                                .text_color(rgb(pal().ink))
                                 .child("项目跨 Agent 动态"),
                         )
                         .child(
                             div()
                                 .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(INK_MUTED))
+                                .text_color(rgb(pal().ink_muted))
                                 .child("勾选并点击标签切换分类"),
                         ),
                 )
@@ -1699,7 +1694,7 @@ fn render_handoff_tab(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK))
+                        .text_color(rgb(pal().ink))
                         .child(format!("实时交接稿（{}）", app.active_project)),
                 )
                 .child(pill_with_icon(
@@ -1715,7 +1710,7 @@ fn render_handoff_tab(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(pal().ink_2))
                         .child("下一步要让新 Agent 完成什么？"),
                 )
                 .child(
@@ -1812,19 +1807,19 @@ fn render_review_tab(
             .rounded_full()
             .border_1()
             .border_color(rgb(if app.review_scope == ReviewScope::CurrentProject {
-                INDIGO_BORDER
+                pal().indigo_border
             } else {
-                BORDER
+                pal().border
             }))
             .bg(rgb(if app.review_scope == ReviewScope::CurrentProject {
-                INDIGO_WASH
+                pal().indigo_wash
             } else {
-                BG_CARD
+                pal().bg_card
             }))
             .text_color(rgb(if app.review_scope == ReviewScope::CurrentProject {
-                INDIGO_ACTIVE
+                pal().indigo_active
             } else {
-                INK_2
+                pal().ink_2
             }))
             .text_size(px(FONT_CAPTION))
             .font_weight(FontWeight::MEDIUM)
@@ -1843,19 +1838,19 @@ fn render_review_tab(
             .rounded_full()
             .border_1()
             .border_color(rgb(if app.review_scope == ReviewScope::AllProjects {
-                INDIGO_BORDER
+                pal().indigo_border
             } else {
-                BORDER
+                pal().border
             }))
             .bg(rgb(if app.review_scope == ReviewScope::AllProjects {
-                INDIGO_WASH
+                pal().indigo_wash
             } else {
-                BG_CARD
+                pal().bg_card
             }))
             .text_color(rgb(if app.review_scope == ReviewScope::AllProjects {
-                INDIGO_ACTIVE
+                pal().indigo_active
             } else {
-                INK_2
+                pal().ink_2
             }))
             .text_size(px(FONT_CAPTION))
             .font_weight(FontWeight::MEDIUM)
@@ -1915,7 +1910,7 @@ fn render_review_tab(
                         div()
                             .text_size(px(FONT_CARD_TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(INK))
+                            .text_color(rgb(pal().ink))
                             .child(item.title.clone()),
                     ),
             );
@@ -1924,43 +1919,43 @@ fn render_review_tab(
             let old_box = tonal_well()
                 .flex_1()
                 .min_w(px(220.))
-                .bg(rgb(BG_WELL))
+                .bg(rgb(pal().bg_well))
                 .border_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(pal().border))
                 .gap(px(4.))
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(INK_MUTED))
+                        .text_color(rgb(pal().ink_muted))
                         .child(format!("旧记忆：{}", old.title)),
                 )
                 .child(
                     div()
                         .text_size(px(FONT_BODY))
                         .line_height(px(20.))
-                        .text_color(rgb(INK_2))
+                        .text_color(rgb(pal().ink_2))
                         .child(old.body.clone()),
                 );
             let new_box = tonal_well()
                 .flex_1()
                 .min_w(px(220.))
-                .bg(rgb(DIFF_ADD_BG))
+                .bg(rgb(pal().diff_add_bg))
                 .border_1()
-                .border_color(rgb(OK_BORDER))
+                .border_color(rgb(pal().ok_border))
                 .gap(px(4.))
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(DIFF_ADD_FG))
+                        .text_color(rgb(pal().diff_add_fg))
                         .child(format!("新结论：{}", item.title)),
                 )
                 .child(
                     div()
                         .text_size(px(FONT_BODY))
                         .line_height(px(20.))
-                        .text_color(rgb(INK))
+                        .text_color(rgb(pal().ink))
                         .child(item.body.clone()),
                 );
             let diff_row = if compact {
@@ -1974,7 +1969,7 @@ fn render_review_tab(
                 div()
                     .text_size(px(FONT_BODY))
                     .line_height(px(20.))
-                    .text_color(rgb(INK_2))
+                    .text_color(rgb(pal().ink_2))
                     .child(item.body.clone()),
             );
         }
