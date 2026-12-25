@@ -365,11 +365,24 @@ impl MemoryDb {
             .query_row(
                 "SELECT content FROM events
                  WHERE session_id = ?1 AND role = 'user' AND TRIM(content) != ''
+                   AND LTRIM(content) NOT LIKE '<local-command-caveat>%'
+                   AND LTRIM(content) NOT LIKE '<command-%'
+                   AND LTRIM(content) NOT LIKE '<environment_context>%'
+                   AND LTRIM(content) NOT LIKE '<system-reminder>%'
                  ORDER BY ts_epoch ASC, id ASC LIMIT 1",
                 params![session_id],
                 |row| row.get(0),
             )
-            .optional()?;
+            .optional()?
+            .or(conn
+                .query_row(
+                    "SELECT content FROM events
+                     WHERE session_id = ?1 AND role = 'user' AND TRIM(content) != ''
+                     ORDER BY ts_epoch ASC, id ASC LIMIT 1",
+                    params![session_id],
+                    |row| row.get(0),
+                )
+                .optional()?);
 
         let last_summary_content: Option<String> = conn
             .query_row(
@@ -444,7 +457,8 @@ impl MemoryDb {
                     e.id, e.event_uid, e.session_id, e.source, e.project, e.project_path,
                     COALESCE(NULLIF(s.title, ''), e.title), e.role, e.content, e.ts, e.ts_epoch,
                     bm25(events_fts, 1.0, 3.0, 0.5) AS rank_score,
-                    COALESCE(s.is_starred, 0)
+                    COALESCE(s.is_starred, 0),
+                    e.raw_tool_summary
                  FROM events_fts
                  JOIN events e ON e.id = events_fts.rowid
                  LEFT JOIN sessions s ON s.session_id = e.session_id
@@ -457,7 +471,8 @@ impl MemoryDb {
                     e.id, e.event_uid, e.session_id, e.source, e.project, e.project_path,
                     COALESCE(NULLIF(s.title, ''), e.title), e.role, e.content, e.ts, e.ts_epoch,
                     0.0 AS rank_score,
-                    COALESCE(s.is_starred, 0)
+                    COALESCE(s.is_starred, 0),
+                    e.raw_tool_summary
                  FROM events e
                  LEFT JOIN sessions s ON s.session_id = e.session_id
                  WHERE 1=1",
@@ -498,8 +513,22 @@ impl MemoryDb {
 
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(param_values), |row| {
+            let title: String = row.get(6)?;
             let content: String = row.get(8)?;
-            let snippet = snippet_around(&content, &q.text, 180);
+            let raw_tool_summary: String = row.get(13)?;
+            let q_lower = q.text.trim().to_lowercase();
+            let snippet_source = if !content.trim().is_empty()
+                && (q_lower.is_empty()
+                    || content.to_lowercase().contains(&q_lower)
+                    || raw_tool_summary.trim().is_empty())
+            {
+                content.as_str()
+            } else if !raw_tool_summary.trim().is_empty() {
+                raw_tool_summary.as_str()
+            } else {
+                title.as_str()
+            };
+            let snippet = snippet_around(snippet_source, &q.text, 180);
             let raw_score: f64 = row.get(11)?;
             Ok(SearchHit {
                 event_id: row.get(0)?,
@@ -508,7 +537,7 @@ impl MemoryDb {
                 source: row.get(3)?,
                 project: row.get(4)?,
                 project_path: row.get(5)?,
-                title: row.get(6)?,
+                title,
                 role: row.get(7)?,
                 snippet,
                 content,

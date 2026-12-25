@@ -153,6 +153,14 @@ fn parse_codex_file(path: &Path) -> Result<Vec<NewEvent>> {
                 if content.trim().is_empty() && tool_summary.is_empty() {
                     continue;
                 }
+                let trimmed_content = content.trim_start();
+                if role == "user"
+                    && (trimmed_content.starts_with("<environment_context>")
+                        || trimmed_content.starts_with("# AGENTS.md instructions")
+                        || trimmed_content.starts_with("<permissions instructions>"))
+                {
+                    continue;
+                }
                 let key = payload
                     .get("id")
                     .and_then(Value::as_str)

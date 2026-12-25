@@ -210,6 +210,28 @@ fn create_synthetic_adapter_fixtures(root: &std::path::Path) -> AdapterRoots {
         })
         .to_string(),
         json!({
+            "timestamp": "2026-12-20T10:00:03Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "id": "x-env",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "<environment_context>\nENV_CONTEXT_SHOULD_BE_SKIPPED\n</environment_context>"}]
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-20T10:00:04Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "id": "x-agents",
+                "role": "user",
+                "content": [{"type": "input_text", "text": "# AGENTS.md instructions for /tmp/demo-app\nAGENTS_MD_SHOULD_BE_SKIPPED"}]
+            }
+        })
+        .to_string(),
+        json!({
             "timestamp": "2026-12-20T10:02:00Z",
             "type": "response_item",
             "payload": {
@@ -331,6 +353,8 @@ fn all_six_adapters_sync_idempotency_and_cjk_search() {
     .unwrap();
     let blob = &all_text.rows[0][0];
     assert!(!blob.contains("MASSIVE_DEVELOPER_PROMPT_SHOULD_BE_SKIPPED"));
+    assert!(!blob.contains("ENV_CONTEXT_SHOULD_BE_SKIPPED"));
+    assert!(!blob.contains("AGENTS_MD_SHOULD_BE_SKIPPED"));
     assert!(!blob.contains("SHOULD_SKIP_IDLE"));
     assert!(!blob.contains("SHOULD_SKIP_SWITCH"));
     assert!(!blob.contains("SHOULD_SKIP_SYSTEM"));
@@ -775,4 +799,69 @@ fn connect_diff_backup_apply_skill_and_hooks() {
     assert_eq!(claude.configured_scope.as_deref(), Some("project_scoped"));
     assert!(claude.skill_installed);
     assert_eq!(list_hooks(&paths).len(), 3);
+}
+
+#[test]
+fn search_snippet_falls_back_to_tool_summary_and_skips_caveat_title() {
+    let db = MemoryDb::open_in_memory().unwrap();
+    db.insert_events_batch(&[
+        memory_core::NewEvent {
+            event_uid: "u-caveat".into(),
+            source: "claude".into(),
+            session_id: "s-caveat".into(),
+            project: "demo".into(),
+            project_path: "/tmp/demo".into(),
+            title: String::new(),
+            role: "user".into(),
+            content: "<local-command-caveat>Caveat: local command noise</local-command-caveat>".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-20T10:00:00Z".into(),
+            ts_epoch: 1766224800,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "u-real".into(),
+            source: "claude".into(),
+            session_id: "s-caveat".into(),
+            project: "demo".into(),
+            project_path: "/tmp/demo".into(),
+            title: String::new(),
+            role: "user".into(),
+            content: "梳理跨会话记忆架构方案".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-20T10:00:05Z".into(),
+            ts_epoch: 1766224805,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        memory_core::NewEvent {
+            event_uid: "u-tool-hit".into(),
+            source: "claude".into(),
+            session_id: "s-caveat".into(),
+            project: "demo".into(),
+            project_path: "/tmp/demo".into(),
+            title: String::new(),
+            role: "assistant".into(),
+            content: String::new(),
+            raw_tool_summary: "result:115:- [ADR 0005：可追溯、可修正的学习记忆]".into(),
+            ts: "2026-12-20T10:00:10Z".into(),
+            ts_epoch: 1766224810,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+    ])
+    .unwrap();
+
+    let detail = db.get_session_detail("s-caveat", 20).unwrap().unwrap();
+    assert_eq!(detail.session.title, "梳理跨会话记忆架构方案");
+
+    let hits = db
+        .search_events(&SearchQuery {
+            text: "可追溯".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].snippet.contains("ADR 0005：可追溯"));
 }
