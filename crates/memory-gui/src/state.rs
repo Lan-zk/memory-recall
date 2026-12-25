@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use memory_core::{
-    AgentConnectStatus, AppConfig, ConfigPatchPreview, ConnectScope, EventRecord,
-    McpTraceRecord, MemoryRecord, OverviewStats, ProjectSummary, RegisteredSourceRecord,
-    SessionDetail, SessionRecord, SourceStats, SqlQueryResult, TableSchema,
+    is_noise_project_path, AgentConnectStatus, AppConfig, ConfigPatchPreview, ConnectScope,
+    EventRecord, McpTraceRecord, MemoryRecord, OverviewStats, ProjectSummary,
+    RegisteredSourceRecord, SessionDetail, SessionRecord, SourceStats, SqlQueryResult, TableSchema,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +28,13 @@ pub enum ProjectTab {
     Context,
     Handoff,
     Review,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectPickerTab {
+    Curated,
+    All,
+    Hidden,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +134,9 @@ pub struct InitialViewConfig {
     pub dev_tab: Option<DevTab>,
     pub palette_open: bool,
     pub project_picker_open: bool,
+    pub project_picker_tab: ProjectPickerTab,
+    pub sidebar_sources_open: bool,
+    pub sidebar_projects_open: bool,
     pub connect_diff_open: bool,
     pub show_tool_calls: bool,
     pub simulate_syncing: bool,
@@ -143,6 +153,9 @@ impl Default for InitialViewConfig {
             dev_tab: None,
             palette_open: false,
             project_picker_open: false,
+            project_picker_tab: ProjectPickerTab::Curated,
+            sidebar_sources_open: true,
+            sidebar_projects_open: true,
             connect_diff_open: false,
             show_tool_calls: false,
             simulate_syncing: false,
@@ -170,6 +183,17 @@ pub fn parse_initial_view(s: &str) -> InitialViewConfig {
             cfg.view = ActiveView::Project;
             cfg.project_tab = Some(ProjectTab::Context);
             cfg.project_picker_open = true;
+            cfg.project_picker_tab = ProjectPickerTab::Curated;
+        }
+        "project-picker-all" => {
+            cfg.view = ActiveView::Project;
+            cfg.project_tab = Some(ProjectTab::Context);
+            cfg.project_picker_open = true;
+            cfg.project_picker_tab = ProjectPickerTab::All;
+        }
+        "sidebar-collapsed" => {
+            cfg.view = ActiveView::Conversations;
+            cfg.sidebar_projects_open = false;
         }
         "project-handoff" => {
             cfg.view = ActiveView::Project;
@@ -251,22 +275,122 @@ pub fn is_text_turn(ev: &EventRecord) -> bool {
     matches!(ev.role.as_str(), "user" | "assistant" | "summary") && !ev.content.trim().is_empty()
 }
 
-/// Filter projects by slug or path for the searchable Project Picker overlay.
-pub fn filter_projects<'a>(
-    projects: &'a [ProjectSummary],
-    query: &str,
-) -> Vec<&'a ProjectSummary> {
-    let q = query.trim().to_ascii_lowercase();
-    if q.is_empty() {
-        return projects.iter().collect();
+pub fn is_pinned_project(name: &str, cfg: &AppConfig) -> bool {
+    cfg.pinned_projects.iter().any(|p| p == name)
+}
+
+pub fn is_hidden_project(name: &str, cfg: &AppConfig) -> bool {
+    cfg.hidden_projects.iter().any(|p| p == name)
+}
+
+pub fn is_custom_project(name: &str, cfg: &AppConfig) -> bool {
+    cfg.custom_projects.iter().any(|c| c.name == name)
+}
+
+/// Curated rule: pinned OR custom OR has memories/pending/conflicts OR (non-noise && >= 2 sessions),
+/// and never hidden.
+pub fn is_curated_project(p: &ProjectSummary, cfg: &AppConfig) -> bool {
+    if is_hidden_project(&p.project, cfg) {
+        return false;
     }
+    if is_pinned_project(&p.project, cfg) || is_custom_project(&p.project, cfg) {
+        return true;
+    }
+    if p.memory_count > 0 || p.pending_count > 0 || p.conflict_count > 0 {
+        return true;
+    }
+    !is_noise_project_path(&p.project_path) && p.session_count >= 2
+}
+
+/// Merge discovered DB projects with `config.custom_projects`, ordering pinned projects first.
+pub fn merge_projects_with_custom(
+    projects: &[ProjectSummary],
+    cfg: &AppConfig,
+) -> Vec<ProjectSummary> {
+    let mut out = projects.to_vec();
+    for cp in &cfg.custom_projects {
+        let name = cp.name.trim();
+        if name.is_empty() || out.iter().any(|p| p.project == name) {
+            continue;
+        }
+        out.push(ProjectSummary {
+            project: name.to_string(),
+            project_path: cp.path.clone(),
+            session_count: 0,
+            event_count: 0,
+            memory_count: 0,
+            pending_count: 0,
+            conflict_count: 0,
+            last_ts: String::new(),
+            last_ts_epoch: 0,
+            sources: vec![],
+        });
+    }
+    out.sort_by(|a, b| {
+        let pa = cfg.pinned_projects.iter().position(|n| n == &a.project);
+        let pb = cfg.pinned_projects.iter().position(|n| n == &b.project);
+        match (pa, pb) {
+            (Some(ia), Some(ib)) => ia.cmp(&ib),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => b
+                .last_ts_epoch
+                .cmp(&a.last_ts_epoch)
+                .then_with(|| a.project.cmp(&b.project)),
+        }
+    });
+    out
+}
+
+/// Filter merged projects by tab (`Curated`, `All`, `Hidden`) and search query.
+/// If the curated bucket is empty, falls back to non-hidden projects.
+pub fn filter_projects_for_tab(
+    projects: &[ProjectSummary],
+    cfg: &AppConfig,
+    tab: ProjectPickerTab,
+    query: &str,
+) -> Vec<ProjectSummary> {
+    let has_curated = projects.iter().any(|p| is_curated_project(p, cfg));
+    let q = query.trim().to_ascii_lowercase();
     projects
         .iter()
+        .filter(|p| match tab {
+            ProjectPickerTab::Curated => {
+                if has_curated {
+                    is_curated_project(p, cfg)
+                } else {
+                    !is_hidden_project(&p.project, cfg)
+                }
+            }
+            ProjectPickerTab::All => true,
+            ProjectPickerTab::Hidden => is_hidden_project(&p.project, cfg),
+        })
         .filter(|p| {
-            p.project.to_ascii_lowercase().contains(&q)
+            q.is_empty()
+                || p.project.to_ascii_lowercase().contains(&q)
                 || p.project_path.to_ascii_lowercase().contains(&q)
         })
+        .cloned()
         .collect()
+}
+
+pub fn count_curated_projects(projects: &[ProjectSummary], cfg: &AppConfig) -> usize {
+    let n = projects.iter().filter(|p| is_curated_project(p, cfg)).count();
+    if n > 0 {
+        n
+    } else {
+        projects
+            .iter()
+            .filter(|p| !is_hidden_project(&p.project, cfg))
+            .count()
+    }
+}
+
+pub fn count_hidden_projects(projects: &[ProjectSummary], cfg: &AppConfig) -> usize {
+    projects
+        .iter()
+        .filter(|p| is_hidden_project(&p.project, cfg))
+        .count()
 }
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -644,35 +768,55 @@ mod tests {
     }
 
     #[test]
-    fn filter_projects_matches_slug_and_path() {
-        let projects = vec![
-            ProjectSummary {
-                project: "memory-recall".into(),
-                project_path: "/dev/memory-recall".into(),
-                session_count: 3,
-                event_count: 10,
-                memory_count: 2,
-                pending_count: 1,
-                conflict_count: 0,
-                last_ts: "2026-12-25T00:00:00Z".into(),
-                last_ts_epoch: 10,
-                sources: vec![],
-            },
-            ProjectSummary {
-                project: "atlas-billing".into(),
-                project_path: "/services/billing".into(),
-                session_count: 2,
-                event_count: 8,
-                memory_count: 1,
-                pending_count: 0,
-                conflict_count: 0,
-                last_ts: "2026-12-24T00:00:00Z".into(),
-                last_ts_epoch: 9,
-                sources: vec![],
-            },
+    fn curated_merge_and_tab_filtering_work_cleanly() {
+        let mut cfg = AppConfig::default();
+        cfg.pinned_projects.push("atlas-billing".into());
+        cfg.hidden_projects.push("noise-bot".into());
+        cfg.custom_projects.push(memory_core::CustomProjectConfig {
+            name: "my-custom".into(),
+            path: "/dev/my-custom".into(),
+        });
+
+        let mk = |name: &str, path: &str, sessions: i64, memories: i64, epoch: i64| ProjectSummary {
+            project: name.into(),
+            project_path: path.into(),
+            session_count: sessions,
+            event_count: sessions * 2,
+            memory_count: memories,
+            pending_count: 0,
+            conflict_count: 0,
+            last_ts: "2026-12-25T00:00:00Z".into(),
+            last_ts_epoch: epoch,
+            sources: vec![],
+        };
+
+        let raw = vec![
+            mk("memory-recall", "/dev/memory-recall", 3, 2, 100),
+            mk("atlas-billing", "/services/billing", 1, 0, 50),
+            mk("one-off", "/dev/one-off", 1, 0, 90),
+            mk("news", "/Users/demo/.orca/bots/news/out", 5, 0, 120),
+            mk("noise-bot", "/Users/demo/.orca/bots/bot2", 3, 0, 110),
         ];
-        assert_eq!(filter_projects(&projects, "").len(), 2);
-        assert_eq!(filter_projects(&projects, "services")[0].project, "atlas-billing");
-        assert_eq!(filter_projects(&projects, "MEMORY")[0].project, "memory-recall");
+
+        let merged = merge_projects_with_custom(&raw, &cfg);
+        assert_eq!(merged.len(), 6);
+        // Pinned first
+        assert_eq!(merged[0].project, "atlas-billing");
+
+        let curated = filter_projects_for_tab(&merged, &cfg, ProjectPickerTab::Curated, "");
+        let curated_names: Vec<_> = curated.iter().map(|p| p.project.as_str()).collect();
+        assert!(curated_names.contains(&"atlas-billing"));
+        assert!(curated_names.contains(&"memory-recall"));
+        assert!(curated_names.contains(&"my-custom"));
+        assert!(!curated_names.contains(&"one-off"));
+        assert!(!curated_names.contains(&"news"));
+        assert!(!curated_names.contains(&"noise-bot"));
+
+        let all = filter_projects_for_tab(&merged, &cfg, ProjectPickerTab::All, "orca");
+        assert_eq!(all.len(), 2);
+
+        let hidden = filter_projects_for_tab(&merged, &cfg, ProjectPickerTab::Hidden, "");
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(hidden[0].project, "noise-bot");
     }
 }

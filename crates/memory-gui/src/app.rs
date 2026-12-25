@@ -12,22 +12,22 @@ use gpui_kit::*;
 
 use memory_core::adapters::generic::import_generic_file;
 use memory_core::{
-    apply_mcp_patch, approve_memory, archive_memory, build_handoff_draft, detect_agents,
-    distill_project_memories, execute_readonly_sql, get_project_context, install_skill,
-    list_memories, migrate_session_native, preview_mcp_patch, resolve_conflict,
-    save_handoff, set_hook_enabled_with_bin, sync_all, sync_project_markdown, sync_source,
-    test_mcp_binary, upsert_memory, write_l0, AdapterRoots, ConflictResolution, ConnectScope,
-    HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome, MemoryInput, MemoryWatcher,
-    MigrationRequest, OverviewStats, SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind,
-    SqlQueryResult, TargetRoots,
+    apply_mcp_patch, approve_memory, archive_memory, build_agent_summary_prompt, build_handoff_draft,
+    canonical_project_from_path, detect_agents, distill_project_memories, execute_readonly_sql,
+    get_project_context, install_skill, list_memories, migrate_session_native, preview_mcp_patch,
+    resolve_conflict, save_handoff, set_hook_enabled_with_bin, sync_all, sync_project_markdown,
+    sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots, ConflictResolution,
+    ConnectScope, CustomProjectConfig, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome,
+    MemoryInput, MemoryWatcher, MigrationRequest, OverviewStats, SaveHandoffRequest, SearchQuery,
+    SessionFilter, SourceKind, SqlQueryResult, TargetRoots,
 };
 
 use crate::demo::{ensure_demo_skill_source, fake_home_if_seeded};
 use crate::paths::{resolve_bundled_mrecall, resolve_bundled_skill_path};
 use crate::state::{
-    build_palette_items, filter_projects, is_text_turn, parse_initial_view, ActiveView,
-    ConnectPreviewData, DevTab, PaletteAction, ProjectTab, ReviewScope, Snapshot, ToastState,
-    ToastTone, TransferMode, TransferReceipt,
+    build_palette_items, filter_projects_for_tab, is_text_turn, merge_projects_with_custom,
+    parse_initial_view, ActiveView, ConnectPreviewData, DevTab, PaletteAction, ProjectPickerTab,
+    ProjectTab, ReviewScope, Snapshot, ToastState, ToastTone, TransferMode, TransferReceipt,
 };
 use crate::theme::{
     ease_out_expo, BG_CANVAS, BG_CARD, BG_HOVER, BG_SIDEBAR, BORDER, FONT_CAPTION, FONT_MONO_META,
@@ -86,7 +86,11 @@ pub struct MemoryRecallApp {
     pub relay_include_citations: bool,
     pub review_scope: ReviewScope,
     pub is_distilling: bool,
+    pub is_copying_prompt: bool,
+    pub sidebar_sources_open: bool,
+    pub sidebar_projects_open: bool,
     pub project_picker_open: bool,
+    pub project_picker_tab: ProjectPickerTab,
     pub project_picker_query: String,
     pub project_picker_selected: usize,
     pub project_picker_gen: u64,
@@ -128,6 +132,7 @@ pub struct MemoryRecallApp {
     pub sql_query_input: Entity<InputState>,
     pub palette_input: Entity<InputState>,
     pub project_picker_input: Entity<InputState>,
+    pub add_project_path_input: Entity<InputState>,
     pub focus_handle: FocusHandle,
     pub settings_scroll_handle: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -269,6 +274,9 @@ impl MemoryRecallApp {
         let project_picker_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("筛选项目名称或目录路径…")
         });
+        let add_project_path_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("输入本地项目目录绝对路径…")
+        });
 
         let mut subs = Vec::new();
         subs.push(cx.subscribe(&conv_search_input, |this, state, event: &InputEvent, cx| {
@@ -327,6 +335,13 @@ impl MemoryRecallApp {
             }
         }));
 
+        subs.push(cx.subscribe(&add_project_path_input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                // Handled via click button (window needed to clear input).
+                cx.notify();
+                let _ = this;
+            }
+        }));
         let watcher = if initial_snapshot.config.watch_enabled
             && !initial_snapshot.config.privacy_paused
         {
@@ -370,7 +385,11 @@ impl MemoryRecallApp {
             relay_include_citations: true,
             review_scope: ReviewScope::CurrentProject,
             is_distilling: false,
+            is_copying_prompt: false,
+            sidebar_sources_open: init_cfg.sidebar_sources_open,
+            sidebar_projects_open: init_cfg.sidebar_projects_open,
             project_picker_open: init_cfg.project_picker_open,
+            project_picker_tab: init_cfg.project_picker_tab,
             project_picker_query: String::new(),
             project_picker_selected: 0,
             project_picker_gen: if init_cfg.project_picker_open { 1 } else { 0 },
@@ -404,6 +423,7 @@ impl MemoryRecallApp {
             sql_query_input,
             palette_input,
             project_picker_input,
+            add_project_path_input,
             focus_handle: cx.focus_handle(),
             settings_scroll_handle: ScrollHandle::new(),
             _subscriptions: subs,
@@ -1660,8 +1680,135 @@ impl MemoryRecallApp {
         cx.notify();
     }
 
+    pub fn toggle_pin_project(&mut self, name: String, cx: &mut Context<Self>) {
+        let mut cfg = self.snapshot.config.clone();
+        let pinned = if let Some(pos) = cfg.pinned_projects.iter().position(|p| p == &name) {
+            cfg.pinned_projects.remove(pos);
+            false
+        } else {
+            cfg.hidden_projects.retain(|p| p != &name);
+            cfg.pinned_projects.push(name.clone());
+            true
+        };
+        if let Err(e) = self.home.save_config(&cfg) {
+            self.show_toast_tone(format!("保存置顶状态失败：{e}"), ToastTone::Error, cx);
+            return;
+        }
+        self.snapshot.config = cfg;
+        self.show_toast(
+            if pinned {
+                format!("已置顶 {name}")
+            } else {
+                format!("已取消置顶 {name}")
+            },
+            cx,
+        );
+    }
+
+    pub fn toggle_hide_project(&mut self, name: String, cx: &mut Context<Self>) {
+        let mut cfg = self.snapshot.config.clone();
+        let hidden = if let Some(pos) = cfg.hidden_projects.iter().position(|p| p == &name) {
+            cfg.hidden_projects.remove(pos);
+            false
+        } else {
+            cfg.pinned_projects.retain(|p| p != &name);
+            cfg.hidden_projects.push(name.clone());
+            true
+        };
+        if let Err(e) = self.home.save_config(&cfg) {
+            self.show_toast_tone(format!("保存隐藏状态失败：{e}"), ToastTone::Error, cx);
+            return;
+        }
+        self.snapshot.config = cfg;
+        self.show_toast(
+            if hidden {
+                format!("已隐藏 {name}")
+            } else {
+                format!("已恢复显示 {name}")
+            },
+            cx,
+        );
+    }
+
+    pub fn add_custom_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.add_project_path_input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            self.show_toast_tone("请输入本地项目目录路径", ToastTone::Warn, cx);
+            return;
+        }
+        let (name, canon_path, _) = canonical_project_from_path(&raw);
+        let mut cfg = self.snapshot.config.clone();
+        if !cfg.custom_projects.iter().any(|c| c.name == name) {
+            cfg.custom_projects.push(CustomProjectConfig {
+                name: name.clone(),
+                path: if canon_path.is_empty() {
+                    raw.clone()
+                } else {
+                    canon_path
+                },
+            });
+        }
+        cfg.hidden_projects.retain(|p| p != &name);
+        if !cfg.pinned_projects.iter().any(|p| p == &name) {
+            cfg.pinned_projects.push(name.clone());
+        }
+        if let Err(e) = self.home.save_config(&cfg) {
+            self.show_toast_tone(format!("添加项目失败：{e}"), ToastTone::Error, cx);
+            return;
+        }
+        self.snapshot.config = cfg;
+        self.add_project_path_input.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+        });
+        self.open_project(name.clone(), ProjectTab::Context, cx);
+        self.show_toast_tone(format!("已添加并置顶项目 {name}"), ToastTone::Ok, cx);
+    }
+
+    pub fn copy_agent_summary_prompt(&mut self, cx: &mut Context<Self>) {
+        if self.is_copying_prompt || self.active_project.trim().is_empty() {
+            return;
+        }
+        self.is_copying_prompt = true;
+        cx.notify();
+        let home = self.home.clone();
+        let proj = self.active_project.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    build_agent_summary_prompt(&db, &proj)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.is_copying_prompt = false;
+                match res {
+                    Ok(prompt) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(prompt));
+                        app.show_toast_tone(
+                            "已复制跨 Agent 总结提示词，粘贴给任意 Agent 即可深度汇总并回写",
+                            ToastTone::Ok,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        app.show_toast_tone(format!("生成提示词失败：{e}"), ToastTone::Error, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn execute_selected_project_item(&mut self, cx: &mut Context<Self>) {
-        let filtered = filter_projects(&self.snapshot.projects, &self.project_picker_query);
+        let merged = merge_projects_with_custom(&self.snapshot.projects, &self.snapshot.config);
+        let filtered = filter_projects_for_tab(
+            &merged,
+            &self.snapshot.config,
+            self.project_picker_tab,
+            &self.project_picker_query,
+        );
         if let Some(proj) = filtered.get(self.project_picker_selected.min(filtered.len().saturating_sub(1))) {
             let pid = proj.project.clone();
             self.open_project(pid, self.project_tab, cx);
@@ -2025,7 +2172,14 @@ impl Render for MemoryRecallApp {
                     }
                     cx.notify();
                 } else if this.project_picker_open {
-                    let count = filter_projects(&this.snapshot.projects, &this.project_picker_query).len();
+                    let merged = merge_projects_with_custom(&this.snapshot.projects, &this.snapshot.config);
+                    let count = filter_projects_for_tab(
+                        &merged,
+                        &this.snapshot.config,
+                        this.project_picker_tab,
+                        &this.project_picker_query,
+                    )
+                    .len();
                     if count > 0 {
                         this.project_picker_selected = (this.project_picker_selected + 1).min(count - 1);
                     }

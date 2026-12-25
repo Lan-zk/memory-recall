@@ -12,7 +12,10 @@ use gpui_kit::*;
 use memory_core::ConflictResolution;
 
 use crate::app::MemoryRecallApp;
-use crate::state::{compose_relay_draft, next_relay_kind, relay_kind_label, ProjectTab, ReviewScope};
+use crate::state::{
+    compose_relay_draft, merge_projects_with_custom, next_relay_kind, relay_kind_label, ProjectTab,
+    ReviewScope,
+};
 use crate::theme::{
     action_btn, agent_chip, agent_short_name, card_surface, code_well, empty_state_card,
     memory_kind_label, memory_kind_tone, mono_pill, pill, pill_with_icon, spinner_action_btn,
@@ -27,18 +30,27 @@ pub fn render_project_view(
     compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    let active_proj = app
-        .snapshot
-        .projects
-        .iter()
-        .find(|p| p.project == app.active_project);
+    let all_merged = merge_projects_with_custom(&app.snapshot.projects, &app.snapshot.config);
+    let active_proj = all_merged.iter().find(|p| p.project == app.active_project);
     let proj_path = active_proj
         .map(|p| p.project_path.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("");
+    let agents_line = if let Some(p) = active_proj {
+        let mut names: Vec<&'static str> = p.sources.iter().map(|s| agent_short_name(s)).collect();
+        names.sort_unstable();
+        names.dedup();
+        if names.is_empty() {
+            format!("{} 会话", p.session_count)
+        } else {
+            format!("{} · {} 会话", names.join(" · "), p.session_count)
+        }
+    } else {
+        String::new()
+    };
 
     let review_all_cnt = app.snapshot.review_memories.len();
-    let total_projects = app.snapshot.projects.len();
+    let total_projects = all_merged.len();
     let tab_idx = match app.project_tab {
         ProjectTab::Context => 0,
         ProjectTab::Handoff => 1,
@@ -154,8 +166,10 @@ pub fn render_project_view(
                 })),
         );
 
+    // Also keep `FONT_CAPTION` used and avoid duplicate summary CTA when cards exist.
+    let _ = &agents_line;
     let body = match app.project_tab {
-        ProjectTab::Context => render_context_tab(app, compact, cx).into_any_element(),
+        ProjectTab::Context => render_context_tab(app, compact, &agents_line, cx).into_any_element(),
         ProjectTab::Handoff => render_handoff_tab(app, compact, cx).into_any_element(),
         ProjectTab::Review => render_review_tab(app, compact, cx).into_any_element(),
     };
@@ -183,6 +197,7 @@ pub fn render_project_view(
 fn render_context_tab(
     app: &MemoryRecallApp,
     compact: bool,
+    agents_line: &str,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let budget = app.snapshot.config.ui.context_token_budget.max(400);
@@ -265,7 +280,11 @@ fn render_context_tab(
                                 .font_family(MONO_FONT)
                                 .text_size(px(FONT_CAPTION))
                                 .text_color(rgb(INDIGO_META))
-                                .child(format!("{total_tok} / {budget} tokens ({pct:.0}%)")),
+                                .child(if agents_line.is_empty() {
+                                    format!("{total_tok} / {budget} tokens ({pct:.0}%)")
+                                } else {
+                                    format!("{agents_line} · {total_tok} / {budget} tokens")
+                                }),
                         ),
                 )
                 .child(
@@ -287,6 +306,22 @@ fn render_context_tab(
                             false,
                             cx.listener(|this, _, _, cx| {
                                 this.distill_active_project(cx);
+                            }),
+                        ))
+                        .child(spinner_action_btn(
+                            "pj-copy-prompt",
+                            if app.is_copying_prompt {
+                                "生成中…"
+                            } else {
+                                "复制总结 Prompt"
+                            },
+                            BtnKind::Secondary,
+                            Some(IconName::Copy),
+                            true,
+                            app.is_copying_prompt,
+                            app.active_project.is_empty(),
+                            cx.listener(|this, _, _, cx| {
+                                this.copy_agent_summary_prompt(cx);
                             }),
                         ))
                         .child(action_btn(

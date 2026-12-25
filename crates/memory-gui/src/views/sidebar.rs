@@ -16,11 +16,14 @@ use gpui_kit::component::{h_flex, v_flex, Icon, Sizable};
 use gpui_kit::*;
 
 use crate::app::MemoryRecallApp;
-use crate::state::{short_hhmm, ActiveView, ProjectTab};
+use crate::state::{
+    is_curated_project, is_hidden_project, is_pinned_project, merge_projects_with_custom,
+    short_hhmm, ActiveView, ProjectTab,
+};
 use crate::theme::{
     agent_short_name, pill, status_dot, PillTone, BG_CARD, BG_HOVER, BG_SIDEBAR, BORDER, DOT_IDLE,
     FONT_CAPTION, FONT_UI_SM, INDIGO, INDIGO_ACTIVE, INK, INK_2, INK_DISABLED, INK_MUTED,
-    MONO_FONT, OK_DOT, OCHRE, STAR_GOLD,
+    MONO_FONT, OCHRE, OK_DOT, STAR_GOLD,
 };
 
 fn quiet_count(text: impl Into<SharedString>, muted: bool) -> AnyElement {
@@ -136,19 +139,29 @@ pub fn render_sidebar(
         && app.conv_source_filter.is_none();
     let is_star_active = app.active_view == ActiveView::Conversations && app.conv_starred_only;
 
-    // Top 8 recent projects + active project if outside top 8
-    let total_projects = app.snapshot.projects.len();
+    // Merge discovered DB projects with custom_projects, keeping pinned first.
+    let all_merged = merge_projects_with_custom(&app.snapshot.projects, &app.snapshot.config);
+    let total_projects = all_merged.len();
+    let curated_pool: Vec<&memory_core::ProjectSummary> = {
+        let curated: Vec<_> = all_merged
+            .iter()
+            .filter(|p| is_curated_project(p, &app.snapshot.config))
+            .collect();
+        if curated.is_empty() {
+            all_merged
+                .iter()
+                .filter(|p| !is_hidden_project(&p.project, &app.snapshot.config))
+                .collect()
+        } else {
+            curated
+        }
+    };
     let mut visible_projects: Vec<&memory_core::ProjectSummary> =
-        app.snapshot.projects.iter().take(8).collect();
+        curated_pool.iter().copied().take(6).collect();
     if !app.active_project.is_empty()
         && !visible_projects.iter().any(|p| p.project == app.active_project)
     {
-        if let Some(extra) = app
-            .snapshot
-            .projects
-            .iter()
-            .find(|p| p.project == app.active_project)
-        {
+        if let Some(extra) = all_merged.iter().find(|p| p.project == app.active_project) {
             visible_projects.push(extra);
         }
     }
@@ -161,16 +174,16 @@ pub fn render_sidebar(
                 .py(px(3.))
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(INK_MUTED))
-                .child("暂无项目"),
+                .child("暂无常用项目"),
         );
     } else {
         for proj in visible_projects {
             let pid = proj.project.clone();
             let pid_click = pid.clone();
             let pr_cnt = (proj.pending_count + proj.conflict_count) as usize;
+            let pinned = is_pinned_project(&proj.project, &app.snapshot.config);
             let active =
                 app.active_view == ActiveView::Project && app.active_project == proj.project;
-            // Quiet ochre count numeral instead of competing circle badges
             let trailing = if pr_cnt > 0 {
                 Some(
                     div()
@@ -184,11 +197,20 @@ pub fn render_sidebar(
             } else {
                 None
             };
+            let leading = if pinned {
+                Icon::new(IconName::Star)
+                    .xsmall()
+                    .text_color(rgb(STAR_GOLD))
+                    .flex_shrink_0()
+                    .into_any_element()
+            } else {
+                status_dot(if active { INDIGO } else { 0x94a3b8 }).into_any_element()
+            };
             project_rows = project_rows.child(nav_row(
                 SharedString::from(format!("sb-proj-{pid}")),
                 active,
                 false,
-                status_dot(if active { INDIGO } else { 0x94a3b8 }).into_any_element(),
+                leading,
                 pid,
                 true,
                 trailing,
@@ -197,27 +219,39 @@ pub fn render_sidebar(
                 }),
             ));
         }
-        if total_projects > 8 {
-            project_rows = project_rows.child(nav_row(
-                "sb-proj-all",
-                false,
-                false,
-                Icon::new(IconName::Folder)
-                    .xsmall()
-                    .text_color(rgb(INK_MUTED))
-                    .flex_shrink_0()
-                    .into_any_element(),
-                format!("全部 {total_projects} 个项目…"),
-                false,
-                None,
-                cx.listener(|this, _, window, cx| {
-                    this.open_project_picker(window, cx);
-                }),
-            ));
-        }
     }
+    project_rows = project_rows.child(nav_row(
+        "sb-proj-all",
+        false,
+        false,
+        Icon::new(IconName::Folder)
+            .xsmall()
+            .text_color(rgb(INK_MUTED))
+            .flex_shrink_0()
+            .into_any_element(),
+        format!("管理 / 全部 {total_projects} 个项目…"),
+        false,
+        None,
+        cx.listener(|this, _, window, cx| {
+            this.open_project_picker(window, cx);
+        }),
+    ));
 
     let source_order = ["codex", "claude", "opencode", "antigravity", "dsh", "zcode"];
+    let active_sources_cnt = source_order
+        .iter()
+        .filter(|src_id| {
+            app.snapshot
+                .connect_agents
+                .iter()
+                .any(|a| a.agent == **src_id && a.detected)
+                || app
+                    .snapshot
+                    .sources
+                    .iter()
+                    .any(|s| s.source == **src_id && s.session_count > 0)
+        })
+        .count();
     let mut source_rows = v_flex().gap(px(1.));
     for src_id in source_order {
         let detected = app
@@ -255,6 +289,99 @@ pub fn render_sidebar(
                 this.toggle_source_filter(sid.clone(), cx);
             }),
         ));
+    }
+
+    let sources_open = app.sidebar_sources_open;
+    let projects_open = app.sidebar_projects_open;
+
+    let sources_header = div()
+        .id("sb-toggle-sources")
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(6.))
+        .px(px(6.))
+        .py(px(3.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(BG_HOVER)))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.sidebar_sources_open = !this.sidebar_sources_open;
+            cx.notify();
+        }))
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    Icon::new(if sources_open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .xsmall()
+                    .text_color(rgb(INK_MUTED)),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(INK_MUTED))
+                        .child("本地来源"),
+                ),
+        )
+        .child(quiet_count(format!("{active_sources_cnt}/6"), false));
+
+    let projects_header = div()
+        .id("sb-toggle-projects")
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(6.))
+        .px(px(6.))
+        .py(px(3.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(BG_HOVER)))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.sidebar_projects_open = !this.sidebar_projects_open;
+            cx.notify();
+        }))
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    Icon::new(if projects_open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .xsmall()
+                    .text_color(rgb(INK_MUTED)),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(INK_MUTED))
+                        .child("项目档案"),
+                ),
+        )
+        .child(quiet_count(format!("{}/{}", curated_pool.len(), total_projects), false));
+
+    let mut sources_section = v_flex().gap(px(2.)).child(sources_header);
+    if sources_open {
+        sources_section = sources_section.child(source_rows);
+    }
+
+    let mut projects_section = v_flex().gap(px(2.)).child(projects_header);
+    if projects_open {
+        projects_section = projects_section.child(project_rows);
     }
 
     v_flex()
@@ -348,36 +475,10 @@ pub fn render_sidebar(
                             }),
                         )),
                 )
-                // Projects list (top 8 + all picker)
-                .child(
-                    v_flex()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .px(px(8.))
-                                .pb(px(1.))
-                                .text_size(px(FONT_CAPTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(INK_MUTED))
-                                .child("项目档案"),
-                        )
-                        .child(project_rows),
-                )
-                // Local sources list
-                .child(
-                    v_flex()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .px(px(8.))
-                                .pb(px(1.))
-                                .text_size(px(FONT_CAPTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(INK_MUTED))
-                                .child("本地来源"),
-                        )
-                        .child(source_rows),
-                ),
+                // Local sources list FIRST (6 fixed items, always visible without scrolling)
+                .child(sources_section)
+                // Curated projects list (pinned first + active + manage/all trigger)
+                .child(projects_section),
         )
         // Footer utility nav
         .child(

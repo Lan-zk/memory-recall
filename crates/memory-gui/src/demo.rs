@@ -123,9 +123,10 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
         )?;
     }
 
-    // Create sample local project dirs so `.ai-memory/` export works inside temp home.
-    let proj_mr = home.root().join("repos/memory-recall-desktop-workbench");
-    let proj_atlas = home.root().join("repos/atlas-billing-service");
+    // Create sample local project dirs whose folder names match the seeded memory `project` keys
+    // so `MemoryDb::reconcile_session_projects()` keeps session/memory links aligned.
+    let proj_mr = home.root().join("repos/memory-recall");
+    let proj_atlas = home.root().join("repos/atlas-billing");
     let proj_notes = home.root().join("repos/personal-dotfiles");
     fs::create_dir_all(&proj_mr)?;
     fs::create_dir_all(&proj_atlas)?;
@@ -288,6 +289,67 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
             epoch + 30,
         ));
     }
+
+    // Give `nova-gateway` a 2nd session from another agent so curated view shows cross-agent breadth.
+    let nova_dir = home.root().join("repos/nova-gateway");
+    let nova_path = nova_dir.to_string_lossy().into_owned();
+    events.push(ev(
+        "nova-s2-u",
+        "claude",
+        "claude:nova-s2",
+        "nova-gateway",
+        &nova_path,
+        "限流熔断阈值压测复盘",
+        "user",
+        "压测 QPS 到 8k 时边缘网关 429 抖动明显，要不要调大 burst？",
+        "",
+        "2026-12-21T14:10:00Z",
+        1797862200,
+    ));
+    events.push(ev(
+        "nova-s2-a",
+        "claude",
+        "claude:nova-s2",
+        "nova-gateway",
+        &nova_path,
+        "限流熔断阈值压测复盘",
+        "assistant",
+        "决定：维持令牌桶稳态速率，将突发 burst 上限从 120 调至 240 并加观测指标。",
+        "",
+        "2026-12-21T14:11:00Z",
+        1797862260,
+    ));
+
+    // Seed a bot/noise path (`.orca/bots/news/out`) so smart filtering visibly hides it from 常用项目.
+    let bot_dir = fake_home.join(".orca/bots/news/out");
+    fs::create_dir_all(&bot_dir)?;
+    let bot_path = bot_dir.to_string_lossy().into_owned();
+    events.push(ev(
+        "bot-news-1",
+        "codex",
+        "codex:bot-news-01",
+        "news",
+        &bot_path,
+        "每日早报自动抓取任务",
+        "user",
+        "汇总今日 AI 动态并输出简报。",
+        "",
+        "2026-12-24T08:00:00Z",
+        1798099200,
+    ));
+    events.push(ev(
+        "bot-news-2",
+        "codex",
+        "codex:bot-news-01",
+        "news",
+        &bot_path,
+        "每日早报自动抓取任务",
+        "assistant",
+        "已写入今日早报输出目录。",
+        "",
+        "2026-12-24T08:01:00Z",
+        1798099260,
+    ));
 
     db.insert_events_batch(&events)?;
     db.set_session_starred("claude:3b7e9d10", true)?;

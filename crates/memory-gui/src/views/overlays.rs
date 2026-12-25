@@ -8,11 +8,18 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement;
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable, WindowExt};
 use gpui_kit::*;
 
+use memory_core::is_noise_project_path;
+
 use crate::app::MemoryRecallApp;
-use crate::state::{build_palette_items, filter_projects, PaletteAction, ToastTone};
+use crate::state::{
+    build_palette_items, count_curated_projects, count_hidden_projects, filter_projects_for_tab,
+    is_hidden_project, is_pinned_project, merge_projects_with_custom, PaletteAction,
+    ProjectPickerTab, ToastTone,
+};
 use crate::theme::{
     action_btn, code_well, ease_out_expo, modal_shadow, pill, status_dot, toast_shadow, BtnKind,
     PillTone, BG_BACKDROP, BG_CARD, BG_HOVER, BG_SELECTED, BG_SOFT, BG_WELL, BORDER, BORDER_SOFT,
@@ -220,51 +227,152 @@ pub fn render_project_picker(
     app: &MemoryRecallApp,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    let filtered = filter_projects(&app.snapshot.projects, &app.project_picker_query);
+    let all_merged = merge_projects_with_custom(&app.snapshot.projects, &app.snapshot.config);
+    let curated_cnt = count_curated_projects(&all_merged, &app.snapshot.config);
+    let hidden_cnt = count_hidden_projects(&all_merged, &app.snapshot.config);
+    let filtered = filter_projects_for_tab(
+        &all_merged,
+        &app.snapshot.config,
+        app.project_picker_tab,
+        &app.project_picker_query,
+    );
     let selected = if filtered.is_empty() {
         0
     } else {
         app.project_picker_selected.min(filtered.len() - 1)
     };
+    let tab_idx = match app.project_picker_tab {
+        ProjectPickerTab::Curated => 0,
+        ProjectPickerTab::All => 1,
+        ProjectPickerTab::Hidden => 2,
+    };
 
     let mut list = v_flex()
         .id("project-picker-list-scroll")
-        .max_h(px(412.))
+        .max_h(px(360.))
         .overflow_y_scrollbar()
         .p(px(8.))
         .gap(px(2.));
 
     if filtered.is_empty() {
+        let empty_msg = match app.project_picker_tab {
+            ProjectPickerTab::Hidden => "暂无已隐藏项目",
+            _ => "没有匹配的项目",
+        };
         list = list.child(
             div()
                 .py(px(24.))
                 .text_center()
                 .text_size(px(FONT_UI_SM))
                 .text_color(rgb(INK_MUTED))
-                .child("没有匹配的项目"),
+                .child(empty_msg),
         );
     } else {
         for (idx, proj) in filtered.iter().enumerate() {
             let is_sel = idx == selected;
             let is_cur = proj.project == app.active_project;
+            let is_pinned = is_pinned_project(&proj.project, &app.snapshot.config);
+            let is_hidden = is_hidden_project(&proj.project, &app.snapshot.config);
+            let is_noise = is_noise_project_path(&proj.project_path);
             let pid = proj.project.clone();
+            let pid_pin = pid.clone();
+            let pid_hide = pid.clone();
             let pending = (proj.pending_count + proj.conflict_count) as usize;
             let path_sub = if proj.project_path.is_empty() {
-                "本地项目".to_string()
+                "手动添加项目".to_string()
             } else {
                 proj.project_path.clone()
             };
 
-            let mut trailing = h_flex().items_center().gap(px(6.)).flex_shrink_0().child(
+            let mut title_line = h_flex().items_center().gap(px(6.)).child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(FONT_UI_SM))
+                    .font_weight(if is_cur || is_sel {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(rgb(INK))
+                    .truncate()
+                    .child(proj.project.clone()),
+            );
+            if is_noise {
+                title_line = title_line.child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(INK_MUTED))
+                        .flex_shrink_0()
+                        .child("Bot/临时"),
+                );
+            }
+            if is_hidden && app.project_picker_tab != ProjectPickerTab::Hidden {
+                title_line = title_line.child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(INK_MUTED))
+                        .flex_shrink_0()
+                        .child("· 已隐藏"),
+                );
+            }
+
+            let mut trailing = h_flex().items_center().gap(px(5.)).flex_shrink_0();
+            if pending > 0 {
+                trailing = trailing.child(pill(format!("待审 {pending}"), PillTone::Ochre));
+            }
+            trailing = trailing.child(
                 div()
                     .font_family(MONO_FONT)
                     .text_size(px(FONT_MONO_META))
                     .text_color(rgb(INK_MUTED))
                     .child(format!("{} 会话", proj.session_count)),
             );
-            if pending > 0 {
-                trailing = trailing.child(pill(format!("待审 {pending}"), PillTone::Ochre));
-            }
+
+            let pin_btn = div()
+                .id(SharedString::from(format!("pp-pin-{pid}")))
+                .aria_label(if is_pinned { "取消置顶" } else { "置顶项目" })
+                .size(px(24.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(BG_WELL)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_pin_project(pid_pin.clone(), cx);
+                }))
+                .child(
+                    Icon::new(IconName::Star)
+                        .xsmall()
+                        .text_color(rgb(if is_pinned { STAR_GOLD } else { 0x94a3b8 })),
+                );
+
+            let hide_btn = div()
+                .id(SharedString::from(format!("pp-hide-{pid}")))
+                .aria_label(if is_hidden { "恢复显示" } else { "隐藏项目" })
+                .size(px(24.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(BG_WELL)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_hide_project(pid_hide.clone(), cx);
+                }))
+                .child(
+                    Icon::new(if is_hidden {
+                        IconName::Check
+                    } else {
+                        IconName::EyeOff
+                    })
+                    .xsmall()
+                    .text_color(rgb(if is_hidden { OK_DOT } else { 0x94a3b8 })),
+                );
+
+            trailing = trailing.child(pin_btn).child(hide_btn);
             if is_cur {
                 trailing = trailing.child(
                     Icon::new(IconName::Check)
@@ -278,7 +386,7 @@ pub fn render_project_picker(
                     .id(SharedString::from(format!("pp-item-{pid}")))
                     .w_full()
                     .px(px(10.))
-                    .py(px(7.))
+                    .py(px(6.5))
                     .rounded(px(8.))
                     .bg(if is_sel {
                         rgb(BG_SELECTED).into()
@@ -307,19 +415,7 @@ pub fn render_project_picker(
                         v_flex()
                             .min_w_0()
                             .flex_1()
-                            .child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(FONT_UI_SM))
-                                    .font_weight(if is_cur || is_sel {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::MEDIUM
-                                    })
-                                    .text_color(rgb(INK))
-                                    .truncate()
-                                    .child(proj.project.clone()),
-                            )
+                            .child(title_line)
                             .child(
                                 div()
                                     .font_family(MONO_FONT)
@@ -342,7 +438,7 @@ pub fn render_project_picker(
         .flex()
         .items_start()
         .justify_center()
-        .pt(px(84.))
+        .pt(px(68.))
         .px(px(18.))
         .on_click(cx.listener(|this, _, _, cx| {
             this.project_picker_open = false;
@@ -351,7 +447,7 @@ pub fn render_project_picker(
         .child(
             v_flex()
                 .id("project-picker-panel")
-                .w(px(560.))
+                .w(px(620.))
                 .max_w_full()
                 .bg(rgb(BG_CARD))
                 .border_1()
@@ -363,53 +459,113 @@ pub fn render_project_picker(
                     cx.stop_propagation();
                 })
                 .child(
-                    h_flex()
+                    v_flex()
                         .p(px(12.))
-                        .gap(px(8.))
+                        .pb(px(10.))
+                        .gap(px(9.))
                         .border_b_1()
                         .border_color(rgb(BORDER_SOFT))
-                        .items_center()
                         .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&app.project_picker_input)
-                                    .h(px(34.))
-                                    .cleanable(true)
-                                    .aria_label("筛选项目")
-                                    .prefix(
-                                        Icon::new(IconName::Search)
-                                            .small()
-                                            .text_color(rgb(INK_MUTED)),
+                            h_flex()
+                                .gap(px(8.))
+                                .items_center()
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&app.project_picker_input)
+                                            .h(px(34.))
+                                            .cleanable(true)
+                                            .aria_label("筛选项目")
+                                            .prefix(
+                                                Icon::new(IconName::Search)
+                                                    .small()
+                                                    .text_color(rgb(INK_MUTED)),
+                                            ),
                                     ),
-                            ),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(2.))
+                                        .rounded(px(5.))
+                                        .bg(rgb(BG_WELL))
+                                        .border_1()
+                                        .border_color(rgb(BORDER))
+                                        .font_family(MONO_FONT)
+                                        .text_size(px(FONT_MONO_META))
+                                        .text_color(rgb(INK_MUTED))
+                                        .child("Esc"),
+                                ),
                         )
                         .child(
-                            div()
-                                .px(px(6.))
-                                .py(px(2.))
-                                .rounded(px(5.))
-                                .bg(rgb(BG_WELL))
-                                .border_1()
-                                .border_color(rgb(BORDER))
-                                .font_family(MONO_FONT)
-                                .text_size(px(FONT_MONO_META))
-                                .text_color(rgb(INK_MUTED))
-                                .child("Esc"),
+                            h_flex().items_center().justify_between().child(
+                                TabBar::new("project-picker-tabs")
+                                    .segmented()
+                                    .selected_index(tab_idx)
+                                    .child(Tab::new().label(format!("常用项目 ({curated_cnt})")))
+                                    .child(Tab::new().label(format!("全部 · 含单次/Bot ({})", all_merged.len())))
+                                    .child(Tab::new().label(format!("已隐藏 ({hidden_cnt})")))
+                                    .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                                        this.project_picker_tab = match *idx {
+                                            0 => ProjectPickerTab::Curated,
+                                            1 => ProjectPickerTab::All,
+                                            _ => ProjectPickerTab::Hidden,
+                                        };
+                                        this.project_picker_selected = 0;
+                                        cx.notify();
+                                    })),
+                            ),
                         ),
                 )
                 .child(list)
                 .child(
-                    h_flex()
-                        .px(px(14.))
+                    v_flex()
+                        .px(px(12.))
                         .py(px(9.))
+                        .gap(px(7.))
                         .bg(rgb(BG_SOFT))
                         .border_t_1()
                         .border_color(rgb(BORDER_SOFT))
-                        .items_center()
-                        .justify_between()
-                        .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(INK_MUTED))
-                        .child("↑/↓ 选择 · Enter 切换 · Esc 关闭")
-                        .child(format!("{} / {} 个项目", filtered.len(), app.snapshot.projects.len())),
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(INK_2))
+                                        .flex_shrink_0()
+                                        .child("手动添加"),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Input::new(&app.add_project_path_input)
+                                            .h(px(28.))
+                                            .cleanable(true)
+                                            .aria_label("本地项目路径"),
+                                    ),
+                                )
+                                .child(action_btn(
+                                    "pp-add-custom",
+                                    "添加",
+                                    BtnKind::Secondary,
+                                    Some(IconName::Plus),
+                                    true,
+                                    false,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.add_custom_project(window, cx);
+                                    }),
+                                )),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(INK_MUTED))
+                                .child("↑/↓ 选择 · Enter 切换 · 星标置顶 · 眼睛隐藏")
+                                .child(format!("{} / {} 个项目", filtered.len(), all_merged.len())),
+                        ),
                 )
                 .with_animation(
                     SharedString::from(format!("pp-enter-{}", app.project_picker_gen)),
