@@ -790,3 +790,234 @@ fn legacy_schema_migration_and_hex_project_and_tool_role_reconciliation_idempote
     // Subsequent reconcile MUST be a fast idempotent no-op!
     assert_eq!(db.reconcile_session_projects().unwrap(), 0);
 }
+
+#[test]
+fn tightened_interrupted_rules_eliminate_false_positives_and_apply_recency_window() {
+    let db = MemoryDb::open_in_memory().unwrap();
+    let (_, now) = now_iso_and_epoch();
+    let day = 86_400i64;
+
+    let mk = |uid: &str, sid: &str, role: &str, content: &str, tool: &str, epoch: i64| NewEvent {
+        event_uid: uid.to_string(),
+        source: "codex".to_string(),
+        session_id: sid.to_string(),
+        project: "demo".to_string(),
+        project_path: "/Users/alice/Dev/demo".to_string(),
+        title: sid.to_string(),
+        role: role.to_string(),
+        content: content.to_string(),
+        raw_tool_summary: tool.to_string(),
+        ts: memory_core::text::epoch_to_iso_and_secs(epoch).0,
+        ts_epoch: epoch,
+        origin_path: "test".to_string(),
+        meta_json: "{}".to_string(),
+    };
+
+    let long_review = format!(
+        "## Review Summary\n{}\n\nAll tests passed and no blockers remain.",
+        "This section analyzes 限额, 超时, quota, 耗尽, exceeded, interrupted, and HTTP 429 handling in the client code. ".repeat(10)
+    );
+
+    db.insert_events_batch(&[
+        // 1. Short assistant prose mentioning ordinary engineering words must stay normal.
+        mk("r1", "s-short-prose", "user", "Review retry config", "", now - 3 * 3600),
+        mk(
+            "r2",
+            "s-short-prose",
+            "assistant",
+            "当前策略忽略限额与超时参数，建议统一配额阈值。",
+            "",
+            now - 3 * 3600 + 10,
+        ),
+        // 2. Long assistant review mentioning all legacy broad keywords must stay normal.
+        mk("r3", "s-long-prose", "user", "Audit API client", "", now - 3 * 3600 + 20),
+        mk("r4", "s-long-prose", "assistant", &long_review, "", now - 3 * 3600 + 30),
+        // 3. `/compact` followed by summary must stay normal.
+        mk("r5", "s-compact-summary", "user", "Ship release", "", now - 3 * 3600 + 40),
+        mk("r6", "s-compact-summary", "assistant", "Pushed to origin/main.", "", now - 3 * 3600 + 50),
+        mk("r7", "s-compact-summary", "user", "/compact", "", now - 3 * 3600 + 60),
+        mk("r8", "s-compact-summary", "summary", "# Resuming from compaction", "", now - 3 * 3600 + 70),
+        // 4. Completion tool (`finish` / `complete_task`) resolves the user turn.
+        mk("r9", "s-tool-finish", "user", "Run blinded review", "", now - 3 * 3600 + 80),
+        mk("r10", "s-tool-finish", "tool", "[tools: finish]", "finish", now - 3 * 3600 + 90),
+        mk("r11", "s-tool-complete-task", "user", "Verify migration", "", now - 3 * 3600 + 100),
+        mk("r12", "s-tool-complete-task", "tool", "[tools: complete_task]", "complete_task", now - 3 * 3600 + 110),
+        // 5. Synthetic CLI XML user envelopes after an assistant turn must stay normal.
+        mk("r13", "s-synth-xml", "user", "Refactor module", "", now - 3 * 3600 + 120),
+        mk("r14", "s-synth-xml", "assistant", "Done refactoring.", "", now - 3 * 3600 + 130),
+        mk("r15", "s-synth-xml", "user", "<local-command-stdout>Set model to Opus</local-command-stdout>", "", now - 3 * 3600 + 140),
+        mk("r16", "s-synth-xml", "user", "<local-command-caveat>local command</local-command-caveat>", "", now - 3 * 3600 + 150),
+        mk("r17", "s-synth-xml", "user", "<subagent_notification>{\"id\":\"abc\"}</subagent_notification>", "", now - 3 * 3600 + 160),
+        mk("r18", "s-synth-xml", "user", "<recommended_plugins>list</recommended_plugins>", "", now - 3 * 3600 + 170),
+        // 6. Single-event user-only stub (no assistant/tool events) stays normal.
+        mk("r19", "s-user-only-stub", "user", "[cospan delegation context]", "", now - 3 * 3600 + 180),
+        // 7. Explicit user abort marks interrupted...
+        mk("r20", "s-explicit-abort", "user", "Run big job", "", now - 2 * day),
+        mk("r21", "s-explicit-abort", "assistant", "Working...", "", now - 2 * day + 10),
+        mk("r22", "s-explicit-abort", "user", "[Request interrupted by user]", "", now - 2 * day + 20),
+        // 8. ...and `<turn_aborted>` followed by a later assistant reply resets to normal.
+        mk("r23", "s-abort-recovered", "user", "<turn_aborted>cancelled</turn_aborted>", "", now - 2 * day + 30),
+        mk("r24", "s-abort-recovered", "assistant", "Resumed and completed cleanly.", "", now - 2 * day + 40),
+        // 9. Recent normal session (1h ago) vs old interrupted session (10d ago) vs recent interrupted (3d ago).
+        mk("r25", "s-recent-normal", "user", "Fix typo", "", now - 3600),
+        mk("r26", "s-recent-normal", "assistant", "Fixed.", "", now - 3590),
+        mk("r27", "s-old-interrupted", "user", "Old aborted run", "", now - 10 * day),
+        mk("r28", "s-old-interrupted", "assistant", "HTTP 429 rate limit exceeded", "", now - 10 * day + 10),
+        mk("r29", "s-recent-interrupted", "user", "Recent aborted run", "", now - 3 * day),
+        mk("r30", "s-recent-interrupted", "assistant", "HTTP 529 overloaded", "", now - 3 * day + 10),
+    ])
+    .unwrap();
+
+    for normal_sid in [
+        "s-short-prose",
+        "s-long-prose",
+        "s-compact-summary",
+        "s-tool-finish",
+        "s-tool-complete-task",
+        "s-synth-xml",
+        "s-user-only-stub",
+        "s-abort-recovered",
+        "s-recent-normal",
+    ] {
+        assert_eq!(
+            db.get_session_detail(normal_sid, 10)
+                .unwrap()
+                .unwrap()
+                .session
+                .handoff_state,
+            "normal",
+            "expected {normal_sid} to be normal"
+        );
+    }
+
+    for intr_sid in ["s-explicit-abort", "s-old-interrupted", "s-recent-interrupted"] {
+        assert_eq!(
+            db.get_session_detail(intr_sid, 10)
+                .unwrap()
+                .unwrap()
+                .session
+                .handoff_state,
+            "interrupted",
+            "expected {intr_sid} to be interrupted"
+        );
+    }
+
+    // Handoff-first sorting: <=7d interrupted outranks newer normal, while >7d interrupted stays at its natural position.
+    let ordered = db
+        .list_sessions(&SessionFilter {
+            handoff_first: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let pos = |sid: &str| {
+        ordered
+            .iter()
+            .position(|s| s.session_id == sid)
+            .unwrap_or_else(|| panic!("missing {sid}"))
+    };
+    assert!(pos("s-explicit-abort") < pos("s-recent-normal"));
+    assert!(pos("s-recent-interrupted") < pos("s-recent-normal"));
+    assert!(pos("s-recent-normal") < pos("s-old-interrupted"));
+}
+
+#[test]
+fn reconcile_session_projects_repairs_stale_interrupted_rows_idempotently() {
+    let tmp = TempDir::new().unwrap();
+    let home = MemoryHome::from_path(tmp.path().join("home"));
+    home.ensure_dirs().unwrap();
+    let db = MemoryDb::open(&home.db_path()).unwrap();
+    let (_, now) = now_iso_and_epoch();
+
+    db.insert_events_batch(&[
+        NewEvent {
+            event_uid: "si1".into(),
+            source: "codex".into(),
+            session_id: "s-stale-false-pos".into(),
+            project: "demo".into(),
+            project_path: "/Users/alice/Dev/demo".into(),
+            title: "Code review".into(),
+            role: "user".into(),
+            content: "Check rate limiting".into(),
+            raw_tool_summary: String::new(),
+            ts: memory_core::text::epoch_to_iso_and_secs(now - 7200).0,
+            ts_epoch: now - 7200,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        NewEvent {
+            event_uid: "si2".into(),
+            source: "codex".into(),
+            session_id: "s-stale-false-pos".into(),
+            project: "demo".into(),
+            project_path: "/Users/alice/Dev/demo".into(),
+            title: "Code review".into(),
+            role: "assistant".into(),
+            content: "当前逻辑忽略限额与超时设置，建议补充回归测试。".into(),
+            raw_tool_summary: String::new(),
+            ts: memory_core::text::epoch_to_iso_and_secs(now - 7190).0,
+            ts_epoch: now - 7190,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        NewEvent {
+            event_uid: "si3".into(),
+            source: "claude".into(),
+            session_id: "s-real-interrupted".into(),
+            project: "demo".into(),
+            project_path: "/Users/alice/Dev/demo".into(),
+            title: "Aborted run".into(),
+            role: "user".into(),
+            content: "Run tests".into(),
+            raw_tool_summary: String::new(),
+            ts: memory_core::text::epoch_to_iso_and_secs(now - 7200).0,
+            ts_epoch: now - 7200,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+        NewEvent {
+            event_uid: "si4".into(),
+            source: "claude".into(),
+            session_id: "s-real-interrupted".into(),
+            project: "demo".into(),
+            project_path: "/Users/alice/Dev/demo".into(),
+            title: "Aborted run".into(),
+            role: "assistant".into(),
+            content: "HTTP 429 rate limit exceeded".into(),
+            raw_tool_summary: String::new(),
+            ts: memory_core::text::epoch_to_iso_and_secs(now - 7190).0,
+            ts_epoch: now - 7190,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        },
+    ])
+    .unwrap();
+
+    // Simulate a legacy DB row that was previously stamped `interrupted`.
+    let raw = Connection::open(home.db_path()).unwrap();
+    raw.execute(
+        "UPDATE sessions SET handoff_state = 'interrupted' WHERE session_id = 's-stale-false-pos'",
+        [],
+    )
+    .unwrap();
+    drop(raw);
+
+    assert_eq!(db.reconcile_session_projects().unwrap(), 1);
+    assert_eq!(
+        db.get_session_detail("s-stale-false-pos", 10)
+            .unwrap()
+            .unwrap()
+            .session
+            .handoff_state,
+        "normal"
+    );
+    assert_eq!(
+        db.get_session_detail("s-real-interrupted", 10)
+            .unwrap()
+            .unwrap()
+            .session
+            .handoff_state,
+        "interrupted"
+    );
+    // Strict idempotency
+    assert_eq!(db.reconcile_session_projects().unwrap(), 0);
+}

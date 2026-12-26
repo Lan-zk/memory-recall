@@ -870,8 +870,12 @@ impl MemoryDb {
         param_values.push(rusqlite::types::Value::Integer(offset));
         let offset_idx = param_values.len();
         if filter.handoff_first {
+            let interrupted_cutoff =
+                now_iso_and_epoch().1 - HANDOFF_INTERRUPTED_PRIORITY_WINDOW_SECS;
+            param_values.push(rusqlite::types::Value::Integer(interrupted_cutoff));
+            let cutoff_idx = param_values.len();
             sql.push_str(&format!(
-                " ORDER BY is_starred DESC, CASE handoff_state WHEN 'active' THEN 0 WHEN 'interrupted' THEN 1 ELSE 2 END ASC, last_ts_epoch DESC LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
+                " ORDER BY is_starred DESC, CASE WHEN handoff_state = 'active' THEN 0 WHEN handoff_state = 'interrupted' AND last_ts_epoch >= ?{cutoff_idx} THEN 1 ELSE 2 END ASC, last_ts_epoch DESC LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
             ));
         } else {
             sql.push_str(&format!(
@@ -1429,10 +1433,30 @@ impl MemoryDb {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         drop(stale_stmt);
 
+        // 5. Recompute legacy false-positive `interrupted` rows under the tightened signal rules.
+        let mut intr_stmt = self.conn.prepare(
+            "SELECT session_id, last_ts_epoch FROM sessions WHERE handoff_state = 'interrupted'",
+        )?;
+        let intr_candidates: Vec<(String, i64)> = intr_stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(intr_stmt);
+
+        let now_epoch = now_iso_and_epoch().1;
+        let mut stale_interrupted_updates: Vec<(String, &'static str)> = Vec::new();
+        for (sid, last_ts_epoch) in intr_candidates {
+            let signals =
+                compute_session_signals(&self.conn, &sid, last_ts_epoch, now_epoch, None)?;
+            if signals.handoff_state != "interrupted" {
+                stale_interrupted_updates.push((sid, signals.handoff_state));
+            }
+        }
+
         if path_updates.is_empty()
             && tool_role_sids.is_empty()
             && hex_migrations.is_empty()
             && stale_human_sids.is_empty()
+            && stale_interrupted_updates.is_empty()
         {
             return Ok(0);
         }
@@ -1562,9 +1586,20 @@ impl MemoryDb {
                 sessions_needing_refresh.insert(sid);
             }
         }
+        let refreshed_sids = sessions_needing_refresh.clone();
         for sid in sessions_needing_refresh {
             Self::refresh_session_rollup_with_conn(&tx, &sid, "")?;
             sessions_updated += 1;
+        }
+        for (sid, new_state) in stale_interrupted_updates {
+            if migrated_hex_sids.contains(&sid) || refreshed_sids.contains(&sid) {
+                continue;
+            }
+            let n = tx.execute(
+                "UPDATE sessions SET handoff_state = ?1 WHERE session_id = ?2 AND handoff_state = 'interrupted'",
+                params![new_state, sid],
+            )?;
+            sessions_updated += n;
         }
 
         tx.commit()?;
@@ -2096,6 +2131,11 @@ impl MemoryDb {
     }
 }
 
+/// Only sessions marked `interrupted` within this recency window are boosted in
+/// `handoff_first` ordering; older interrupted sessions keep their badge at their
+/// natural chronological position.
+pub const HANDOFF_INTERRUPTED_PRIORITY_WINDOW_SECS: i64 = 7 * 86_400;
+
 struct SessionSignals {
     is_subagent: bool,
     parent_session_id: String,
@@ -2128,8 +2168,9 @@ fn compute_session_signals(
     let mut parent_session_id = String::new();
     let mut latest_agy_running: Option<bool> = None;
     let mut has_human_turns = false;
-    let mut last_non_tool_role: Option<String> = None;
-    let mut last_assistant_or_tool: Option<(String, String)> = None;
+    let mut has_assistant_or_tool = false;
+    let mut last_turn_resolved = true;
+    let mut last_abort_signal = false;
 
     for row in rows {
         let (role, content, raw_tool_summary, meta_json) = row?;
@@ -2162,28 +2203,40 @@ fn compute_session_signals(
 
         let trimmed = content.trim();
         let is_tool_prefix = trimmed.starts_with("[tools:");
-        let is_human_turn = (role == "user" && !trimmed.is_empty())
-            || (role == "assistant" && !trimmed.is_empty() && !is_tool_prefix);
-        if is_human_turn {
+        if role == "user" && !trimmed.is_empty() {
             has_human_turns = true;
-            last_non_tool_role = Some(role.clone());
-        }
-        if role == "assistant" || role == "tool" {
-            last_assistant_or_tool = Some((content, raw_tool_summary));
+            if is_explicit_user_abort_marker(trimmed) {
+                last_abort_signal = true;
+                last_turn_resolved = false;
+            } else if !is_synthetic_non_question_user_event(trimmed) {
+                last_turn_resolved = false;
+                last_abort_signal = false;
+            }
+        } else if role == "assistant" && !trimmed.is_empty() && !is_tool_prefix {
+            has_human_turns = true;
+            has_assistant_or_tool = true;
+            last_turn_resolved = true;
+            last_abort_signal = is_abort_message("assistant", &content, &raw_tool_summary);
+        } else if role == "summary" && !trimmed.is_empty() {
+            has_assistant_or_tool = true;
+            last_turn_resolved = true;
+            last_abort_signal = false;
+        } else if role == "tool" {
+            has_assistant_or_tool = true;
+            if is_completion_tool_event(trimmed, &raw_tool_summary) {
+                last_turn_resolved = true;
+                last_abort_signal = false;
+            } else {
+                last_abort_signal = is_abort_message("tool", &content, &raw_tool_summary);
+            }
         }
     }
 
     let agy_running = agy_running_override.unwrap_or_else(|| latest_agy_running.unwrap_or(false));
     let is_active = agy_running || (has_human_turns && last_ts_epoch >= now_epoch - 1800);
-    let is_unanswered_user = last_non_tool_role.as_deref() == Some("user");
-    let has_abort_signal = last_assistant_or_tool
-        .as_ref()
-        .map(|(content, tool_sum)| {
-            contains_interrupted_signal(content) || contains_interrupted_signal(tool_sum)
-        })
-        .unwrap_or(false);
+    let is_unanswered_user = !last_turn_resolved && has_assistant_or_tool;
 
-    let handoff_state = if has_abort_signal {
+    let handoff_state = if last_abort_signal {
         "interrupted"
     } else if is_active {
         "active"
@@ -2233,44 +2286,181 @@ fn extract_agy_running_from_meta(val: &serde_json::Value) -> Option<bool> {
     Some(running_flag || idle_flag || status_running)
 }
 
-fn contains_interrupted_signal(text: &str) -> bool {
+const STRICT_ABORT_PHRASES: &[&str] = &[
+    "rate limit exceeded",
+    "rate_limit_exceeded",
+    "rate_limit_error",
+    "too many requests",
+    "quota exceeded",
+    "insufficient_quota",
+    "usage limit reached",
+    "usage limit exceeded",
+    "token limit exceeded",
+    "out of tokens",
+    "context length exceeded",
+    "maximum context length",
+    "context_length_exceeded",
+    "context window exceeded",
+    "context window is full",
+    "credit balance is too low",
+    "billing hard limit",
+    "overloaded_error",
+    "api is overloaded",
+    "server is overloaded",
+    "temporarily overloaded",
+    "http 429",
+    "status 429",
+    "status code 429",
+    "error 429",
+    "code 429",
+    "429 too many requests",
+    "429 rate limit",
+    "http 529",
+    "status 529",
+    "529 overloaded",
+    "request timed out",
+    "connection timed out",
+    "context deadline exceeded",
+    "interrupted by user",
+    "request interrupted",
+    "execution interrupted",
+    "turn interrupted",
+    "aborted by user",
+    "request aborted",
+    "task cancelled",
+    "task canceled",
+    "模型限额",
+    "限额已耗尽",
+    "额度不足",
+    "额度已耗尽",
+    "配额不足",
+    "配额已耗尽",
+    "请求超时",
+    "连接超时",
+    "响应超时",
+    "执行超时",
+    "上下文超限",
+    "上下文已满",
+    "token 耗尽",
+    "token耗尽",
+    "达到使用上限",
+    "请求频率超限",
+    "对话已中断",
+    "任务已中断",
+    "请求已中断",
+    "被用户中断",
+];
+
+fn matches_strict_abort_phrase(text: &str) -> bool {
     if text.trim().is_empty() {
         return false;
     }
     let lower = text.to_ascii_lowercase();
-    const PHRASES: &[&str] = &[
-        "rate limit",
-        "quota",
-        "token limit",
-        "context length",
-        "context window",
-        "overloaded",
-        "exceeded",
-        "interrupted",
-        "限额",
-        "耗尽",
-        "超时",
-    ];
-    if PHRASES.iter().any(|p| lower.contains(p)) {
-        return true;
-    }
-    contains_code_429(&lower)
+    STRICT_ABORT_PHRASES.iter().any(|p| lower.contains(p))
 }
 
-fn contains_code_429(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    let mut start = 0;
-    while let Some(rel) = s[start..].find("429") {
-        let idx = start + rel;
-        let before_ok = idx == 0 || !bytes[idx - 1].is_ascii_digit();
-        let after_idx = idx + 3;
-        let after_ok = after_idx >= bytes.len() || !bytes[after_idx].is_ascii_digit();
-        if before_ok && after_ok {
+fn is_abort_message(role: &str, content: &str, tool_summary: &str) -> bool {
+    let trimmed = content.trim();
+    if role == "tool" {
+        if matches_strict_abort_phrase(tool_summary) {
             return true;
         }
-        start = idx + 3;
+        if trimmed.is_empty() {
+            return false;
+        }
+        if trimmed.chars().count() <= 800 {
+            return matches_strict_abort_phrase(trimmed);
+        }
+        return trimmed
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .rev()
+            .take(2)
+            .any(|line| line.chars().count() <= 240 && matches_strict_abort_phrase(line));
     }
+
+    if role == "assistant" {
+        if trimmed.is_empty() {
+            return false;
+        }
+        if trimmed.chars().count() <= 400 {
+            return matches_strict_abort_phrase(trimmed);
+        }
+        return trimmed
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .last()
+            .is_some_and(|line| line.chars().count() <= 240 && matches_strict_abort_phrase(line));
+    }
+
     false
+}
+
+fn is_synthetic_non_question_user_event(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    const SYNTHETIC_PREFIXES: &[&str] = &[
+        "<local-command-caveat>",
+        "<local-command-stdout>",
+        "<command-name>",
+        "<subagent_notification>",
+        "<recommended_plugins>",
+        "<system-reminder>",
+        "<task-notification>",
+    ];
+    if SYNTHETIC_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+        return true;
+    }
+
+    if !trimmed.contains('\n') && trimmed.chars().count() <= 40 {
+        if let Some(first_tok) = lower.split_whitespace().next() {
+            const SLASH_CMDS: &[&str] = &[
+                "/compact", "/clear", "/exit", "/quit", "/reset", "/new", "/help", "/status",
+                "/model", "/cost", "/context", "/login", "/logout", "/doctor",
+            ];
+            if SLASH_CMDS.contains(&first_tok) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn is_explicit_user_abort_marker(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("[request interrupted by user]")
+        || lower.starts_with("<turn_aborted>")
+        || (lower.chars().count() <= 240 && lower.contains("<turn_aborted>"))
+}
+
+fn is_completion_tool_event(content: &str, tool_summary: &str) -> bool {
+    const COMPLETION_TOOLS: &[&str] = &[
+        "finish",
+        "complete_task",
+        "attempt_completion",
+        "worker_done",
+        "notify_user",
+    ];
+    let combined = format!("{content} {tool_summary}").to_ascii_lowercase();
+    let bytes = combined.as_bytes();
+    COMPLETION_TOOLS.iter().any(|tool| {
+        let mut start = 0;
+        while let Some(rel) = combined[start..].find(tool) {
+            let idx = start + rel;
+            let end = idx + tool.len();
+            let before_ok =
+                idx == 0 || !(bytes[idx - 1].is_ascii_alphanumeric() || bytes[idx - 1] == b'_');
+            let after_ok =
+                end >= bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
+            if before_ok && after_ok {
+                return true;
+            }
+            start = end;
+        }
+        false
+    })
 }
 
 fn merge_meta_json(existing: &str, overlay: &str) -> String {
