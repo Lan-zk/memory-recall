@@ -3822,3 +3822,35 @@ fn cache_telemetry_daily_flows_write_exclusion_and_bulk_legacy_resolve() {
     assert_eq!(default_ui.theme, "system");
     assert!(default_ui.minimize_to_tray);
 }
+
+#[test]
+fn parse_agent_organize_output_sanitizes_and_recovers_truncated_json() {
+    // 1. Unescaped literal newlines and tabs inside strings
+    let raw_ctrl = "{\n  \"brief\": \"Line1 [ev:1]\nLine2\tkept [ev:2]\",\n  \"cards\": [{\"kind\":\"rule\",\"title\":\"Rule\",\"content\":\"Use WAL\nwith busy_timeout\",\"confidence\":0.9,\"evidence_event_ids\":[1]}],\n  \"obsolete_memory_ids\": []\n}";
+    let parsed1 = parse_agent_organize_output("builtin-api", raw_ctrl, None).unwrap();
+    assert!(parsed1.brief.unwrap().contains("Line2\tkept"));
+    assert_eq!(parsed1.cards.len(), 1);
+    assert!(parsed1.raw_warning.is_none());
+
+    // 2. Trailing commas before `]` and `}`
+    let trailing = r#"{ "brief": "OK [ev:1]", "cards": [{ "kind": "decision", "title": "Choice A", "content": "Keep it simple", "confidence": 0.8, "evidence_event_ids": [1], },], "obsolete_memory_ids": [], }"#;
+    let parsed2 = parse_agent_organize_output("builtin-api", trailing, None).unwrap();
+    assert_eq!(parsed2.cards.len(), 1);
+    assert_eq!(parsed2.cards[0].title, "Choice A");
+
+    // 3. Prose containing stray `{extra}` braces around the real JSON object
+    let wrapped = "Note {example} before:\n{\"brief\":\"Real brief [ev:3]\",\"cards\":[],\"obsolete_memory_ids\":[]}\nTrailing {note}.";
+    let parsed3 = parse_agent_organize_output("builtin-api", wrapped, None).unwrap();
+    assert_eq!(parsed3.brief.as_deref(), Some("Real brief [ev:3]"));
+
+    // 4. Truncated mid-card JSON recovers complete brief + closed cards and sets warning
+    let truncated = r#"{ "brief": "DBX client redline [ev:44058]", "cards": [{"kind":"decision","title":"Complete card","content":"Saved cleanly","confidence":0.9,"evidence_event_ids":[44058]}, {"kind":"rule","title":"Cut off card","content":"Half writ"#;
+    let parsed4 = parse_agent_organize_output("builtin-api", truncated, None).unwrap();
+    assert_eq!(parsed4.brief.as_deref(), Some("DBX client redline [ev:44058]"));
+    assert_eq!(parsed4.cards.len(), 1);
+    assert_eq!(parsed4.cards[0].title, "Complete card");
+    assert_eq!(
+        parsed4.raw_warning.as_deref(),
+        Some("模型输出被截断，已自动恢复完整部分")
+    );
+}

@@ -1019,12 +1019,21 @@ pub fn parse_agent_organize_output(
             .unwrap_or_else(|| stdout.to_string()),
     };
 
-    let Some(payload) = extract_organize_json_object(&candidate_text) else {
-        let fallback_err = truncate_chars(&compact_whitespace(&candidate_text), 180);
-        return Err(MemoryError::Other(format!(
-            "failed parsing strict JSON organize output from `{agent_id}`: {fallback_err}"
-        )));
+    let ExtractedOrganizeJson {
+        value: payload,
+        recovered_truncated,
+    } = match extract_organize_json_object(&candidate_text) {
+        Ok(res) => res,
+        Err(parse_err) => {
+            let fallback_err = truncate_chars(&compact_whitespace(&candidate_text), 180);
+            return Err(MemoryError::Other(format!(
+                "failed parsing strict JSON organize output from `{agent_id}` ({parse_err}): {fallback_err}"
+            )));
+        }
     };
+    if recovered_truncated {
+        raw_warning = Some("模型输出被截断，已自动恢复完整部分".to_string());
+    }
 
     let brief = payload
         .get("brief")
@@ -1178,12 +1187,63 @@ fn is_organize_payload(v: &Value) -> bool {
             || v.get("obsolete_memory_ids").is_some())
 }
 
-fn extract_organize_json_object(text: &str) -> Option<Value> {
-    let trimmed = text.trim();
-    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-        if is_organize_payload(&v) {
-            return Some(v);
+struct ExtractedOrganizeJson {
+    value: Value,
+    recovered_truncated: bool,
+}
+
+fn find_balanced_json_objects(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut in_str = false;
+    let mut escaped = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+        } else {
+            match b {
+                b'"' => in_str = true,
+                b'{' => {
+                    if depth == 0 {
+                        start = i;
+                    }
+                    depth += 1;
+                }
+                b'}' => {
+                    if depth > 0 {
+                        depth -= 1;
+                        if depth == 0 {
+                            out.push(&text[start..=i]);
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
+        i += 1;
+    }
+    out
+}
+
+fn extract_strict_organize_json(text: &str) -> std::result::Result<Value, String> {
+    let trimmed = text.trim();
+    let mut last_err: Option<String> = None;
+
+    match serde_json::from_str::<Value>(trimmed) {
+        Ok(v) if is_organize_payload(&v) => return Ok(v),
+        Ok(_) => {}
+        Err(e) => last_err = Some(e.to_string()),
     }
 
     // Fenced ```json ... ``` or ``` ... ``` blocks.
@@ -1194,10 +1254,10 @@ fn extract_organize_json_object(text: &str) -> Option<Value> {
         let body_region = &after_fence[body_start..];
         if let Some(end) = body_region.find("```") {
             let block = body_region[..end].trim();
-            if let Ok(v) = serde_json::from_str::<Value>(block) {
-                if is_organize_payload(&v) {
-                    return Some(v);
-                }
+            match serde_json::from_str::<Value>(block) {
+                Ok(v) if is_organize_payload(&v) => return Ok(v),
+                Ok(_) => {}
+                Err(e) => last_err = Some(e.to_string()),
             }
             rest = &body_region[end + 3..];
         } else {
@@ -1205,18 +1265,225 @@ fn extract_organize_json_object(text: &str) -> Option<Value> {
         }
     }
 
-    // Scan outermost {...} substring fallback.
-    if let (Some(first), Some(last)) = (trimmed.find('{'), trimmed.rfind('}')) {
-        if first < last {
-            if let Ok(v) = serde_json::from_str::<Value>(&trimmed[first..=last]) {
-                if is_organize_payload(&v) {
-                    return Some(v);
+    // String-aware balanced `{...}` spans (avoids spanning prose braces).
+    for span in find_balanced_json_objects(trimmed) {
+        match serde_json::from_str::<Value>(span) {
+            Ok(v) if is_organize_payload(&v) => return Ok(v),
+            Ok(_) => {}
+            Err(e) => last_err = Some(e.to_string()),
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| "missing brief/cards/obsolete_memory_ids JSON object".into()))
+}
+
+/// Sanitize common LLM JSON slips:
+/// - strip UTF-8 BOM and zero-width characters
+/// - escape raw control chars (`\n`, `\r`, `\t`, drop other `< 0x20`) strictly inside strings
+/// - remove trailing commas immediately before `]` or `}` outside strings
+fn sanitize_llm_json(text: &str) -> String {
+    let mut cleaned = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(ch, '\u{feff}' | '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}') {
+            continue;
+        }
+        cleaned.push(ch);
+    }
+
+    // Pass 1: escape raw control characters inside JSON string literals.
+    let mut pass1 = String::with_capacity(cleaned.len() + 32);
+    let mut in_str = false;
+    let mut escaped = false;
+    for ch in cleaned.chars() {
+        if in_str {
+            if escaped {
+                pass1.push(ch);
+                escaped = false;
+            } else if ch == '\\' {
+                pass1.push(ch);
+                escaped = true;
+            } else if ch == '"' {
+                pass1.push(ch);
+                in_str = false;
+            } else if ch == '\n' {
+                pass1.push_str("\\n");
+            } else if ch == '\r' {
+                pass1.push_str("\\r");
+            } else if ch == '\t' {
+                pass1.push_str("\\t");
+            } else if (ch as u32) < 0x20 {
+                // drop stray non-printable control bytes inside strings
+            } else {
+                pass1.push(ch);
+            }
+        } else {
+            if ch == '"' {
+                in_str = true;
+            }
+            pass1.push(ch);
+        }
+    }
+
+    // Pass 2: strip trailing commas right before `]` or `}` outside strings.
+    let chars: Vec<char> = pass1.chars().collect();
+    let mut out = String::with_capacity(pass1.len());
+    let mut in_str = false;
+    let mut escaped = false;
+    for i in 0..chars.len() {
+        let ch = chars[i];
+        if in_str {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+            out.push(ch);
+            continue;
+        }
+        if ch == ',' {
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j < chars.len() && matches!(chars[j], '}' | ']') {
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn find_json_field_value_start(text: &str, key: &str) -> Option<usize> {
+    let needle = format!("\"{key}\"");
+    let mut pos = 0usize;
+    while let Some(rel) = text[pos..].find(&needle) {
+        let after_key = pos + rel + needle.len();
+        let bytes = text.as_bytes();
+        let mut j = after_key;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j < bytes.len() && bytes[j] == b':' {
+            j += 1;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            return Some(j);
+        }
+        pos = after_key;
+    }
+    None
+}
+
+fn parse_complete_json_string_at(text: &str, start: usize) -> Option<String> {
+    let bytes = text.as_bytes();
+    if bytes.get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut i = start + 1;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == b'"' {
+            return serde_json::from_str::<String>(&text[start..=i]).ok();
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Salvage complete `brief`, fully closed `cards` items, and complete `obsolete_memory_ids`
+/// when an LLM response was truncated mid-output.
+fn recover_truncated_organize_json(sanitized: &str) -> Option<Value> {
+    let start_obj = sanitized.find('{')?;
+    let region = &sanitized[start_obj..];
+
+    let brief_val: Option<Value> = if let Some(vs) = find_json_field_value_start(region, "brief") {
+        if region[vs..].starts_with("null") {
+            Some(Value::Null)
+        } else {
+            parse_complete_json_string_at(region, vs).map(Value::String)
+        }
+    } else {
+        None
+    };
+
+    let mut cards: Vec<Value> = Vec::new();
+    if let Some(arr_start) = find_json_field_value_start(region, "cards") {
+        if region.as_bytes().get(arr_start) == Some(&b'[') {
+            for span in find_balanced_json_objects(&region[arr_start + 1..]) {
+                if let Ok(v) = serde_json::from_str::<Value>(span) {
+                    if v.is_object() && v.get("title").and_then(Value::as_str).is_some() {
+                        cards.push(v);
+                    }
                 }
             }
         }
     }
 
-    None
+    let mut obsolete_ids: Vec<Value> = Vec::new();
+    if let Some(arr_start) = find_json_field_value_start(region, "obsolete_memory_ids") {
+        if region.as_bytes().get(arr_start) == Some(&b'[') {
+            let sub = &region[arr_start..];
+            if let Some(end_rel) = sub.find(']') {
+                if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&sub[..=end_rel]) {
+                    obsolete_ids = items;
+                }
+            }
+        }
+    }
+
+    let has_brief_text = matches!(brief_val, Some(Value::String(ref s)) if !s.trim().is_empty());
+    if !has_brief_text && cards.is_empty() {
+        return None;
+    }
+
+    let mut obj = serde_json::Map::new();
+    obj.insert("brief".to_string(), brief_val.unwrap_or(Value::Null));
+    obj.insert("cards".to_string(), Value::Array(cards));
+    obj.insert("obsolete_memory_ids".to_string(), Value::Array(obsolete_ids));
+    Some(Value::Object(obj))
+}
+
+fn extract_organize_json_object(text: &str) -> std::result::Result<ExtractedOrganizeJson, String> {
+    if let Ok(value) = extract_strict_organize_json(text) {
+        return Ok(ExtractedOrganizeJson {
+            value,
+            recovered_truncated: false,
+        });
+    }
+
+    let sanitized = sanitize_llm_json(text);
+    let err = match extract_strict_organize_json(&sanitized) {
+        Ok(value) => {
+            return Ok(ExtractedOrganizeJson {
+                value,
+                recovered_truncated: false,
+            });
+        }
+        Err(e) => e,
+    };
+
+    if let Some(value) = recover_truncated_organize_json(&sanitized) {
+        return Ok(ExtractedOrganizeJson {
+            value,
+            recovered_truncated: true,
+        });
+    }
+
+    Err(err)
 }
 
 struct TempFileGuard(Option<PathBuf>);
@@ -2170,39 +2437,41 @@ where
     );
     let now_iso = epoch_to_iso_rfc3339(now_epoch);
 
-    let record_failure = |status: &str, err_msg: String, error: MemoryError| -> OrganizeFailure {
-        let scrubbed = redact_ai_error(&err_msg, &effective_cfg);
-        let run = OrganizeRunRecord {
-            id: uuid::Uuid::new_v4().to_string(),
-            project: preview.project_key.clone(),
-            trigger: trigger.to_string(),
-            agent_id: source_agent.clone(),
-            model: configured_model.clone(),
-            effort: effort_used.clone().unwrap_or_default(),
-            events_consumed: preview.event_count as i64,
-            native_memories_consumed: preview.native_memory_count as i64,
-            input_tokens: preview.estimated_input_tokens as i64,
-            output_tokens: 0,
-            cards_applied: 0,
-            cards_conflicted: 0,
-            obsolete_marked: 0,
-            brief_updated: false,
-            previous_brief: previous_brief.clone(),
-            applied_brief: None,
-            status: status.to_string(),
-            error_message: scrubbed,
-            created_at: now_iso.clone(),
-            created_epoch: now_epoch,
+    let record_failure =
+        |status: &str, err_msg: String, output_tokens: i64, error: MemoryError| -> OrganizeFailure {
+            let scrubbed = redact_ai_error(&err_msg, &effective_cfg);
+            let run = OrganizeRunRecord {
+                id: uuid::Uuid::new_v4().to_string(),
+                project: preview.project_key.clone(),
+                trigger: trigger.to_string(),
+                agent_id: source_agent.clone(),
+                model: configured_model.clone(),
+                effort: effort_used.clone().unwrap_or_default(),
+                events_consumed: preview.event_count as i64,
+                native_memories_consumed: preview.native_memory_count as i64,
+                input_tokens: preview.estimated_input_tokens as i64,
+                output_tokens,
+                cards_applied: 0,
+                cards_conflicted: 0,
+                obsolete_marked: 0,
+                brief_updated: false,
+                previous_brief: previous_brief.clone(),
+                applied_brief: None,
+                status: status.to_string(),
+                error_message: scrubbed,
+                created_at: now_iso.clone(),
+                created_epoch: now_epoch,
+            };
+            let _ = insert_organize_run(db, &run);
+            OrganizeFailure { error, run }
         };
-        let _ = insert_organize_run(db, &run);
-        OrganizeFailure { error, run }
-    };
 
     if cancel.load(Ordering::Relaxed) {
         emit(&mut on_progress, OrganizeStage::Cancelled, 10, "cancelled");
         return Ok(Err(record_failure(
             "cancelled",
             "organize cancelled".to_string(),
+            0,
             MemoryError::Other("organize cancelled".into()),
         )));
     }
@@ -2239,6 +2508,7 @@ where
                 return Ok(Err(record_failure(
                     "cancelled",
                     "organize cancelled".to_string(),
+                    0,
                     MemoryError::Other("organize cancelled".into()),
                 )));
             }
@@ -2252,6 +2522,7 @@ where
             return Ok(Err(record_failure(
                 status,
                 scrubbed.clone(),
+                0,
                 MemoryError::Other(scrubbed),
             )));
         }
@@ -2267,6 +2538,7 @@ where
         return Ok(Err(record_failure(
             "cancelled",
             "organize cancelled".to_string(),
+            llm_resp.output_tokens.unwrap_or(0) as i64,
             MemoryError::Other("organize cancelled".into()),
         )));
     }
@@ -2280,7 +2552,14 @@ where
     let mut parsed = match parse_agent_organize_output("builtin-api", &llm_resp.text, None) {
         Ok(p) => p,
         Err(e) => {
-            let scrubbed = redact_ai_error(&e.to_string(), &effective_cfg);
+            let mut msg = e.to_string();
+            if let Some(ref fr) = llm_resp.finish_reason {
+                let low = fr.to_ascii_lowercase();
+                if low.contains("length") || low.contains("max_tokens") {
+                    msg.push_str(&format!(" (finish_reason={fr})"));
+                }
+            }
+            let scrubbed = redact_ai_error(&msg, &effective_cfg);
             let status = if is_quota_or_auth_error(&scrubbed) {
                 "quota_paused"
             } else {
@@ -2290,6 +2569,7 @@ where
             return Ok(Err(record_failure(
                 status,
                 scrubbed.clone(),
+                llm_resp.output_tokens.unwrap_or(0) as i64,
                 MemoryError::Other(scrubbed),
             )));
         }

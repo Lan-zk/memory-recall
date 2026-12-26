@@ -36,23 +36,23 @@ use memory_core::{
 };
 
 use memory_core::{
-    apply_staged_update_and_relaunch, check_for_update, download_and_verify_update,
+    apply_staged_update_and_relaunch, check_for_update_with_source, download_and_verify_update,
     evaluate_auto_organize_candidates, get_daily_organize_usage, list_organize_runs,
     now_iso_and_epoch, open_url_in_browser, retry_auto_organize_project,
     rollback_organize_run_brief, run_auto_organize_tick, sync_native_memories,
     AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeTickReport, DailyOrganizeUsage,
-    StagedUpdate, UninstallPlan, UpdateInfo,
+    StagedUpdate, UninstallPlan, UpdateInfo, UpdateSource,
 };
 
 use crate::demo::{ensure_demo_skill_source, fake_home_if_seeded};
 use crate::paths::{resolve_bundled_mrecall, resolve_bundled_skill_path};
 use crate::state::{
     build_palette_items, filter_projects_for_tab, humanize_auto_skip_reason, is_text_turn,
-    merge_projects_with_custom, organize_run_summary, parse_initial_view,
-    summarize_native_memories, ActiveView, CacheDrillLevel, CacheScope, ConnectPreviewData,
-    OrganizeModalPhase, SettingsTab,
-    OverviewContentScope, OverviewStatsWindow, PaletteAction, ProjectPickerTab, ProjectTab,
-    ReviewScope, Snapshot, ToastState, ToastTone, TransferMode, TransferReceipt, UpdateUiState,
+    merge_projects_with_custom, organize_run_detail_summary, organize_run_summary,
+    parse_initial_view, summarize_native_memories, ActiveView, CacheDrillLevel, CacheScope,
+    ConnectPreviewData, OrganizeModalPhase, OverviewContentScope, OverviewStatsWindow,
+    PaletteAction, ProjectPickerTab, ProjectTab, ReviewScope, RouteCanvasTarget, SettingsTab,
+    Snapshot, ToastState, ToastTone, TransferMode, TransferReceipt, UpdateUiState,
 };
 use crate::theme::{
     apply_mica_quiet_theme, brand_mark, ease_out_expo, pal, parse_theme_preference,
@@ -86,10 +86,10 @@ pub struct MemoryRecallApp {
     pub route_replay_enabled: bool,
     pub route_focus_event_id: Option<i64>,
     pub route_scrub_hour: Option<usize>,
+    pub route_hover_target: Option<RouteCanvasTarget>,
+    pub route_pinned_target: Option<RouteCanvasTarget>,
     pub expanded_memory_ids: BTreeSet<String>,
     last_seen_cache_event_id: i64,
-    pub show_onboarding: bool,
-    pub onboarding_transferred: bool,
 
     // Conversations state
     pub conv_search_query: String,
@@ -314,12 +314,6 @@ impl MemoryRecallApp {
         if init_cfg.view == ActiveView::Settings {
             initial_snapshot.uninstall_plan = load_uninstall_plan_blocking(&home, &home_paths);
         }
-
-        let initial_connected_cnt = initial_snapshot
-            .connect_agents
-            .iter()
-            .filter(|a| a.detected && a.mcp_configured)
-            .count();
 
         let initial_session_id = initial_snapshot
             .sessions
@@ -640,10 +634,10 @@ impl MemoryRecallApp {
             route_replay_enabled: true,
             route_focus_event_id: None,
             route_scrub_hour: None,
+            route_hover_target: None,
+            route_pinned_target: None,
             expanded_memory_ids: BTreeSet::new(),
             last_seen_cache_event_id: initial_last_cache_event_id,
-            show_onboarding: initial_connected_cnt == 0,
-            onboarding_transferred: false,
             conv_search_query: String::new(),
             conv_starred_only: false,
             conv_include_subagents: false,
@@ -865,6 +859,12 @@ impl MemoryRecallApp {
         cx.notify();
     }
 
+    pub fn set_update_source(&mut self, source: UpdateSource, cx: &mut Context<Self>) {
+        self.snapshot.config.ui.update_source = source;
+        let _ = self.home.save_config(&self.snapshot.config);
+        cx.notify();
+    }
+
     pub fn check_for_updates_action(&mut self, silent: bool, cx: &mut Context<Self>) {
         if matches!(
             self.update_state,
@@ -884,10 +884,11 @@ impl MemoryRecallApp {
             self.update_state = UpdateUiState::Checking;
             cx.notify();
         }
+        let source = self.snapshot.config.ui.update_source;
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { check_for_update() })
+                .spawn(async move { check_for_update_with_source(source) })
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(check) => {
@@ -1107,7 +1108,7 @@ impl MemoryRecallApp {
                 match res {
                     Ok(report) => {
                         if let Some(run) = report.executed_run {
-                            let summary = organize_run_summary(&run);
+                            let summary = organize_run_detail_summary(&run, 110);
                             let tone = match run.status.as_str() {
                                 "ok" | "noop" => ToastTone::Ok,
                                 "cancelled" => ToastTone::Info,
@@ -1772,7 +1773,6 @@ impl MemoryRecallApp {
                 app.is_migrating = false;
                 match res {
                     Ok(r) => {
-                        app.onboarding_transferred = true;
                         app.transfer_receipt = Some(TransferReceipt {
                             target_agent: r.target_agent,
                             target_path: r.target_path,
@@ -1949,7 +1949,6 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {
-                    app.onboarding_transferred = true;
                     let msg = if export_repo_file {
                         "已导出 .ai-memory/HANDOFF.md（原文件已备份）"
                     } else {
@@ -3024,6 +3023,54 @@ impl MemoryRecallApp {
         cx.notify();
     }
 
+    pub fn set_route_hover_target(
+        &mut self,
+        target: Option<RouteCanvasTarget>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.route_hover_target != target {
+            self.route_hover_target = target;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_route_pinned_target(
+        &mut self,
+        target: RouteCanvasTarget,
+        cx: &mut Context<Self>,
+    ) {
+        if self.route_pinned_target == Some(target) {
+            self.route_pinned_target = None;
+        } else {
+            self.route_pinned_target = Some(target);
+        }
+        cx.notify();
+    }
+
+    pub fn clear_route_pinned_target(&mut self, cx: &mut Context<Self>) {
+        if self.route_pinned_target.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn open_agent_conversations(
+        &mut self,
+        source: String,
+        session_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.conv_starred_only = false;
+        self.conv_source_filter = Some(source);
+        if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
+            self.active_session_id = Some(sid);
+            self.highlight_event_id = None;
+            self.transfer_receipt = None;
+            self.transfer_picked_events.clear();
+        }
+        self.set_view(ActiveView::Conversations);
+        self.reload_snapshot(cx);
+    }
+
     pub fn set_theme_preference(
         &mut self,
         pref: ThemePreference,
@@ -3824,6 +3871,9 @@ impl MemoryRecallApp {
                 cfg.default_ai_config_id = None;
             }
         }
+        if cfg.auto_organize.ai_config_id.as_deref() == Some(id.as_str()) {
+            cfg.auto_organize.ai_config_id = None;
+        }
         if let Err(e) = self.home.save_config(&cfg) {
             self.show_toast_tone(format!("删除配置失败：{e}"), ToastTone::Error, cx);
             return;
@@ -3857,13 +3907,20 @@ impl MemoryRecallApp {
         if target_name.is_empty() {
             return;
         }
-        cfg.default_ai_config_id = Some(id);
+        cfg.default_ai_config_id = Some(id.clone());
+        let cleared_override = cfg.auto_organize.ai_config_id.take().is_some();
         if let Err(e) = self.home.save_config(&cfg) {
             self.show_toast_tone(format!("设置默认模型失败：{e}"), ToastTone::Error, cx);
             return;
         }
         self.snapshot.config = cfg;
-        self.show_toast_tone(format!("已设「{target_name}」为默认内置模型"), ToastTone::Ok, cx);
+        self.organize_ai_config_id = Some(id);
+        let msg = if cleared_override {
+            format!("已设「{target_name}」为默认模型，自动整理已同步跟随")
+        } else {
+            format!("已设「{target_name}」为默认内置模型")
+        };
+        self.show_toast_tone(msg, ToastTone::Ok, cx);
         cx.notify();
     }
 

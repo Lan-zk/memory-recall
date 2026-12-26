@@ -34,7 +34,7 @@ Modern developers bounce between **Claude Code**, **Codex CLI**, **OpenCode**, *
 
 ## 3-Tier Memory Architecture (`L0` / `L1` / `L2`)
 
-Inspired by *The Bitter Lesson for Agent Memory*: instead of brittle RAG pipelines that stuff noisy chunks into every prompt, give agents a **0-hop hot brief**, a **1-hop distilled index**, and an **immutable searchable log** — and let them pull deeper detail only when needed.
+Inspired by Hatchery's [*The Bitter Lesson for Agent Memory*](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory): instead of brittle RAG pipelines that stuff noisy chunks into every prompt, give agents a **0-hop hot brief**, a **1-hop distilled index**, and an **immutable searchable log** — and let them pull deeper detail only when needed.
 
 ```mermaid
 flowchart LR
@@ -111,7 +111,7 @@ flowchart LR
 
 ### 1. Launch the Desktop App
 
-Download the latest release for macOS (`.dmg`) or Windows (`-setup.exe` / `-portable.zip`) from **Releases**, or run from source:
+Download the latest release for macOS (`.dmg`), Windows (`-setup.exe` / `-portable.zip`), or Linux (`.deb` / `.tar.gz`) from [GitHub Releases](https://github.com/Lan-zk/memory-recall/releases) or the [CNB Mirror](https://cnb.cool/waitforit-lan/memory-recall/-/releases) (faster in mainland China), or build from source:
 
 ```bash
 # macOS first launch (if ad-hoc signed build is blocked by Gatekeeper):
@@ -261,6 +261,12 @@ memory-recall/
 │   └── memory-recall/ # Zero-Node cross-agent SKILL.md
 └── packaging/         # macOS (.app / .dmg) & Windows (NSIS setup.exe / portable.zip) packaging
 ```
+
+---
+
+## Acknowledgements
+
+- The three-tier memory design (`L0` 0-hop hot context, `L1` 1-hop distilled index, and `L2` immutable searchable log) is inspired by Hatchery's article [*The Bitter Lesson for Agent Memory*](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory). Thank you for sharing this clear and pragmatic architecture.
 
 ---
 

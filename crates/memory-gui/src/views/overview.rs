@@ -139,6 +139,7 @@ pub fn render_overview_view(
         .h(px(56.))
         .flex_shrink_0()
         .px(px(18.))
+        .rounded_t(px(11.))
         .bg(rgb(pal().bg_soft))
         .border_b_1()
         .border_color(rgb(pal().border))

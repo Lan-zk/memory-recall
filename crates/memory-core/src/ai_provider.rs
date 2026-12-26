@@ -423,6 +423,7 @@ pub struct BuiltinLlmResponse {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub latency_ms: u64,
+    pub finish_reason: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -2958,7 +2959,7 @@ fn attempt_openai_completions(
     start: Instant,
 ) -> std::result::Result<BuiltinLlmResponse, AttemptError> {
     let headers = build_openai_headers(cfg).map_err(|e| AttemptError::Config(e.to_string()))?;
-    let max_tokens = cfg.max_output_tokens.unwrap_or(4096);
+    let max_tokens = cfg.max_output_tokens.unwrap_or(8192);
     let mut messages = Vec::new();
     if !system_prompt.trim().is_empty() {
         messages.push(json!({ "role": "system", "content": system_prompt }));
@@ -3017,12 +3018,18 @@ fn attempt_openai_completions(
         .unwrap_or_else(|| cfg.model.trim())
         .to_string();
 
+    let finish_reason = data
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
     Ok(BuiltinLlmResponse {
         text,
         model_used,
         input_tokens,
         output_tokens,
         latency_ms: start.elapsed().as_millis() as u64,
+        finish_reason,
     })
 }
 
@@ -3035,7 +3042,7 @@ fn attempt_openai_responses(
     start: Instant,
 ) -> std::result::Result<BuiltinLlmResponse, AttemptError> {
     let headers = build_openai_headers(cfg).map_err(|e| AttemptError::Config(e.to_string()))?;
-    let max_output_tokens = cfg.max_output_tokens.unwrap_or(4096).max(16);
+    let max_output_tokens = cfg.max_output_tokens.unwrap_or(8192).max(16);
     let mut input = Vec::new();
     if !system_prompt.trim().is_empty() {
         input.push(json!({ "role": "developer", "content": system_prompt }));
@@ -3082,12 +3089,19 @@ fn attempt_openai_responses(
         .unwrap_or_else(|| cfg.model.trim())
         .to_string();
 
+    let finish_reason = data
+        .pointer("/incomplete_details/reason")
+        .or_else(|| data.get("status"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
     Ok(BuiltinLlmResponse {
         text,
         model_used,
         input_tokens,
         output_tokens,
         latency_ms: start.elapsed().as_millis() as u64,
+        finish_reason,
     })
 }
 
@@ -3101,7 +3115,7 @@ fn attempt_anthropic(
 ) -> std::result::Result<BuiltinLlmResponse, AttemptError> {
     let headers =
         build_anthropic_headers(cfg).map_err(|e| AttemptError::Config(e.to_string()))?;
-    let max_tokens = cfg.max_output_tokens.unwrap_or(4096);
+    let max_tokens = cfg.max_output_tokens.unwrap_or(8192);
     let mut body = json!({
         "model": claude_http_model(&cfg.model),
         "max_tokens": max_tokens,
@@ -3142,12 +3156,18 @@ fn attempt_anthropic(
         .unwrap_or_else(|| claude_http_model(&cfg.model))
         .to_string();
 
+    let finish_reason = data
+        .get("stop_reason")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
     Ok(BuiltinLlmResponse {
         text,
         model_used,
         input_tokens,
         output_tokens,
         latency_ms: start.elapsed().as_millis() as u64,
+        finish_reason,
     })
 }
 
@@ -3160,7 +3180,7 @@ fn attempt_gemini(
     start: Instant,
 ) -> std::result::Result<BuiltinLlmResponse, AttemptError> {
     let headers = build_gemini_headers(cfg).map_err(|e| AttemptError::Config(e.to_string()))?;
-    let max_output_tokens = cfg.max_output_tokens.unwrap_or(4096);
+    let max_output_tokens = cfg.max_output_tokens.unwrap_or(8192);
     let mut body = json!({
         "contents": [
             { "role": "user", "parts": [{ "text": user_prompt }] }
@@ -3223,6 +3243,10 @@ fn attempt_gemini(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| cfg.model.trim())
         .to_string();
+    let finish_reason = data
+        .pointer("/candidates/0/finishReason")
+        .and_then(Value::as_str)
+        .map(str::to_string);
 
     Ok(BuiltinLlmResponse {
         text,
@@ -3230,6 +3254,7 @@ fn attempt_gemini(
         input_tokens,
         output_tokens,
         latency_ms: start.elapsed().as_millis() as u64,
+        finish_reason,
     })
 }
 

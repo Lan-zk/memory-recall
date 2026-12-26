@@ -34,7 +34,7 @@
 
 ## 三层记忆架构（`L0` / `L1` / `L2`）
 
-设计理念源自 *The Bitter Lesson for Agent Memory*：与其依赖脆弱的切片检索往每次提问里硬塞噪音，不如为 Agent 提供**零跳直达的热简报（L0）**、**一跳按需召回的精选索引（L1）**与**不可变的全量事件日志（L2）**，让模型按需逐层下钻。
+设计理念源自 Hatchery 的 [*The Bitter Lesson for Agent Memory*](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory)：与其依赖脆弱的切片检索往每次提问里硬塞噪音，不如为 Agent 提供**零跳直达的热简报（L0）**、**一跳按需召回的精选索引（L1）**与**不可变的全量事件日志（L2）**，让模型按需逐层下钻。
 
 ```mermaid
 flowchart LR
@@ -111,7 +111,7 @@ flowchart LR
 
 ### 1. 启动桌面应用
 
-从 GitHub **Releases** 下载 macOS（`.dmg`）或 Windows（`-setup.exe` 安装包 / `-portable.zip` 便携版），或直接从源码构建运行。
+从 [GitHub Releases](https://github.com/Lan-zk/memory-recall/releases) 或国内镜像 [CNB Releases](https://cnb.cool/waitforit-lan/memory-recall/-/releases) 下载 macOS（`.dmg`）、Windows（`-setup.exe` / `-portable.zip`）或 Linux（`.deb` / `.tar.gz`），或直接从源码构建运行：
 
 ```bash
 # macOS 首次打开 ad-hoc 签名包若遇到 Gatekeeper 提示：
@@ -261,6 +261,12 @@ memory-recall/
 │   └── memory-recall/ # 零 Node 跨 Agent 记忆与接力 SKILL.md
 └── packaging/         # macOS (.app / .dmg) 与 Windows (NSIS setup.exe / portable.zip) 打包脚本
 ```
+
+---
+
+## 致谢
+
+- 三层记忆架构（`L0` 零跳热上下文、`L1` 一跳提炼索引与 `L2` 不可变事件日志）的灵感源自 Hatchery 的文章 [*The Bitter Lesson for Agent Memory*](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory)，在此致谢。
 
 ---
 

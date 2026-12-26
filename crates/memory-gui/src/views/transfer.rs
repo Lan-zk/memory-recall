@@ -56,6 +56,7 @@ pub fn render_transfer_view(
         .w_full()
         .px(px(18.))
         .py(px(12.))
+        .rounded_t(px(11.))
         .bg(rgb(pal().bg_soft))
         .border_b_1()
         .border_color(rgb(pal().border))
@@ -761,7 +762,6 @@ fn render_draft_mode(
                     false,
                     cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(draft_copy.clone()));
-                        this.onboarding_transferred = true;
                         this.show_toast("已复制精选续聊交接稿（已自动脱敏）", cx);
                         cx.notify();
                     }),

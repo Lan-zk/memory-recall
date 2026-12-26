@@ -437,26 +437,6 @@ pub fn render_sidebar(
                             }),
                         ))
                         .child(nav_row(
-                            "nav-all-conv",
-                            is_all_active,
-                            false,
-                            Icon::new(IconName::MessageSquare)
-                                .small()
-                                .text_color(rgb(if is_all_active { pal().indigo_active } else { pal().ink_2 }))
-                                .flex_shrink_0()
-                                .into_any_element(),
-                            "会话与交接",
-                            false,
-                            Some(quiet_count(all_conv_cnt.to_string(), false)),
-                            cx.listener(|this, _, _, cx| {
-                                this.conv_starred_only = false;
-                                this.conv_source_filter = None;
-                                this.set_view(ActiveView::Conversations);
-                                this.refresh_sessions_async(cx);
-                                cx.notify();
-                            }),
-                        ))
-                        .child(nav_row(
                             "nav-project",
                             app.active_view == ActiveView::Project,
                             false,
@@ -475,6 +455,26 @@ pub fn render_sidebar(
                             cx.listener(|this, _, _, cx| {
                                 this.set_view(ActiveView::Project);
                                 this.reload_snapshot(cx);
+                            }),
+                        ))
+                        .child(nav_row(
+                            "nav-all-conv",
+                            is_all_active,
+                            false,
+                            Icon::new(IconName::MessageSquare)
+                                .small()
+                                .text_color(rgb(if is_all_active { pal().indigo_active } else { pal().ink_2 }))
+                                .flex_shrink_0()
+                                .into_any_element(),
+                            "会话与交接",
+                            false,
+                            Some(quiet_count(all_conv_cnt.to_string(), false)),
+                            cx.listener(|this, _, _, cx| {
+                                this.conv_starred_only = false;
+                                this.conv_source_filter = None;
+                                this.set_view(ActiveView::Conversations);
+                                this.refresh_sessions_async(cx);
+                                cx.notify();
                             }),
                         )),
                 )

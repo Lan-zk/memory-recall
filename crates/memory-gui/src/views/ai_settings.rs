@@ -146,35 +146,24 @@ pub fn render_ai_models_card(
         .gap(px(10.))
         .flex_wrap()
         .child(
-            v_flex()
-                .min_w_0()
-                .gap(px(2.))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .child(
-                            div()
-                                .text_size(px(FONT_CARD_TITLE))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(pal().ink_focal))
-                                .child("AI 模型与整理引擎"),
-                        )
-                        .child(pill(
-                            format!("{} 个配置", cfg.ai_configs.len()),
-                            if cfg.ready_default_ai_config().is_some() {
-                                PillTone::Ok
-                            } else {
-                                PillTone::Neutral
-                            },
-                        )),
-                )
+            h_flex()
+                .items_center()
+                .gap(px(7.))
                 .child(
                     div()
-                        .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(pal().ink_muted))
-                        .child("内置纯 Rust HTTP 模型引擎，支持多提供商配置、连通测试、拉取模型与 JSON 导入导出"),
-                ),
+                        .text_size(px(FONT_CARD_TITLE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal().ink_focal))
+                        .child("AI 模型与整理引擎"),
+                )
+                .child(pill(
+                    format!("{} 个配置", cfg.ai_configs.len()),
+                    if cfg.ready_default_ai_config().is_some() {
+                        PillTone::Ok
+                    } else {
+                        PillTone::Neutral
+                    },
+                )),
         )
         .child(
             TabBar::new("st-org-engine-tabs")
@@ -217,11 +206,11 @@ fn render_ai_list_view(
             if let Some(item) = cfg.ready_default_ai_config() {
                 format!("当前生效：内置 API · {}", item.name)
             } else {
-                "当前生效：无就绪内置模型，自动回退本机 CLI".to_string()
+                "无就绪内置模型，回退本机 CLI".to_string()
             }
         }
-        OrganizeEngine::BuiltinApi => "仅使用下方配置的内置模型 API".to_string(),
-        OrganizeEngine::LocalCli => "仅使用本机已安装的 CLI Agent".to_string(),
+        OrganizeEngine::BuiltinApi => "仅内置 API".to_string(),
+        OrganizeEngine::LocalCli => "仅本机 CLI".to_string(),
     };
 
     let mut right_actions = h_flex().items_center().gap(px(6.)).flex_wrap();
@@ -330,7 +319,7 @@ fn render_ai_list_view(
                                     div()
                                         .text_size(px(FONT_CAPTION))
                                         .text_color(rgb(pal().ink_muted))
-                                        .child("支持 OpenAI、Claude、Gemini、DeepSeek、Kimi、Qwen、Zhipu、MiniMax、Ollama 与兼容网关。"),
+                                        .child("添加或一键导入即可启用内置模型"),
                                 ),
                         ),
                 ),
@@ -651,7 +640,7 @@ fn render_ai_editor_view(
     let key_label = if provider.requires_api_key() {
         "API Key / Auth Token"
     } else {
-        "API Key（可选，Ollama / 免鉴权网关可留空）"
+        "API Key（可选）"
     };
     let key_field = v_flex()
         .flex_1()
@@ -722,7 +711,7 @@ fn render_ai_editor_view(
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
                         .child(format!(
-                            "已发现 {} 个可用模型（点击快速填入，也可手动输入任意模型 ID）",
+                            "可用模型（{}）",
                             app.ai_form_fetched_models.len()
                         )),
                 )
@@ -827,7 +816,7 @@ fn render_ai_editor_view(
                 .text_size(px(FONT_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(pal().ink_2))
-                .child("高级选项（推理强度 · 输出上限 · 代理 · TLS）"),
+                .child("高级选项"),
         );
 
     let mut proxy_ctrl = div().w(px(236.)).child(
@@ -1153,7 +1142,7 @@ fn render_json_import_view(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
-                        .child("粘贴单条配置、配置数组或 { \"configs\": [...] } / { \"aiConfigs\": [...] }，先解析预览再勾选确认导入（自动过滤 CLI-only 项）。"),
+                        .child("粘贴配置 JSON 后点击解析预览"),
                 )
                 .child(Textarea::new(&app.ai_json_import_input).h(px(104.)))
                 .child(
@@ -1378,7 +1367,7 @@ fn render_json_import_view(
                         .pl(px(24.))
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
-                        .child("直连 Magpie 统一网关，自动复用多源路由与免费/OAuth 模型；导入后可在编辑页点「拉取模型」获取全部路由模型。"),
+                        .child("直连 Magpie 统一网关，复用多源路由"),
                 );
             }
 

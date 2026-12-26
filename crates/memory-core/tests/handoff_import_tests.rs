@@ -730,6 +730,7 @@ fn retry_auto_organize_project_clears_backoff_and_succeeds() {
                 input_tokens: Some(120),
                 output_tokens: Some(40),
                 latency_ms: 12,
+                finish_reason: None,
             })
         },
         |_| {},

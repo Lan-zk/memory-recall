@@ -17,9 +17,9 @@ use gpui_kit::*;
 use crate::app::MemoryRecallApp;
 use crate::state::{
     auto_mode_from_index, auto_mode_index, format_bytes, format_run_time, format_tokens_k,
-    format_usage_label, organize_run_can_rollback, organize_run_status, organize_run_summary,
-    step_value, uninstall_agent_artifact_tags, uninstall_has_removable, uninstall_summary_subtitle,
-    usage_ratio, ActiveView, SettingsTab, UpdateUiState,
+    format_usage_label, organize_run_can_rollback, organize_run_detail_summary,
+    organize_run_status, organize_run_summary, step_value, uninstall_agent_artifact_tags, uninstall_has_removable, uninstall_summary_subtitle,
+    usage_ratio, SettingsTab, UpdateUiState,
 };
 use crate::theme::{
     action_btn, agent_chip, agent_short_name, card_surface, notice_banner, pal,
@@ -29,7 +29,8 @@ use crate::theme::{
 };
 use crate::views::ai_settings::render_ai_models_card;
 use memory_core::{
-    AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeScope, OrganizeEngine, CURRENT_APP_VERSION,
+    AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeScope, OrganizeEngine, UpdateSource,
+    CURRENT_APP_VERSION,
 };
 
 fn settings_tab_index(tab: SettingsTab) -> usize {
@@ -60,6 +61,7 @@ pub fn render_settings_view(
         .h(px(56.))
         .flex_shrink_0()
         .px(px(18.))
+        .rounded_t(px(11.))
         .bg(rgb(pal().bg_soft))
         .border_b_1()
         .border_color(rgb(pal().border))
@@ -196,22 +198,11 @@ fn render_appearance_card(
                 .gap(px(10.))
                 .flex_wrap()
                 .child(
-                    v_flex()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(px(FONT_CARD_TITLE))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(pal().ink_focal))
-                                .child("外观与托盘"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(pal().ink_muted))
-                                .child("云母静室外框透出系统原生磨砂，主工作区保持实底清晰阅读"),
-                        ),
+                    div()
+                        .text_size(px(FONT_CARD_TITLE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal().ink_focal))
+                        .child("外观与托盘"),
                 )
                 .child(
                     TabBar::new("st-theme-mode-tabs")
@@ -236,28 +227,17 @@ fn render_appearance_card(
                 .border_t_1()
                 .border_color(rgb(pal().border_soft))
                 .child(
-                    v_flex()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(px(FONT_UI_SM))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(pal().ink))
-                                .child("关闭主窗口时驻留菜单栏 / 系统托盘"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(pal().ink_muted))
-                                .child("左键托盘图标随时打开实时微胶囊，右键查看菜单或退出"),
-                        ),
+                    div()
+                        .text_size(px(FONT_UI_SM))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(pal().ink))
+                        .child("关闭窗口时驻留托盘"),
                 )
                 .child(
                     Switch::new("st-minimize-to-tray")
                         .checked(minimize_to_tray)
                         .color(Hsla::from(rgb(pal().ok_switch)))
-                        .accessibility_label("关闭主窗口时驻留托盘")
+                        .accessibility_label("关闭窗口时驻留托盘")
                         .on_change(cx.listener(|this, checked: &bool, _, cx| {
                             this.set_minimize_to_tray(*checked, cx);
                         })),
@@ -314,9 +294,7 @@ fn render_updates_card(
                             div()
                                 .text_size(px(FONT_CAPTION))
                                 .text_color(rgb(p.ink_muted))
-                                .child(format!(
-                                    "当前版本 v{CURRENT_APP_VERSION} · 自动检测 GitHub Releases 并校验 SHA-256"
-                                )),
+                                .child(format!("v{CURRENT_APP_VERSION} · GitHub Releases")),
                         ),
                 )
                 .child(spinner_action_btn(
@@ -331,6 +309,44 @@ fn render_updates_card(
                         this.check_for_updates_action(false, cx);
                     }),
                 )),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .pt(px(8.))
+                .border_t_1()
+                .border_color(rgb(p.border_soft))
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SM))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.ink))
+                        .child("更新源"),
+                )
+                .child(
+                    TabBar::new("st-update-source-tabs")
+                        .segmented()
+                        .selected_index(match app.snapshot.config.ui.update_source {
+                            UpdateSource::Auto => 0,
+                            UpdateSource::Cnb => 1,
+                            UpdateSource::Github => 2,
+                        })
+                        .flex_shrink_0()
+                        .child(Tab::new().label("自动（CNB 优先）"))
+                        .child(Tab::new().label("CNB 镜像"))
+                        .child(Tab::new().label("GitHub"))
+                        .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                            let src = match *idx {
+                                1 => UpdateSource::Cnb,
+                                2 => UpdateSource::Github,
+                                _ => UpdateSource::Auto,
+                            };
+                            this.set_update_source(src, cx);
+                        })),
+                ),
         )
         .child(
             h_flex()
@@ -362,7 +378,7 @@ fn render_updates_card(
     match &app.update_state {
         UpdateUiState::Available(info) => {
             let notes_preview = if info.notes.trim().is_empty() {
-                "查看 GitHub Release 页面了解完整更新说明。".to_string()
+                "暂无更新说明".to_string()
             } else {
                 memory_core::truncate_chars(info.notes.trim(), 320)
             };
@@ -387,11 +403,19 @@ fn render_updates_card(
                             .gap(px(8.))
                             .flex_wrap()
                             .child(
-                                div()
-                                    .text_size(px(FONT_UI_SM))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.ink_focal))
-                                    .child(format!("发现新版本：{}", info.title)),
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .text_size(px(FONT_UI_SM))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(p.ink_focal))
+                                            .child(format!("发现新版本：{}", info.title)),
+                                    )
+                                    .when(!info.source_label.is_empty(), |el| {
+                                        el.child(pill(info.source_label.clone(), PillTone::Accent))
+                                    }),
                             )
                             .when_some(info.asset.as_ref(), |el, asset| {
                                 el.child(
@@ -542,7 +566,7 @@ fn render_updates_card(
             let sha_note = if staged.sha256_verified {
                 "SHA-256 校验已通过"
             } else {
-                "已下载完成（该 Release 未附校验文件）"
+                "已下载，待安装"
             };
             card = card.child(
                 h_flex()
@@ -806,29 +830,18 @@ fn render_auto_organize_card(
         .gap(px(10.))
         .flex_wrap()
         .child(
-            v_flex()
-                .min_w_0()
-                .gap(px(3.))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .flex_wrap()
-                        .child(
-                            div()
-                                .text_size(px(FONT_CARD_TITLE))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(pal().ink_focal))
-                                .child("自动整理记忆"),
-                        )
-                        .child(pill(routing_label, routing_tone)),
-                )
+            h_flex()
+                .items_center()
+                .gap(px(7.))
+                .flex_wrap()
                 .child(
                     div()
-                        .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(pal().ink_muted))
-                        .child("新对话积累后，按上方所选整理引擎（内置 API 或本机 CLI）在后台增量更新简报与记忆"),
-                ),
+                        .text_size(px(FONT_CARD_TITLE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal().ink_focal))
+                        .child("自动整理记忆"),
+                )
+                .child(pill(routing_label, routing_tone)),
         )
         .child(
             TabBar::new("st-auto-mode-tabs")
@@ -920,7 +933,7 @@ fn render_auto_organize_card(
                         notice_banner(
                             IconName::Info,
                             PillTone::Ochre,
-                            "当前处于「内置 API」模式，但尚未配置就绪的 AI 模型。请先在上方添加或导入配置。",
+                            "尚未配置就绪的内置模型",
                         )
                         .flex_1()
                         .min_w(px(220.)),
@@ -944,9 +957,52 @@ fn render_auto_organize_card(
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             let default_label = match ready_default {
-                Some(def) => format!("默认模型（{}）", def.name),
-                None => "默认模型".to_string(),
+                Some(def) => format!("跟随默认（{}）", def.name),
+                None => "跟随默认".to_string(),
             };
+            if let Some(pin_id) = selected_ai_id {
+                if ready_default.map(|d| d.id.as_str()) != Some(pin_id) {
+                    if let Some(pinned_item) = app_cfg.resolve_ai_config(Some(pin_id)) {
+                        let def_name = ready_default
+                            .map(|d| d.name.as_str())
+                            .unwrap_or("默认配置");
+                        controls = controls.child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .flex_wrap()
+                                .child(
+                                    notice_banner(
+                                        IconName::Info,
+                                        PillTone::Ochre,
+                                        format!(
+                                            "当前独立指定了「{}」，未跟随默认模型「{}」",
+                                            pinned_item.name, def_name
+                                        ),
+                                    )
+                                    .flex_1()
+                                    .min_w(px(220.)),
+                                )
+                                .child(action_btn(
+                                    "st-auto-follow-default",
+                                    "改回跟随默认",
+                                    BtnKind::Ochre,
+                                    None,
+                                    true,
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.save_auto_organize_config(
+                                            |c| c.ai_config_id = None,
+                                            cx,
+                                        );
+                                    }),
+                                )),
+                        );
+                    }
+                }
+            }
             let mut profile_row = h_flex()
                 .flex_1()
                 .min_w_0()
@@ -966,6 +1022,17 @@ fn render_auto_organize_card(
             for item in &app_cfg.ai_configs {
                 let is_ready = item.config.is_ready();
                 let is_active = selected_ai_id == Some(item.id.as_str());
+                let test_failed = app
+                    .ai_test_results
+                    .get(&item.id)
+                    .is_some_and(|r| !r.ok);
+                let dot_color = if test_failed {
+                    pal().rose
+                } else if !is_ready {
+                    pal().ochre
+                } else {
+                    pal().ok_dot
+                };
                 let item_id = item.id.clone();
                 let model_tag = if item.config.model.trim().is_empty() {
                     item.config.provider.label().to_string()
@@ -1008,11 +1075,7 @@ fn render_auto_organize_card(
                     .gap(px(5.))
                     .whitespace_nowrap()
                     .flex_shrink_0()
-                    .child(status_dot(if is_ready {
-                        pal().ok_dot
-                    } else {
-                        pal().ochre
-                    }))
+                    .child(status_dot(dot_color))
                     .child(format!("{} · {model_tag}", item.name));
 
                 let chip = if !is_ready {
@@ -1383,7 +1446,7 @@ fn render_auto_organize_card(
                 .bg(rgb(pal().bg_soft))
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(pal().ink_muted))
-                .child("暂无整理记录。满足阈值后将在后台自动运行，结果会出现在这里。"),
+                .child("暂无整理记录"),
         );
     }
     for run in runs {
@@ -1394,7 +1457,12 @@ fn render_auto_organize_card(
         let rid = run.id.clone();
         let proj = run.project.clone();
         let proj_retry = run.project.clone();
-        let summary = organize_run_summary(run);
+        let is_failure = matches!(run.status.as_str(), "failed" | "quota_paused");
+        let summary = if is_failure {
+            organize_run_detail_summary(run, 150)
+        } else {
+            organize_run_summary(run)
+        };
         let trigger_prefix = if run.trigger == "auto" { "" } else { "手动 · " };
 
         let action_slot: AnyElement = if can_rollback {
@@ -1429,10 +1497,33 @@ fn render_auto_organize_card(
             div().into_any_element()
         };
 
+        let summary_el = if is_failure {
+            div()
+                .min_w_0()
+                .flex_1()
+                .text_size(px(FONT_CAPTION))
+                .line_height(px(16.))
+                .text_color(rgb(if run.status == "failed" {
+                    pal().rose
+                } else {
+                    pal().ink_2
+                }))
+                .child(format!("{trigger_prefix}{summary}"))
+        } else {
+            div()
+                .min_w_0()
+                .flex_1()
+                .truncate()
+                .text_size(px(FONT_CAPTION))
+                .text_color(rgb(pal().ink_2))
+                .child(format!("{trigger_prefix}{summary}"))
+        };
+
         runs_col = runs_col.child(
             h_flex()
                 .w_full()
-                .h(px(34.))
+                .min_h(px(36.))
+                .py(px(6.))
                 .px(px(10.))
                 .rounded(px(8.))
                 .bg(rgb(pal().bg_soft))
@@ -1464,15 +1555,7 @@ fn render_auto_organize_card(
                         .flex_shrink_0()
                         .child(pill(status_label, status_tone)),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex_1()
-                        .truncate()
-                        .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(pal().ink_2))
-                        .child(format!("{trigger_prefix}{summary}")),
-                )
+                .child(summary_el)
                 .child(
                     div()
                         .w(px(64.))
@@ -1502,17 +1585,17 @@ fn render_auto_organize_card(
         .filter(|c| c.eligible)
         .count();
     let status_text = if app.is_demo_mode {
-        "演示数据 · 不会调用真实 CLI Agent".to_string()
+        "演示模式".to_string()
     } else if running {
-        "整理进行中，可在底部状态栏取消".to_string()
+        "整理进行中…".to_string()
     } else {
         match mode {
-            AutoOrganizeMode::Off => "已关闭 · 不会在后台调用 CLI Agent".to_string(),
-            AutoOrganizeMode::Remind => "仅提醒 · 达到阈值时在项目页提示，不消耗 token".to_string(),
+            AutoOrganizeMode::Off => "已关闭".to_string(),
+            AutoOrganizeMode::Remind => "仅提醒".to_string(),
             AutoOrganizeMode::Auto if eligible_cnt > 0 => {
-                format!("待命 · {eligible_cnt} 个项目已满足条件")
+                format!("{eligible_cnt} 个项目待整理")
             }
-            AutoOrganizeMode::Auto => "待命 · 每 5 分钟检查一次".to_string(),
+            AutoOrganizeMode::Auto => "自动待命".to_string(),
         }
     };
     card = card.child(
@@ -1531,7 +1614,7 @@ fn render_auto_organize_card(
             )
             .child(spinner_action_btn(
                 "st-auto-trial",
-                if running { "整理中…" } else { "立即检查并试跑一次" },
+                if running { "整理中…" } else { "立即试跑" },
                 BtnKind::Secondary,
                 Some(IconName::Sparkles),
                 true,
@@ -1780,13 +1863,13 @@ fn render_privacy_card(
         .flex_1()
         .min_w(px(260.))
         .p(px(11.))
-        .gap(px(7.))
+        .gap(px(9.))
         .child(
             div()
                 .text_size(px(FONT_CARD_TITLE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(pal().ink))
-                .child("隐私、脱敏与引导"),
+                .child("采集与隐私"),
         )
         .child(
             h_flex()
@@ -1794,10 +1877,21 @@ fn render_privacy_card(
                 .justify_between()
                 .gap(px(10.))
                 .child(
-                    div()
-                        .text_size(px(FONT_UI_SM))
-                        .text_color(rgb(pal().ink_2))
-                        .child("暂停采集"),
+                    v_flex()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(FONT_UI_SM))
+                                .text_color(rgb(pal().ink_2))
+                                .child("暂停采集"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(pal().ink_muted))
+                                .child("暂停文件监听、增量同步与后台整理"),
+                        ),
                 )
                 .child(
                     Switch::new("st-privacy-pause")
@@ -1810,26 +1904,20 @@ fn render_privacy_card(
                 ),
         )
         .child(
-            div()
-                .text_size(px(FONT_CAPTION))
-                .line_height(px(16.))
-                .text_color(rgb(pal().ink_muted))
-                .child("自动脱敏：Bearer · sk- · ghp_ · api_key · password · PEM"),
-        )
-        .child(
-            h_flex().child(action_btn(
-                "st-restore-onb",
-                "重新显示引导条",
-                BtnKind::Secondary,
-                Some(IconName::Info),
-                true,
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.show_onboarding = true;
-                    this.set_view(ActiveView::Conversations);
-                    cx.notify();
-                }),
-            )),
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .pt(px(6.))
+                .border_t_1()
+                .border_color(rgb(pal().border_soft))
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SM))
+                        .text_color(rgb(pal().ink_2))
+                        .child("密钥自动脱敏"),
+                )
+                .child(pill("已开启", PillTone::Ok)),
         )
 }
 
@@ -1850,7 +1938,7 @@ fn render_backup_card(
                 .text_size(px(FONT_CARD_TITLE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(pal().ink))
-                .child("备份与数据边界"),
+                .child("本地数据与备份"),
         )
         .child(
             div()
@@ -1918,6 +2006,8 @@ fn render_uninstall_section(
         .w_full()
         .px(px(14.))
         .py(px(12.))
+        .when(open, |el| el.rounded_t(px(11.)))
+        .when(!open, |el| el.rounded(px(11.)))
         .flex()
         .flex_row()
         .items_center()
@@ -2248,17 +2338,18 @@ fn render_uninstall_section(
         );
 
     let reassurance = if app.uninstall_purge_data {
-        "将永久删除本地数据库、配置与备份（无法撤销）。各 Agent 原始历史不受影响。"
+        "将永久删除本地数据库、配置与备份，无法撤销；各 Agent 原始历史不受影响。"
     } else if watch_active {
-        "本地数据库、备份与各 Agent 原始历史默认保留。实时监听将会停止。"
+        "本地数据与各 Agent 原始历史默认保留；实时监听将会停止。"
     } else {
-        "本地数据库、备份与各 Agent 原始历史默认保留。"
+        "本地数据与各 Agent 原始历史默认保留。"
     };
 
     let footer = h_flex()
         .w_full()
         .px(px(14.))
         .py(px(11.))
+        .rounded_b(px(11.))
         .bg(rgb(pal().bg_soft))
         .items_center()
         .justify_between()
@@ -2309,27 +2400,13 @@ fn render_uninstall_section(
     }
     content = content.child(footer);
 
-    v_flex()
-        .w_full()
-        .pt(px(6.))
-        .gap(px(8.))
-        .child(
-            div()
-                .px(px(2.))
-                .text_size(px(FONT_CARD_TITLE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(pal().ink_focal))
-                .child("卸载"),
-        )
-        .child(
-            card_surface().p(px(0.)).overflow_hidden().w_full().child(
-                Collapsible::new()
-                    .w_full()
-                    .open(open)
-                    .motion_id("uninstall-card-collapse")
-                    .child(trigger)
-                    .content(content),
-            ),
-        )
+    card_surface().p(px(0.)).overflow_hidden().w_full().child(
+        Collapsible::new()
+            .w_full()
+            .open(open)
+            .motion_id("uninstall-card-collapse")
+            .child(trigger)
+            .content(content),
+    )
 }
 

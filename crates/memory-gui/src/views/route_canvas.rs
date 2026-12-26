@@ -1,16 +1,19 @@
 //! Live Bidirectional Memory Constellation Canvas (`实时记忆流转`) for `实时总览`.
 //!
-//! Combines calm Nordic Mica Quiet craft with spatial depth:
+//! Combines calm Nordic Mica Quiet craft with spatial depth and real mouse inspection:
 //! - Top curved arch of 5 Coding Agents (`Claude`, `Codex`, `AGY`, `OpenCode`, `DSH`),
 //!   centered in equal-width columns so curved conduits meet every pill at exact 0.0px drift.
 //! - Center Hub painted wholly inside the canvas at `(cx, hub_y)`: atmospheric halo,
-//!   45° translucent rounded glass diamond, circular `L0` token-budget arc, ripple ring,
-//!   and dead-center vector `paint_brand_mark_at(window, cx, hub_y, 34.0)`.
+//!   45° translucent rounded glass diamond, symmetrical outer ring with rotating glint,
+//!   dual-wave ripple ring, and dead-center vector `paint_brand_mark_at(window, cx, hub_y, 34.0)`.
 //! - Middle `L1 · 记忆索引` constellation of 12 data-driven shaded orbs across `20%..80%`
-//!   linked to both the L2 horizon and the center Hub, with delicate neighbor hairlines.
-//! - Bottom `L2 · 会话归档` 52-bar multi-source spectrum waveform.
-//! - Accurate bidirectional pulse comets: Reads flow `Tier → Hub → Agent`; Writes flow
-//!   `Agent → Hub → Tier`. Quiet ambient motes rise softly when live animation is enabled.
+//!   mapped to real active L1 records (or native/category descriptors), anchored directly onto
+//!   the tops of 12 specific L2 waveform bars via luminous root sockets.
+//! - Bottom `L2 · 会话归档` 52-bar multi-source spectrum waveform using strictly integer-multiple
+//!   temporal frequencies for seamless zero-flicker periodic looping.
+//! - Hover previews any node's optical circuit (`Agent`, `Hub`, `L1 Orb`, `L2 Band`) and updates
+//!   the reserved 36px Inspector Dock below the stage; clicking pins/unpins the focus without
+//!   yanking the user away from `实时总览`.
 //!
 //! Zero hardcoded hex colors — every fill, glow, and stroke derives from `pal()`.
 
@@ -27,17 +30,19 @@ use memory_core::{truncate_chars, CacheEventRecord, HourlyCacheBucket, MemoryRec
 use crate::app::MemoryRecallApp;
 use crate::state::{
     cache_channel_label, cache_tier_label, short_hhmm, ActiveView, CacheDrillLevel,
+    RouteCanvasTarget,
 };
 use crate::theme::{
-    action_btn, agent_short_name, card_surface, ease_out_expo, is_dark_mode, paint_brand_mark_at,
-    pal, pill, status_dot, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META,
-    MONO_FONT,
+    action_btn, agent_short_name, card_surface, ease_out_expo, is_dark_mode, memory_kind_label,
+    paint_brand_mark_at, pal, pill, status_dot, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE,
+    FONT_MONO_META, MONO_FONT,
 };
 
 const CANVAS_H: f32 = 336.0;
 const CANVAS_H_COMPACT: f32 = 296.0;
 const DEMO_PHASE: f32 = 0.56;
 const L2_BAR_COUNT: usize = 52;
+const L2_BAR_ANCHORS: [usize; 12] = [8, 11, 14, 17, 21, 24, 27, 30, 34, 37, 40, 43];
 
 const TOP_AGENTS: [&str; 5] = ["claude", "codex", "antigravity", "opencode", "dsh"];
 
@@ -49,11 +54,14 @@ struct AgentNode {
     detected: bool,
     wired: bool,
     session_id: String,
+    sessions_count: i64,
     calls_7d: i64,
+    writes_7d: i64,
+    latest_session_title: String,
     is_active: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct L1Orb {
     /// Normalized X inside stage width (strictly within `0.20..=0.80`).
     nx: f32,
@@ -63,15 +71,32 @@ struct L1Orb {
     color: u32,
     /// Cluster index (`0`, `1`, `2`) used for subtle neighbor web links.
     cluster: usize,
-    /// Normalized L2 horizon bar anchor X (`0.12..=0.88`).
-    l2_nx: f32,
+    /// Exact L2 waveform bar index (`7..=44`) anchored beneath this orb.
+    l2_bar_idx: usize,
     /// Deterministic float phase offset.
     phase_off: f32,
+    /// Real memory metadata for the Focus Inspector Dock.
+    title: String,
+    kind_label: &'static str,
+    project: String,
+    source_agent: String,
+    agent_idx: Option<usize>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct L2SourceSlice {
     color: u32,
+    agent_idx: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+struct L2BarGeom {
+    cx: f32,
+    top_y: f32,
+    bar_w: f32,
+    bar_h: f32,
+    color: u32,
+    highlighted: bool,
 }
 
 #[derive(Clone)]
@@ -90,7 +115,7 @@ struct ActiveSignal {
 struct FlowModel {
     agents: Vec<AgentNode>,
     l0_count: usize,
-    l0_ratio: f32,
+    l0_tokens: i64,
     l1_decisions: usize,
     l1_pitfalls: usize,
     l1_total: usize,
@@ -99,6 +124,8 @@ struct FlowModel {
     l2_events: i64,
     l2_slices: Vec<L2SourceSlice>,
     signal: Option<ActiveSignal>,
+    inspect: Option<RouteCanvasTarget>,
+    pinned: Option<RouteCanvasTarget>,
 }
 
 pub fn render_route_canvas(
@@ -270,18 +297,15 @@ pub fn render_route_canvas(
                 )),
         );
 
+    // Constant animation ID guarantees hover, pin, scrub, and event changes NEVER reset `phase`.
     let stage_scene = if animate_live {
         let anim_model = model.clone();
         div()
             .absolute()
             .inset_0()
             .with_animation(
-                SharedString::from(format!(
-                    "gateway-constellation-{}-{}",
-                    active_ev.map(|e| e.id).unwrap_or(0),
-                    app.route_replay_enabled
-                )),
-                Animation::new(Duration::from_millis(3200))
+                SharedString::from("gateway-constellation-live"),
+                Animation::new(Duration::from_millis(4200))
                     .repeat()
                     .with_easing(linear),
                 move |el, phase| {
@@ -312,7 +336,34 @@ pub fn render_route_canvas(
         .into_any_element()
     };
 
-    let agents_overlay = render_arch_agents_overlay(&model, layout, compact, cx);
+    let bg_clear_layer = div()
+        .id("rc-stage-bg")
+        .absolute()
+        .inset_0()
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.clear_route_pinned_target(cx);
+        }));
+
+    let l2_band_hit = div()
+        .id("rc-l2-band")
+        .absolute()
+        .bottom(px(0.0))
+        .left(px(140.0))
+        .right(px(176.0))
+        .h(px(52.0))
+        .cursor_pointer()
+        .on_hover(cx.listener(|this, is_over: &bool, _, cx| {
+            if *is_over {
+                this.set_route_hover_target(Some(RouteCanvasTarget::L2Band), cx);
+            } else if this.route_hover_target == Some(RouteCanvasTarget::L2Band) {
+                this.set_route_hover_target(None, cx);
+            }
+        }))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.toggle_route_pinned_target(RouteCanvasTarget::L2Band, cx);
+        }));
+
+    let orbs_hit_layer = render_l1_orbs_hit_overlay(&model, layout, cx);
     let hub_hit = div()
         .id("rc-hub-l0")
         .absolute()
@@ -322,10 +373,18 @@ pub fn render_route_canvas(
         .size(px(64.0))
         .rounded_full()
         .cursor_pointer()
+        .on_hover(cx.listener(|this, is_over: &bool, _, cx| {
+            if *is_over {
+                this.set_route_hover_target(Some(RouteCanvasTarget::Hub), cx);
+            } else if this.route_hover_target == Some(RouteCanvasTarget::Hub) {
+                this.set_route_hover_target(None, cx);
+            }
+        }))
         .on_click(cx.listener(|this, _, _, cx| {
-            this.set_view(ActiveView::Project);
-            this.set_cache_drill(CacheDrillLevel::L0, cx);
+            this.toggle_route_pinned_target(RouteCanvasTarget::Hub, cx);
         }));
+
+    let agents_overlay = render_arch_agents_overlay(&model, layout, compact, cx);
     let edge_pills = render_edge_tier_pills(&model, layout, compact, cx);
 
     let stage = div()
@@ -338,10 +397,14 @@ pub fn render_route_canvas(
         .border_color(rgb(pal().border_soft))
         .overflow_hidden()
         .child(stage_scene)
-        .child(agents_overlay)
+        .child(bg_clear_layer)
+        .child(l2_band_hit)
+        .child(orbs_hit_layer)
         .child(hub_hit)
+        .child(agents_overlay)
         .child(edge_pills);
 
+    let inspector_dock = render_stage_inspector_dock(&model, active_summary, compact, cx);
     let scrubber = render_24h_scrubber(hourly, scrub_bucket, cx);
     let ticker = render_recent_ticker(&filtered_events, active_ev, scrub_bucket, cx);
 
@@ -351,13 +414,47 @@ pub fn render_route_canvas(
         .gap(px(10.))
         .child(header)
         .child(stage)
+        .child(inspector_dock)
         .child(scrubber)
         .child(ticker)
 }
 
 // ---------------------------------------------------------------------------
-// Interactive Overlays (Arch Agents + Edge-Anchored Tier Labels/Readouts)
+// Interactive Overlays (Orbs Hit Layer + Arch Agents + Edge Tier Pills)
 // ---------------------------------------------------------------------------
+
+fn render_l1_orbs_hit_overlay(
+    model: &FlowModel,
+    layout: StageLayout,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let mut layer = div().absolute().inset_0();
+    for (i, orb) in model.l1_orbs.iter().enumerate() {
+        let target = RouteCanvasTarget::Orb(i);
+        layer = layer.child(
+            div()
+                .id(SharedString::from(format!("rc-orb-{i}")))
+                .absolute()
+                .left(relative(orb.nx))
+                .ml(px(-14.0))
+                .top(px(layout.l1_y + orb.dy - 14.0))
+                .size(px(28.0))
+                .rounded_full()
+                .cursor_pointer()
+                .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
+                    if *is_over {
+                        this.set_route_hover_target(Some(target), cx);
+                    } else if this.route_hover_target == Some(target) {
+                        this.set_route_hover_target(None, cx);
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_route_pinned_target(target, cx);
+                })),
+        );
+    }
+    layer
+}
 
 fn render_arch_agents_overlay(
     model: &FlowModel,
@@ -376,16 +473,17 @@ fn render_arch_agents_overlay(
 
     for (idx, ag) in model.agents.iter().enumerate() {
         let drop_y = layout.arch_drop_y(idx);
-        let sid_jump = ag.session_id.clone();
-        let can_jump = (ag.wired || ag.is_active) && !sid_jump.is_empty();
-        let dot_col = if ag.is_active || ag.wired {
+        let target = RouteCanvasTarget::Agent(idx);
+        let is_inspect = model.inspect == Some(target);
+        let is_pinned = model.pinned == Some(target);
+        let dot_col = if ag.is_active || ag.wired || is_inspect {
             ag.accent
         } else if ag.detected {
             p.border_strong
         } else {
             p.dot_idle
         };
-        let border_col = if ag.is_active {
+        let border_col = if is_pinned || is_inspect || ag.is_active {
             Hsla::from(rgb(ag.accent))
         } else if ag.wired {
             Hsla {
@@ -397,9 +495,15 @@ fn render_arch_agents_overlay(
         } else {
             Hsla::from(rgb(p.border_soft))
         };
-        let bg_col = if ag.is_active {
+        let bg_col = if is_pinned || is_inspect || ag.is_active {
             Hsla {
-                a: if dark { 0.22 } else { 0.14 },
+                a: if dark {
+                    if is_pinned { 0.28 } else { 0.22 }
+                } else if is_pinned {
+                    0.18
+                } else {
+                    0.14
+                },
                 ..Hsla::from(rgb(ag.accent))
             }
         } else {
@@ -415,7 +519,11 @@ fn render_arch_agents_overlay(
             .px(px(if compact { 8. } else { 12. }))
             .rounded_full()
             .bg(bg_col)
-            .border(px(if ag.is_active || ag.wired { 1.5 } else { 1.0 }))
+            .border(px(if is_pinned || is_inspect || ag.is_active || ag.wired {
+                if is_pinned { 2.0 } else { 1.5 }
+            } else {
+                1.0
+            }))
             .border_color(border_col)
             .flex()
             .flex_row()
@@ -423,24 +531,29 @@ fn render_arch_agents_overlay(
             .justify_center()
             .gap(px(5.))
             .flex_shrink_0()
-            .when(can_jump, |el| {
-                el.cursor_pointer()
-                    .hover(|s| s.bg(rgb(pal().bg_hover)))
-                    .active(|s| s.bg(rgb(pal().bg_selected)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.jump_to_session_event(sid_jump.clone(), None, cx);
-                    }))
-            })
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(pal().bg_hover)))
+            .active(|s| s.bg(rgb(pal().bg_selected)))
+            .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
+                if *is_over {
+                    this.set_route_hover_target(Some(target), cx);
+                } else if this.route_hover_target == Some(target) {
+                    this.set_route_hover_target(None, cx);
+                }
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_route_pinned_target(target, cx);
+            }))
             .child(status_dot(dot_col))
             .child(
                 div()
                     .text_size(px(FONT_CAPTION))
-                    .font_weight(if ag.is_active || ag.wired {
+                    .font_weight(if is_pinned || is_inspect || ag.is_active || ag.wired {
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::MEDIUM
                     })
-                    .text_color(rgb(if ag.is_active || ag.wired {
+                    .text_color(rgb(if is_pinned || is_inspect || ag.is_active || ag.wired {
                         p.ink_focal
                     } else if ag.detected {
                         p.ink_2
@@ -488,8 +601,10 @@ fn render_edge_tier_pills(
         ..Hsla::from(rgb(p.bg_card))
     };
 
-    let l0_pct = (model.l0_ratio * 100.0).round() as u32;
     let active_tier = model.signal.as_ref().map(|s| s.tier_idx);
+    let hover_l0 = matches!(model.inspect, Some(RouteCanvasTarget::Hub));
+    let hover_l1 = matches!(model.inspect, Some(RouteCanvasTarget::Orb(_)));
+    let hover_l2 = matches!(model.inspect, Some(RouteCanvasTarget::L2Band));
 
     let (l0_right_dot, l0_right_text, l0_right_brd, l0_right_fg) = match model.signal.as_ref() {
         Some(sig) if sig.is_write || sig.hit => (
@@ -506,7 +621,7 @@ fn render_edge_tier_pills(
         ),
         None => (
             p.indigo,
-            format!("{} 简报 · {l0_pct}%", model.l0_count),
+            format!("{} 简报 · {}", model.l0_count, format_short_tok(model.l0_tokens)),
             Hsla::from(rgb(p.border_soft)),
             p.ink_2,
         ),
@@ -528,12 +643,20 @@ fn render_edge_tier_pills(
         format_compact_count(model.l2_events)
     );
 
+    let l1_hover_orb = model
+        .signal
+        .as_ref()
+        .map(|s| s.orb_idx)
+        .unwrap_or(2)
+        .min(model.l1_orbs.len().saturating_sub(1));
+
     let make_left_pill = |id: &'static str,
-                          label: String,
+                          label: &'static str,
                           accent: u32,
                           wash: u32,
                           is_active: bool,
                           tier: CacheDrillLevel,
+                          preview_target: RouteCanvasTarget,
                           cx: &mut Context<MemoryRecallApp>| {
         let brd = if is_active {
             Hsla::from(rgb(accent))
@@ -565,6 +688,13 @@ fn render_edge_tier_pills(
             .gap(px(5.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(pal().bg_hover)))
+            .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
+                if *is_over {
+                    this.set_route_hover_target(Some(preview_target), cx);
+                } else if this.route_hover_target == Some(preview_target) {
+                    this.set_route_hover_target(None, cx);
+                }
+            }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.set_view(ActiveView::Project);
                 this.set_cache_drill(tier, cx);
@@ -604,12 +734,10 @@ fn render_edge_tier_pills(
     };
 
     let l0_label = if compact {
-        format!("L0 · 热缓存 {l0_pct}%")
+        "L0 · 热缓存"
     } else {
-        format!("L0 · 开场热缓存 · {l0_pct}%")
+        "L0 · 开场热缓存"
     };
-    let l1_label = "L1 · 记忆索引".to_string();
-    let l2_label = "L2 · 会话归档".to_string();
 
     div()
         .absolute()
@@ -625,8 +753,9 @@ fn render_edge_tier_pills(
                     l0_label,
                     p.indigo,
                     p.indigo_wash,
-                    active_tier == Some(0),
+                    active_tier == Some(0) || hover_l0,
                     CacheDrillLevel::L0,
+                    RouteCanvasTarget::Hub,
                     cx,
                 )),
         )
@@ -637,11 +766,12 @@ fn render_edge_tier_pills(
                 .top(px(layout.l1_y - 12.0))
                 .child(make_left_pill(
                     "rc-pill-l1",
-                    l1_label,
+                    "L1 · 记忆索引",
                     p.teal,
                     p.teal_soft,
-                    active_tier == Some(1),
+                    active_tier == Some(1) || hover_l1,
                     CacheDrillLevel::L1,
+                    RouteCanvasTarget::Orb(l1_hover_orb),
                     cx,
                 )),
         )
@@ -652,11 +782,12 @@ fn render_edge_tier_pills(
                 .bottom(px(12.))
                 .child(make_left_pill(
                     "rc-pill-l2",
-                    l2_label,
+                    "L2 · 会话归档",
                     p.ochre,
                     p.ochre_soft,
-                    active_tier == Some(2),
+                    active_tier == Some(2) || hover_l2,
                     CacheDrillLevel::L2,
+                    RouteCanvasTarget::L2Band,
                     cx,
                 )),
         )
@@ -681,7 +812,7 @@ fn render_edge_tier_pills(
                 .child(make_right_pill(
                     p.teal,
                     l1_right_text,
-                    Hsla::from(rgb(if active_tier == Some(1) {
+                    Hsla::from(rgb(if active_tier == Some(1) || hover_l1 {
                         p.teal_border
                     } else {
                         p.border_soft
@@ -697,7 +828,7 @@ fn render_edge_tier_pills(
                 .child(make_right_pill(
                     p.ochre,
                     l2_right_text,
-                    Hsla::from(rgb(if active_tier == Some(2) {
+                    Hsla::from(rgb(if active_tier == Some(2) || hover_l2 {
                         p.ochre_border
                     } else {
                         p.border_soft
@@ -705,6 +836,280 @@ fn render_edge_tier_pills(
                     p.ink_2,
                 )),
         )
+}
+
+// ---------------------------------------------------------------------------
+// Reserved 36px Interactive Focus Inspector Dock (Zero Layout Shift)
+// ---------------------------------------------------------------------------
+
+fn render_stage_inspector_dock(
+    model: &FlowModel,
+    active_summary: String,
+    compact: bool,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let p = pal();
+    let is_pinned = model.pinned.is_some();
+
+    let mut left = h_flex().min_w_0().flex_1().items_center().gap(px(8.));
+    let mut right = h_flex().flex_shrink_0().items_center().gap(px(6.));
+
+    match model.inspect {
+        Some(RouteCanvasTarget::Agent(idx)) => {
+            if let Some(ag) = model.agents.get(idx) {
+                let status_text = if ag.wired {
+                    "已接入"
+                } else if ag.detected {
+                    "已检测 · 待接入"
+                } else {
+                    "未检测到"
+                };
+                let status_tone = if ag.wired {
+                    PillTone::Ok
+                } else if ag.detected {
+                    PillTone::Ochre
+                } else {
+                    PillTone::Neutral
+                };
+                let mut parts = vec![format!("{} 会话", format_int_commas(ag.sessions_count))];
+                if ag.calls_7d > 0 {
+                    parts.push(format!("7d {} 读", ag.calls_7d));
+                }
+                if ag.writes_7d > 0 {
+                    parts.push(format!("{} 写", ag.writes_7d));
+                }
+                if !compact && !ag.latest_session_title.is_empty() {
+                    parts.push(format!(
+                        "最近《{}》",
+                        truncate_chars(&ag.latest_session_title, 20)
+                    ));
+                }
+
+                left = left
+                    .child(status_dot(ag.accent))
+                    .child(
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.ink_focal))
+                            .flex_shrink_0()
+                            .child(ag.label),
+                    )
+                    .child(pill(status_text, status_tone))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(MONO_FONT)
+                            .text_size(px(FONT_MONO_META))
+                            .text_color(rgb(p.ink_muted))
+                            .child(parts.join(" · ")),
+                    );
+
+                let ag_id = ag.id.to_string();
+                let ag_sid = if ag.session_id.is_empty() {
+                    None
+                } else {
+                    Some(ag.session_id.clone())
+                };
+                if ag.detected || ag.sessions_count > 0 {
+                    right = right.child(action_btn(
+                        "rc-dock-agent-sess",
+                        format!("查看 {} 会话 →", ag.label),
+                        BtnKind::Secondary,
+                        None,
+                        true,
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            this.open_agent_conversations(ag_id.clone(), ag_sid.clone(), cx);
+                        }),
+                    ));
+                }
+                if !ag.wired {
+                    right = right.child(action_btn(
+                        "rc-dock-agent-connect",
+                        "配置接入 →",
+                        if ag.detected || ag.sessions_count > 0 {
+                            BtnKind::Ghost
+                        } else {
+                            BtnKind::Secondary
+                        },
+                        Some(IconName::Plug),
+                        true,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.set_view(ActiveView::Connect);
+                            this.refresh_connect_preview(cx);
+                            cx.notify();
+                        }),
+                    ));
+                }
+            }
+        }
+        Some(RouteCanvasTarget::Hub) => {
+            left = left
+                .child(status_dot(p.indigo))
+                .child(pill("L0 · 开场热缓存", PillTone::Accent))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .text_color(rgb(p.ink_muted))
+                        .child(format!(
+                            "{} 份简报 · {} · 每次新开会话自动注入",
+                            model.l0_count,
+                            format_short_tok(model.l0_tokens)
+                        )),
+                );
+            right = right.child(action_btn(
+                "rc-dock-l0",
+                "进入 L0 热缓存 →",
+                BtnKind::Secondary,
+                None,
+                true,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.set_view(ActiveView::Project);
+                    this.set_cache_drill(CacheDrillLevel::L0, cx);
+                }),
+            ));
+        }
+        Some(RouteCanvasTarget::Orb(oi)) => {
+            if let Some(orb) = model.l1_orbs.get(oi) {
+                let mut meta_parts = Vec::new();
+                if !orb.project.is_empty() {
+                    meta_parts.push(orb.project.clone());
+                }
+                if !orb.source_agent.is_empty() {
+                    meta_parts.push(agent_short_name(&orb.source_agent).to_string());
+                }
+                left = left
+                    .child(status_dot(orb.color))
+                    .child(pill(orb.kind_label, PillTone::Teal))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(FONT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.ink_focal))
+                            .child(truncate_chars(&orb.title, if compact { 24 } else { 42 })),
+                    )
+                    .when(!compact && !meta_parts.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .font_family(MONO_FONT)
+                                .text_size(px(FONT_MONO_META))
+                                .text_color(rgb(p.ink_muted))
+                                .child(meta_parts.join(" · ")),
+                        )
+                    });
+                right = right.child(action_btn(
+                    "rc-dock-l1",
+                    "进入 L1 索引 →",
+                    BtnKind::Secondary,
+                    None,
+                    true,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_view(ActiveView::Project);
+                        this.cache_l1_cat = "all".to_string();
+                        this.set_cache_drill(CacheDrillLevel::L1, cx);
+                    }),
+                ));
+            }
+        }
+        Some(RouteCanvasTarget::L2Band) => {
+            left = left
+                .child(status_dot(p.ochre))
+                .child(pill("L2 · 会话归档", PillTone::Ochre))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .text_color(rgb(p.ink_muted))
+                        .child(format!(
+                            "{} 段会话 · {} 条不可变事件 · FTS5 全文检索底座",
+                            format_int_commas(model.l2_sessions),
+                            format_int_commas(model.l2_events)
+                        )),
+                );
+            right = right.child(action_btn(
+                "rc-dock-l2",
+                "进入 L2 归档 →",
+                BtnKind::Secondary,
+                None,
+                true,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.set_view(ActiveView::Project);
+                    this.set_cache_drill(CacheDrillLevel::L2, cx);
+                }),
+            ));
+        }
+        None => {
+            left = left
+                .child(status_dot(if model.signal.is_some() {
+                    p.ok_dot
+                } else {
+                    p.dot_idle
+                }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(p.ink_2))
+                        .child(active_summary),
+                );
+            right = right.child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(FONT_MONO_META))
+                    .text_color(rgb(p.ink_muted))
+                    .whitespace_nowrap()
+                    .child("悬停预览链路 · 点击节点锁定"),
+            );
+        }
+    }
+
+    if is_pinned {
+        right = right.child(action_btn(
+            "rc-dock-unpin",
+            "取消锁定",
+            BtnKind::Ghost,
+            None,
+            true,
+            false,
+            cx.listener(|this, _, _, cx| {
+                this.clear_route_pinned_target(cx);
+            }),
+        ));
+    }
+
+    h_flex()
+        .w_full()
+        .min_h(px(36.))
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(9.))
+        .bg(rgb(if is_pinned { p.indigo_wash } else { p.bg_soft }))
+        .border_1()
+        .border_color(rgb(if is_pinned {
+            p.indigo_border
+        } else {
+            p.border_soft
+        }))
+        .items_center()
+        .justify_between()
+        .gap(px(10.))
+        .child(left)
+        .child(right)
 }
 
 // ---------------------------------------------------------------------------
@@ -729,7 +1134,13 @@ fn agent_accent_color(agent_id: &str, dark: bool) -> u32 {
     }
 }
 
+fn agent_idx_from_str(agent: &str) -> Option<usize> {
+    let norm = normalize_agent_id(agent);
+    TOP_AGENTS.iter().position(|&id| id == norm)
+}
+
 fn build_l1_orbs(
+    active_l1_all: &[&MemoryRecord],
     decisions: usize,
     pitfalls: usize,
     rules_native: usize,
@@ -739,51 +1150,102 @@ fn build_l1_orbs(
     let total = (decisions + pitfalls + rules_native).max(1);
     let dec_slots = ((decisions as f32 / total as f32) * 12.0).round() as usize;
     let pit_slots = ((pitfalls as f32 / total as f32) * 12.0).round() as usize;
-    let mut colors = Vec::with_capacity(12);
+    let mut fallback_colors = Vec::with_capacity(12);
     for _ in 0..dec_slots.min(12) {
-        colors.push(p.indigo);
+        fallback_colors.push(p.indigo);
     }
-    for _ in 0..pit_slots.min(12 - colors.len()) {
-        colors.push(if dark { p.ochre } else { p.ochre_border });
+    for _ in 0..pit_slots.min(12 - fallback_colors.len()) {
+        fallback_colors.push(if dark { p.ochre } else { p.ochre_border });
     }
     let rest_palette = [p.teal, p.bar_palette[2], p.rose];
     let mut ri = 0usize;
-    while colors.len() < 12 {
-        colors.push(rest_palette[ri % rest_palette.len()]);
+    while fallback_colors.len() < 12 {
+        fallback_colors.push(rest_palette[ri % rest_palette.len()]);
         ri += 1;
     }
 
+    // Sort active L1 memories most-recent-first so clicking orbs surfaces fresh insights.
+    let mut sorted_l1: Vec<&MemoryRecord> = active_l1_all.to_vec();
+    sorted_l1.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+
     // 12 harmonious positions grouped into 3 spatial clusters (left / center / right),
-    // strictly inside nx ∈ [0.20, 0.80] and dy ∈ [-26.0, 26.0] so edge pills never overlap.
-    const TEMPLATE: [(f32, f32, f32, usize, f32); 12] = [
+    // strictly inside nx ∈ [0.20, 0.80], dy ∈ [-26.0, 26.0], anchored to exact L2 bar indices.
+    const TEMPLATE: [(f32, f32, f32, usize); 12] = [
         // Cluster 0 (left)
-        (0.22, -12.0, 7.6, 0, 0.16),
-        (0.26, 16.0, 6.8, 0, 0.22),
-        (0.31, -4.0, 8.6, 0, 0.29),
-        (0.35, 22.0, 5.6, 0, 0.34),
+        (0.22, -12.0, 7.6, 0),
+        (0.26, 16.0, 6.8, 0),
+        (0.31, -4.0, 8.6, 0),
+        (0.35, 22.0, 5.6, 0),
         // Cluster 1 (center)
-        (0.44, -20.0, 6.0, 1, 0.42),
-        (0.49, 12.0, 7.2, 1, 0.49),
-        (0.54, -8.0, 5.8, 1, 0.55),
-        (0.58, 20.0, 6.8, 1, 0.60),
+        (0.44, -20.0, 6.0, 1),
+        (0.49, 12.0, 7.2, 1),
+        (0.54, -8.0, 5.8, 1),
+        (0.58, 20.0, 6.8, 1),
         // Cluster 2 (right)
-        (0.66, -15.0, 7.4, 2, 0.66),
-        (0.71, 6.0, 6.0, 2, 0.72),
-        (0.75, 21.0, 7.8, 2, 0.78),
-        (0.79, -6.0, 6.8, 2, 0.84),
+        (0.66, -15.0, 7.4, 2),
+        (0.71, 6.0, 6.0, 2),
+        (0.75, 21.0, 7.8, 2),
+        (0.79, -6.0, 6.8, 2),
     ];
 
     TEMPLATE
         .iter()
         .enumerate()
-        .map(|(i, &(nx, dy, radius, cluster, l2_nx))| L1Orb {
-            nx,
-            dy,
-            radius,
-            color: colors[i],
-            cluster,
-            l2_nx,
-            phase_off: (i as f32) * 0.73,
+        .map(|(i, &(nx, dy, radius, cluster))| {
+            let (title, kind_label, project, source_agent, agent_idx, color) =
+                if let Some(rec) = sorted_l1.get(i) {
+                    let c = match rec.kind.as_str() {
+                        "decision" => p.indigo,
+                        "pitfall" => {
+                            if dark { p.ochre } else { p.ochre_border }
+                        }
+                        "rule" => p.teal,
+                        _ => fallback_colors[i],
+                    };
+                    let src = rec.source_agent.clone().unwrap_or_default();
+                    let a_idx = agent_idx_from_str(&src);
+                    (
+                        if rec.title.trim().is_empty() {
+                            rec.summary.clone()
+                        } else {
+                            rec.title.clone()
+                        },
+                        memory_kind_label(&rec.kind),
+                        rec.project.clone(),
+                        src,
+                        a_idx,
+                        c,
+                    )
+                } else {
+                    let (fb_title, fb_kind) = match i % 3 {
+                        0 => ("架构与方案决策索引", "决策"),
+                        1 => ("踩坑与避错经验索引", "避坑"),
+                        _ => ("规则与原生记忆索引", "索引"),
+                    };
+                    (
+                        fb_title.to_string(),
+                        fb_kind,
+                        String::new(),
+                        String::new(),
+                        None,
+                        fallback_colors[i],
+                    )
+                };
+
+            L1Orb {
+                nx,
+                dy,
+                radius,
+                color,
+                cluster,
+                l2_bar_idx: L2_BAR_ANCHORS[i],
+                phase_off: (i as f32) * 0.73,
+                title,
+                kind_label,
+                project,
+                source_agent,
+                agent_idx,
+            }
         })
         .collect()
 }
@@ -821,13 +1283,32 @@ fn build_flow_model(
                 .find(|u| normalize_agent_id(&u.agent) == id)
                 .map(|u| u.calls_7d)
                 .unwrap_or(0);
-            let session_id = app
+            let writes_7d = app
+                .snapshot
+                .cache_telemetry
+                .recent_events
+                .iter()
+                .filter(|e| {
+                    normalize_agent_id(&e.agent) == id
+                        && (e.operation == "write" || e.operation == "sync")
+                })
+                .count() as i64;
+            let sessions_count = app
+                .snapshot
+                .sources
+                .iter()
+                .find(|s| normalize_agent_id(&s.source) == id)
+                .map(|s| s.session_count)
+                .unwrap_or(0);
+            let latest_sess = app
                 .snapshot
                 .sessions
                 .iter()
-                .find(|s| normalize_agent_id(&s.source) == id && !s.is_private)
+                .find(|s| normalize_agent_id(&s.source) == id && !s.is_private);
+            let session_id = latest_sess
                 .map(|s| s.session_id.clone())
                 .unwrap_or_default();
+            let latest_session_title = latest_sess.map(|s| s.title.clone()).unwrap_or_default();
             AgentNode {
                 id,
                 label: short_agent_terminal_label(id),
@@ -835,15 +1316,16 @@ fn build_flow_model(
                 detected,
                 wired,
                 session_id,
+                sessions_count,
                 calls_7d,
+                writes_7d,
+                latest_session_title,
                 is_active: active_agent_norm == id,
             }
         })
         .collect();
 
     let l0_tokens: i64 = active_l0_all.iter().map(|m| m.token_estimate.max(0)).sum();
-    let l0_budget = (app.snapshot.config.ui.context_token_budget.max(400)) as i64;
-    let l0_ratio = (l0_tokens as f32 / l0_budget as f32).clamp(0.0, 1.0);
 
     let mut l1_decisions = 0usize;
     let mut l1_pitfalls = 0usize;
@@ -857,7 +1339,13 @@ fn build_flow_model(
     }
     let l1_rules_native = l1_rules + app.snapshot.all_native_total;
     let l1_total = l1_decisions + l1_pitfalls + l1_rules_native;
-    let l1_orbs = build_l1_orbs(l1_decisions, l1_pitfalls, l1_rules_native, dark);
+    let l1_orbs = build_l1_orbs(
+        active_l1_all,
+        l1_decisions,
+        l1_pitfalls,
+        l1_rules_native,
+        dark,
+    );
 
     let mut sorted_sources: Vec<(&str, f32)> = app
         .snapshot
@@ -879,7 +1367,10 @@ fn build_flow_model(
             } else {
                 agent_accent_color(norm, dark)
             };
-            L2SourceSlice { color: col }
+            L2SourceSlice {
+                color: col,
+                agent_idx: agent_idx_from_str(src),
+            }
         })
         .collect();
 
@@ -935,10 +1426,12 @@ fn build_flow_model(
         }
     });
 
+    let inspect = app.route_hover_target.or(app.route_pinned_target);
+
     FlowModel {
         agents,
         l0_count: active_l0_all.len(),
-        l0_ratio,
+        l0_tokens,
         l1_decisions,
         l1_pitfalls,
         l1_total,
@@ -947,7 +1440,32 @@ fn build_flow_model(
         l2_events: app.snapshot.overview.total_events,
         l2_slices,
         signal,
+        inspect,
+        pinned: app.route_pinned_target,
     }
+}
+
+/// Resolve L1 orbs belonging to Agent `agent_idx`; falls back to the 2 horizontally closest orbs.
+fn resolve_agent_orbs(model: &FlowModel, agent_idx: usize) -> Vec<usize> {
+    let matched: Vec<usize> = model
+        .l1_orbs
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.agent_idx == Some(agent_idx))
+        .map(|(i, _)| i)
+        .collect();
+    if !matched.is_empty() {
+        return matched;
+    }
+    let target_nx = (agent_idx as f32 + 0.5) / 5.0;
+    let mut ranked: Vec<(usize, f32)> = model
+        .l1_orbs
+        .iter()
+        .enumerate()
+        .map(|(i, o)| (i, (o.nx - target_nx).abs()))
+        .collect();
+    ranked.sort_by(|a, b| a.1.total_cmp(&b.1));
+    ranked.into_iter().take(2).map(|(i, _)| i).collect()
 }
 
 fn normalize_agent_id(agent: &str) -> &str {
@@ -1002,6 +1520,15 @@ fn format_compact_count(n: i64) -> String {
     }
 }
 
+fn format_short_tok(tok: i64) -> String {
+    let tok = tok.max(0);
+    if tok >= 1_000 {
+        format!("~{:.1}k tok", tok as f64 / 1_000.0)
+    } else {
+        format!("~{tok} tok")
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Single-Source Stage Geometry (0.0px drift across canvas & overlay pills)
 // ---------------------------------------------------------------------------
@@ -1031,7 +1558,7 @@ impl StageLayout {
                 diamond_half: 24.0,
                 ring_r: 33.0,
                 l1_y: 188.0,
-                l2_max_bar_h: 46.0,
+                l2_max_bar_h: 44.0,
             }
         } else {
             Self {
@@ -1043,7 +1570,7 @@ impl StageLayout {
                 diamond_half: 26.5,
                 ring_r: 36.0,
                 l1_y: 214.0,
-                l2_max_bar_h: 56.0,
+                l2_max_bar_h: 52.0,
             }
         }
     }
@@ -1104,14 +1631,15 @@ impl StageGeom {
         (self.agent_x(idx), self.agent_y(idx) - self.layout.agent_h * 0.5)
     }
 
+    /// Strictly periodic orb float offset (`phase = 0.0` equals `phase = 1.0`).
     fn orb_pos(&self, orb: &L1Orb, phase: f32, animate_live: bool) -> (f32, f32) {
         let float_y = if animate_live {
-            (phase * TAU + orb.phase_off).sin() * 2.2
+            (phase * TAU + orb.phase_off).sin() * 2.0
         } else {
             0.0
         };
         let float_x = if animate_live {
-            (phase * TAU * 0.5 + orb.phase_off * 1.3).cos() * 1.4
+            (phase * TAU + orb.phase_off * 1.3 + FRAC_PI_2).cos() * 1.1
         } else {
             0.0
         };
@@ -1144,16 +1672,28 @@ impl StageGeom {
         }
     }
 
-    fn orb_to_l2(&self, orb: &L1Orb, orb_pos: (f32, f32)) -> CubicCurve {
-        let p3 = (self.ox + self.w * orb.l2_nx, self.oy + self.h - 14.0);
-        let dy = p3.1 - orb_pos.1;
+    /// Exact filament linking an L1 orb down to the luminous top socket of its anchored L2 bar.
+    fn orb_to_l2(&self, orb_pos: (f32, f32), bar_top: (f32, f32)) -> CubicCurve {
+        let dy = (bar_top.1 - orb_pos.1).max(12.0);
         CubicCurve {
             p0: orb_pos,
             c1: (orb_pos.0, orb_pos.1 + dy * 0.48),
-            c2: (p3.0, p3.1 - dy * 0.42),
-            p3,
+            c2: (bar_top.0, bar_top.1 - dy * 0.42),
+            p3: bar_top,
         }
     }
+}
+
+/// Strictly periodic L2 bar height using integer temporal multiples of `TAU`
+/// (zero wrap jump between `phase = 1.0` and `phase = 0.0`).
+fn l2_bar_height(idx: usize, max_h: f32, phase: f32, animate_live: bool, boost: f32) -> f32 {
+    let motion = if animate_live { phase * TAU } else { 0.0 };
+    let u = (idx as f32 + 0.5) / L2_BAR_COUNT as f32;
+    let env = 0.62 + 0.38 * (PI * u).sin();
+    let w1 = (idx as f32 * 0.24 + motion).sin();
+    let w2 = (idx as f32 * 0.13 - motion).cos();
+    let w3 = (idx as f32 * 0.40 + motion * 2.0).sin();
+    (max_h * env * (0.56 + 0.20 * w1 + 0.14 * w2 + 0.06 * w3) + boost).clamp(16.0, max_h + 6.0)
 }
 
 #[derive(Clone, Copy)]
@@ -1256,7 +1796,6 @@ fn rotated_diamond_pts(cx: f32, cy: f32, half: f32, corner_r: f32) -> Vec<(f32, 
             let ang = a0 + (a1 - a0) * (i as f32 / 6.0);
             let ux = lu + r * ang.cos();
             let uy = lv + r * ang.sin();
-            // Rotate 45°
             let rx = (ux - uy) * inv_s;
             let ry = (ux + uy) * inv_s;
             pts.push((cx + rx, cy + ry));
@@ -1295,6 +1834,49 @@ fn stroke_poly(window: &mut Window, pts: &[(f32, f32)], width: f32, color: Hsla)
     }
 }
 
+fn compute_l2_bars(
+    g: &StageGeom,
+    model: &FlowModel,
+    t: f32,
+    animate_live: bool,
+    dark: bool,
+    focused_bars: &[bool; L2_BAR_COUNT],
+) -> Vec<L2BarGeom> {
+    let span_w = (g.w - 20.0).max(100.0);
+    let slot_w = span_w / L2_BAR_COUNT as f32;
+    let bar_w = (slot_w * 0.56).clamp(3.0, 9.0);
+    let fallback = [
+        agent_accent_color("claude", dark),
+        agent_accent_color("codex", dark),
+        agent_accent_color("antigravity", dark),
+        agent_accent_color("opencode", dark),
+        agent_accent_color("dsh", dark),
+    ];
+
+    let mut out = Vec::with_capacity(L2_BAR_COUNT);
+    for i in 0..L2_BAR_COUNT {
+        let col_hex = if model.l2_slices.is_empty() {
+            fallback[i % fallback.len()]
+        } else {
+            model.l2_slices[i % model.l2_slices.len()].color
+        };
+        let highlighted = focused_bars[i];
+        let boost = if highlighted { 6.0 } else { 0.0 };
+        let bar_h = l2_bar_height(i, g.layout.l2_max_bar_h, t, animate_live, boost);
+        let x_left = g.ox + 10.0 + i as f32 * slot_w + (slot_w - bar_w) * 0.5;
+        let top_y = g.oy + g.h - bar_h + 2.0;
+        out.push(L2BarGeom {
+            cx: x_left + bar_w * 0.5,
+            top_y,
+            bar_w,
+            bar_h,
+            color: col_hex,
+            highlighted,
+        });
+    }
+    out
+}
+
 fn paint_constellation_scene(
     bounds: Bounds<Pixels>,
     model: &FlowModel,
@@ -1308,7 +1890,104 @@ fn paint_constellation_scene(
     let dark = is_dark_mode();
     let t = phase.clamp(0.0, 1.0);
 
-    // 1. Silky multi-step atmospheric mist centered on Hub + soft L1 washes (zero hard seams)
+    let inspect = model.inspect;
+    let active_sig = model.signal.as_ref();
+
+    // Compute per-element focus masks from `inspect` (hover or pin) or fallback active signal
+    let mut focus_orb = [false; 12];
+    let mut focus_agent = [false; 5];
+    let mut focus_bar = [false; L2_BAR_COUNT];
+    let mut hub_boost = false;
+    let mut dim_unfocused = false;
+    let mut emphasize_all_l2 = false;
+    let mut emphasize_all_hub_orbs = false;
+
+    match inspect {
+        Some(RouteCanvasTarget::Agent(ai)) => {
+            dim_unfocused = true;
+            hub_boost = true;
+            if ai < 5 {
+                focus_agent[ai] = true;
+            }
+            let orb_idxs = resolve_agent_orbs(model, ai);
+            for oi in orb_idxs {
+                if oi < focus_orb.len() {
+                    focus_orb[oi] = true;
+                }
+                if let Some(orb) = model.l1_orbs.get(oi) {
+                    if orb.l2_bar_idx < L2_BAR_COUNT {
+                        focus_bar[orb.l2_bar_idx] = true;
+                    }
+                }
+            }
+            for i in 0..L2_BAR_COUNT {
+                let slice_ag = if model.l2_slices.is_empty() {
+                    Some(i % 5)
+                } else {
+                    model.l2_slices[i % model.l2_slices.len()].agent_idx
+                };
+                if slice_ag == Some(ai) {
+                    focus_bar[i] = true;
+                }
+            }
+        }
+        Some(RouteCanvasTarget::Hub) => {
+            hub_boost = true;
+            emphasize_all_hub_orbs = true;
+            for (i, ag) in model.agents.iter().enumerate() {
+                if ag.wired || ag.is_active {
+                    focus_agent[i] = true;
+                }
+            }
+        }
+        Some(RouteCanvasTarget::Orb(oi)) => {
+            dim_unfocused = true;
+            hub_boost = true;
+            if oi < focus_orb.len() {
+                focus_orb[oi] = true;
+            }
+            if let Some(orb) = model.l1_orbs.get(oi) {
+                if orb.l2_bar_idx < L2_BAR_COUNT {
+                    focus_bar[orb.l2_bar_idx] = true;
+                }
+                if let Some(ai) = orb.agent_idx {
+                    if ai < 5 {
+                        focus_agent[ai] = true;
+                    }
+                }
+            }
+        }
+        Some(RouteCanvasTarget::L2Band) => {
+            emphasize_all_l2 = true;
+            for slot in &mut focus_bar {
+                *slot = true;
+            }
+            for orb in &model.l1_orbs {
+                if orb.l2_bar_idx < L2_BAR_COUNT {
+                    focus_bar[orb.l2_bar_idx] = true;
+                }
+            }
+        }
+        None => {
+            if let Some(sig) = active_sig {
+                if sig.agent_idx < 5 {
+                    focus_agent[sig.agent_idx] = true;
+                }
+                if matches!(sig.tier_idx, 1 | 2) && sig.orb_idx < focus_orb.len() {
+                    focus_orb[sig.orb_idx] = true;
+                }
+                if sig.tier_idx == 2 {
+                    if let Some(orb) = model.l1_orbs.get(sig.orb_idx) {
+                        if orb.l2_bar_idx < L2_BAR_COUNT {
+                            focus_bar[orb.l2_bar_idx] = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 1. Silky multi-step atmospheric mist centered on Hub + soft L1 washes
     let indigo = Hsla::from(rgb(p.indigo));
     let teal = Hsla::from(rgb(p.teal));
     let sky = Hsla::from(rgb(p.bar_palette[2]));
@@ -1320,7 +1999,7 @@ fn paint_constellation_scene(
             g.hub_y,
             r,
             Hsla {
-                a: a * mist_scale,
+                a: a * mist_scale * if hub_boost { 1.35 } else { 1.0 },
                 ..indigo
             },
         );
@@ -1350,8 +2029,9 @@ fn paint_constellation_scene(
         );
     }
 
-    // 2. Bottom L2 Multi-Source Spectrum Waveform (52 slim rounded vertical bars)
-    paint_l2_spectrum(&g, model, t, animate_live, dark, window);
+    // 2. Compute L2 bars ONCE per frame so filaments & comets anchor onto exact bar tops
+    let l2_bars = compute_l2_bars(&g, model, t, animate_live, dark, &focus_bar);
+    paint_l2_spectrum(&g, model, &l2_bars, emphasize_all_l2, dim_unfocused, dark, window);
 
     // 3. Precompute L1 orb positions
     let orb_positions: Vec<(f32, f32)> = model
@@ -1360,42 +2040,83 @@ fn paint_constellation_scene(
         .map(|o| g.orb_pos(o, t, animate_live))
         .collect();
 
-    let active_sig = model.signal.as_ref();
-    let active_orb_idx = active_sig.map(|s| s.orb_idx);
-    let active_agent_idx = active_sig.map(|s| s.agent_idx);
-    let active_tier = active_sig.map(|s| s.tier_idx);
-
-    // 4. Filaments: L2 horizon -> L1 orbs, subtle neighbor web, and L1 orbs -> Center Hub
+    // 4. Filaments: exact L2 bar top -> L1 orbs, subtle neighbor web, and L1 orbs -> Center Hub
     for (i, orb) in model.l1_orbs.iter().enumerate() {
         let pos = orb_positions[i];
-        let is_focus_orb = active_orb_idx == Some(i) && matches!(active_tier, Some(1 | 2));
-        let l2_curve = g.orb_to_l2(orb, pos);
+        let bar = l2_bars[orb.l2_bar_idx.min(l2_bars.len() - 1)];
+        let bar_top = (bar.cx, bar.top_y);
+        let is_focus_l2_leg = focus_orb.get(i).copied().unwrap_or(false) || emphasize_all_l2;
+        let is_focus_hub_leg = focus_orb.get(i).copied().unwrap_or(false) || emphasize_all_hub_orbs;
+        let dim_l2 = if dim_unfocused && !is_focus_l2_leg {
+            0.35
+        } else if emphasize_all_hub_orbs && !focus_orb.get(i).copied().unwrap_or(false) {
+            0.65
+        } else {
+            1.0
+        };
+        let dim_hub = if dim_unfocused && !is_focus_hub_leg {
+            0.35
+        } else if emphasize_all_l2 {
+            0.55
+        } else {
+            1.0
+        };
+
+        let l2_curve = g.orb_to_l2(pos, bar_top);
         let l2_hsla = Hsla::from(rgb(orb.color));
-        if is_focus_orb {
+        if is_focus_l2_leg {
             paint_cubic_stroke(
                 window,
                 l2_curve,
                 5.2,
                 Hsla {
-                    a: if dark { 0.15 } else { 0.10 },
+                    a: if dark { 0.16 } else { 0.10 },
                     ..l2_hsla
                 },
             );
         }
         let l2_col = Hsla {
-            a: if is_focus_orb {
-                if dark { 0.78 } else { 0.70 }
+            a: (if is_focus_l2_leg {
+                if dark { 0.80 } else { 0.72 }
             } else if dark {
-                0.22
+                0.28
             } else {
-                0.20
-            },
+                0.26
+            }) * dim_l2,
             ..l2_hsla
         };
-        paint_cubic_stroke(window, l2_curve, if is_focus_orb { 1.9 } else { 1.0 }, l2_col);
+        paint_cubic_stroke(
+            window,
+            l2_curve,
+            if is_focus_l2_leg { 1.9 } else { 1.05 },
+            l2_col,
+        );
+
+        // Luminous 2-layer root socket seated cleanly at `(bar.cx, bar.top_y)`
+        let sock_r = if is_focus_l2_leg { 6.0 } else { 4.2 };
+        paint_disc(
+            window,
+            bar.cx,
+            bar.top_y,
+            sock_r,
+            Hsla {
+                a: (if is_focus_l2_leg { 0.34 } else { 0.18 }) * dim_l2,
+                ..l2_hsla
+            },
+        );
+        paint_disc(
+            window,
+            bar.cx,
+            bar.top_y,
+            if is_focus_l2_leg { 2.8 } else { 2.2 },
+            Hsla {
+                a: (if is_focus_l2_leg { 0.96 } else { 0.78 }) * dim_l2,
+                ..Hsla::from(rgb(if is_focus_l2_leg { p.pulse_core } else { orb.color }))
+            },
+        );
 
         let hub_curve = g.hub_to_orb(pos);
-        if is_focus_orb {
+        if is_focus_hub_leg && !emphasize_all_hub_orbs {
             paint_cubic_stroke(
                 window,
                 hub_curve,
@@ -1407,26 +2128,38 @@ fn paint_constellation_scene(
             );
         }
         let hub_col = Hsla {
-            a: if is_focus_orb {
-                if dark { 0.82 } else { 0.74 }
+            a: (if is_focus_hub_leg {
+                if emphasize_all_hub_orbs {
+                    if dark { 0.56 } else { 0.48 }
+                } else if dark {
+                    0.82
+                } else {
+                    0.74
+                }
             } else if dark {
                 0.22
             } else {
                 0.22
-            },
+            }) * dim_hub,
             ..indigo
         };
-        paint_cubic_stroke(window, hub_curve, if is_focus_orb { 1.95 } else { 1.0 }, hub_col);
+        paint_cubic_stroke(
+            window,
+            hub_curve,
+            if is_focus_hub_leg {
+                if emphasize_all_hub_orbs { 1.35 } else { 1.95 }
+            } else {
+                1.0
+            },
+            hub_col,
+        );
     }
 
     // Subtle intra-cluster neighbor constellation links
+    let web_dim = if dim_unfocused || emphasize_all_l2 { 0.45 } else { 1.0 };
     for i in 0..model.l1_orbs.len() {
         for j in (i + 1)..model.l1_orbs.len() {
-            if model.l1_orbs[i].cluster != model.l1_orbs[j].cluster {
-                continue;
-            }
-            // Keep links restrained: connect adjacent nodes in each cluster
-            if j - i > 2 {
+            if model.l1_orbs[i].cluster != model.l1_orbs[j].cluster || j - i > 2 {
                 continue;
             }
             let p0 = orb_positions[i];
@@ -1438,7 +2171,7 @@ fn paint_constellation_scene(
                 window.paint_path(
                     path,
                     Hsla {
-                        a: if dark { 0.16 } else { 0.18 },
+                        a: (if dark { 0.16 } else { 0.18 }) * web_dim,
                         ..Hsla::from(rgb(model.l1_orbs[i].color))
                     },
                 );
@@ -1449,85 +2182,93 @@ fn paint_constellation_scene(
     // 5. Top Curved Splines: Center Hub <-> 5 Arch Agents + optical bloom + pin-port dots
     for (i, ag) in model.agents.iter().enumerate() {
         let curve = g.agent_to_hub(i);
-        let is_active = active_agent_idx == Some(i);
+        let is_focus = focus_agent.get(i).copied().unwrap_or(false);
         let ag_hsla = Hsla::from(rgb(ag.accent));
-        if is_active {
+        let dim = if dim_unfocused && !is_focus {
+            0.35
+        } else if emphasize_all_l2 {
+            0.50
+        } else {
+            1.0
+        };
+        if is_focus {
             paint_cubic_stroke(
                 window,
                 curve,
-                5.2,
+                5.4,
                 Hsla {
-                    a: if dark { 0.16 } else { 0.10 },
+                    a: if dark { 0.18 } else { 0.11 },
                     ..ag_hsla
                 },
             );
         }
-        let (width, alpha) = if is_active {
-            (2.05, if dark { 0.92 } else { 0.84 })
+        let (width, alpha) = if is_focus {
+            (2.1, if dark { 0.94 } else { 0.86 })
         } else if ag.wired {
             (1.4, if dark { 0.54 } else { 0.48 })
         } else {
             (1.0, if dark { 0.22 } else { 0.28 })
         };
-        let col = if is_active || ag.wired {
-            Hsla { a: alpha, ..ag_hsla }
+        let col = if is_focus || ag.wired {
+            Hsla {
+                a: alpha * dim,
+                ..ag_hsla
+            }
         } else {
             Hsla {
-                a: alpha,
+                a: alpha * dim,
                 ..Hsla::from(rgb(p.border_strong))
             }
         };
         paint_cubic_stroke(window, curve, width, col);
 
-        if is_active || ag.wired {
-            // Subtle halo behind pill
+        if is_focus || ag.wired {
             let (ax, ay) = g.agent_center(i);
             paint_disc(
                 window,
                 ax,
                 ay,
-                if is_active { 26.0 } else { 20.0 },
+                if is_focus { 27.0 } else { 20.0 },
                 Hsla {
-                    a: if is_active {
-                        if dark { 0.22 } else { 0.12 }
+                    a: (if is_focus {
+                        if dark { 0.24 } else { 0.13 }
                     } else if dark {
                         0.10
                     } else {
                         0.06
-                    },
+                    }) * dim,
                     ..ag_hsla
                 },
             );
-            // Crisp pin-port dot where spline meets the pill bottom
             paint_disc(
                 window,
                 g.agent_x(i),
                 g.agent_y(i),
-                2.2,
+                2.3,
                 Hsla {
-                    a: if is_active { 0.95 } else { 0.78 },
+                    a: (if is_focus { 0.96 } else { 0.78 }) * dim,
                     ..ag_hsla
                 },
             );
         }
     }
 
-    // 6. Quiet rising ambient distillation motes (only when live)
+    // 6. Quiet rising ambient distillation motes (strictly integer loop speeds)
     if animate_live {
-        paint_ambient_motes(&g, model, &orb_positions, t, dark, window);
+        paint_ambient_motes(&g, model, &orb_positions, &l2_bars, t, dark, window);
     }
 
     // 7. Luminous L1 Constellation Orbs (4-step feathered glow + breathing ring on focus)
     let orb_glow_scale = if dark { 1.0 } else { 0.62 };
     for (i, orb) in model.l1_orbs.iter().enumerate() {
         let (ox, oy) = orb_positions[i];
-        let is_focus = active_orb_idx == Some(i) && matches!(active_tier, Some(1 | 2));
-        let r = if is_focus { orb.radius + 1.4 } else { orb.radius };
+        let is_focus = focus_orb.get(i).copied().unwrap_or(false);
+        let dim = if dim_unfocused && !is_focus { 0.42 } else { 1.0 };
+        let r = if is_focus { orb.radius + 1.5 } else { orb.radius };
         let orb_hsla = Hsla::from(rgb(orb.color));
 
-        // Smooth feathered radial halo (zero flat sticker rings)
         if is_focus {
-            for (mul, a) in [(3.4, 0.055), (2.4, 0.10), (1.75, 0.17), (1.3, 0.28)] {
+            for (mul, a) in [(3.5, 0.06), (2.45, 0.11), (1.8, 0.18), (1.3, 0.30)] {
                 paint_disc(
                     window,
                     ox,
@@ -1541,8 +2282,8 @@ fn paint_constellation_scene(
             }
             if animate_live {
                 let pr = (t * 2.0) % 1.0;
-                let ring_r = r * (1.8 + 0.7 * ease_out_expo(pr));
-                let ring_a = (1.0 - pr).powi(2) * if dark { 0.42 } else { 0.28 };
+                let ring_r = r * (1.85 + 0.7 * ease_out_expo(pr));
+                let ring_a = (1.0 - pr).powi(2) * if dark { 0.45 } else { 0.30 };
                 window.paint_quad(
                     outline(
                         Bounds::centered_at(
@@ -1556,7 +2297,24 @@ fn paint_constellation_scene(
                         BorderStyle::Solid,
                     )
                     .corner_radii(px(ring_r))
-                    .border_widths(px(1.2)),
+                    .border_widths(px(1.25)),
+                );
+            } else {
+                let ring_r = r * 1.9;
+                window.paint_quad(
+                    outline(
+                        Bounds::centered_at(
+                            point(px(ox), px(oy)),
+                            size(px(ring_r * 2.0), px(ring_r * 2.0)),
+                        ),
+                        Hsla {
+                            a: if dark { 0.50 } else { 0.38 },
+                            ..orb_hsla
+                        },
+                        BorderStyle::Solid,
+                    )
+                    .corner_radii(px(ring_r))
+                    .border_widths(px(1.3)),
                 );
             }
         } else {
@@ -1567,137 +2325,162 @@ fn paint_constellation_scene(
                     oy,
                     r * mul,
                     Hsla {
-                        a: a * orb_glow_scale,
+                        a: a * orb_glow_scale * dim,
                         ..orb_hsla
                     },
                 );
             }
         }
-        // Core body
         paint_disc(
             window,
             ox,
             oy,
             r,
             Hsla {
-                a: if dark { 0.94 } else { 0.88 },
+                a: (if dark { 0.94 } else { 0.88 }) * dim,
                 ..orb_hsla
             },
         );
-        // Crisp rim
         window.paint_quad(
             outline(
                 Bounds::centered_at(point(px(ox), px(oy)), size(px(r * 2.0), px(r * 2.0))),
                 Hsla {
-                    a: if is_focus { 0.95 } else { 0.55 },
+                    a: (if is_focus { 0.95 } else { 0.55 }) * dim,
                     ..Hsla::from(rgb(p.pulse_core))
                 },
                 BorderStyle::Solid,
             )
             .corner_radii(px(r))
-            .border_widths(px(if is_focus { 1.4 } else { 0.9 })),
+            .border_widths(px(if is_focus { 1.45 } else { 0.9 })),
         );
-        // Specular highlight dot (top-left)
         paint_disc(
             window,
             ox - r * 0.30,
             oy - r * 0.30,
             (r * 0.26).max(1.3),
             Hsla {
-                a: if dark { 0.72 } else { 0.82 },
+                a: (if dark { 0.72 } else { 0.82 }) * dim,
                 ..Hsla::from(rgb(p.pulse_core))
             },
         );
     }
 
-    // 8. Center Hub — painted wholly in canvas at exact (g.cx, g.hub_y) (ZERO flexbox drift!)
-    paint_center_hub(&g, model, t, animate_live, dark, window);
+    // 8. Center Hub — painted wholly in canvas at exact (g.cx, g.hub_y)
+    paint_center_hub(&g, model, t, animate_live, hub_boost, dark, window);
 
-    // 9. Active Bidirectional Optical Comet Pulse (above conduits & orbs, behind nothing)
-    paint_active_signal_pulse(&g, model, &orb_positions, t, animate_live, window);
+    // 9. Active Bidirectional Optical Comet Pulse (only muted slightly when inspecting another target)
+    paint_active_signal_pulse(&g, model, &orb_positions, &l2_bars, t, animate_live, window);
 
-    // Re-stamp the crisp M mark on top of any passing comet segment so the logo stays razor-sharp
+    // Re-stamp crisp M mark on top of passing comet segments so the logo stays razor-sharp
     paint_brand_mark_at(window, g.cx, g.hub_y, 34.0);
 }
 
 fn paint_l2_spectrum(
     g: &StageGeom,
     model: &FlowModel,
-    t: f32,
-    animate_live: bool,
+    bars: &[L2BarGeom],
+    emphasize_all: bool,
+    dim_unfocused: bool,
     dark: bool,
     window: &mut Window,
 ) {
-    let span_w = (g.w - 20.0).max(100.0);
-    let slot_w = span_w / L2_BAR_COUNT as f32;
-    let bar_w = (slot_w * 0.56).clamp(3.0, 9.0);
     let p = pal();
 
-    let fallback = [
-        agent_accent_color("claude", dark),
-        agent_accent_color("codex", dark),
-        agent_accent_color("antigravity", dark),
-        agent_accent_color("opencode", dark),
-        agent_accent_color("dsh", dark),
-    ];
+    // Soft continuous horizon wave glow strip unifying all 52 bars into one calm band
+    let glow_h = g.layout.l2_max_bar_h * 0.72;
+    let glow_base_a = if emphasize_all { 0.11 } else if dark { 0.055 } else { 0.04 };
+    window.paint_quad(
+        fill(
+            Bounds::new(
+                point(px(g.ox + 8.0), px(g.oy + g.h - glow_h)),
+                size(px((g.w - 16.0).max(40.0)), px(glow_h)),
+            ),
+            Hsla {
+                a: glow_base_a,
+                ..Hsla::from(rgb(p.ochre))
+            },
+        )
+        .corner_radii(Corners {
+            top_left: px(18.0),
+            top_right: px(18.0),
+            bottom_left: px(0.0),
+            bottom_right: px(0.0),
+        }),
+    );
 
-    for i in 0..L2_BAR_COUNT {
-        let col_hex = if model.l2_slices.is_empty() {
-            fallback[i % fallback.len()]
+    for bar in bars {
+        let x_left = bar.cx - bar.bar_w * 0.5;
+        let dim = if dim_unfocused && !bar.highlighted {
+            0.42
         } else {
-            model.l2_slices[i % model.l2_slices.len()].color
+            1.0
         };
-        let motion = if animate_live { t * TAU } else { 0.0 };
-        let w1 = (i as f32 * 0.29 + motion).sin();
-        let w2 = (i as f32 * 0.14 - motion * 0.7).cos();
-        let emphasis = if i % 5 == 0 { 8.0 } else { 0.0 };
-        let max_h = g.layout.l2_max_bar_h;
-        let bar_h = (max_h * 0.44 + w1 * max_h * 0.22 + w2 * max_h * 0.15 + emphasis)
-            .clamp(10.0, max_h);
-
-        let x_left = g.ox + 10.0 + i as f32 * slot_w + (slot_w - bar_w) * 0.5;
-        let y_top = g.oy + g.h - bar_h + 2.0;
-
-        let bar_alpha = if model.l2_sessions > 0 {
-            if dark { 0.42 } else { 0.34 }
+        let bar_alpha = (if model.l2_sessions > 0 {
+            if bar.highlighted || emphasize_all {
+                if dark { 0.66 } else { 0.56 }
+            } else if dark {
+                0.42
+            } else {
+                0.34
+            }
         } else if dark {
             0.18
         } else {
             0.16
-        };
-        let bar_hsla = Hsla::from(rgb(col_hex));
+        }) * dim;
+        let bar_hsla = Hsla::from(rgb(bar.color));
         window.paint_quad(
             fill(
-                Bounds::new(point(px(x_left), px(y_top)), size(px(bar_w), px(bar_h))),
+                Bounds::new(point(px(x_left), px(bar.top_y)), size(px(bar.bar_w), px(bar.bar_h))),
                 Hsla {
                     a: bar_alpha,
                     ..bar_hsla
                 },
             )
             .corner_radii(Corners {
-                top_left: px(bar_w * 0.5),
-                top_right: px(bar_w * 0.5),
+                top_left: px(bar.bar_w * 0.5),
+                top_right: px(bar.bar_w * 0.5),
                 bottom_left: px(0.0),
                 bottom_right: px(0.0),
             }),
         );
+        // Subtle vertical luminous core on highlighted bars
+        if (bar.highlighted || emphasize_all) && bar.bar_w >= 3.0 {
+            let core_w = (bar.bar_w * 0.36).max(1.2);
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(px(bar.cx - core_w * 0.5), px(bar.top_y + 2.0)),
+                    size(px(core_w), px((bar.bar_h - 4.0).max(2.0))),
+                ),
+                Hsla {
+                    a: if dark { 0.28 } else { 0.22 },
+                    ..Hsla::from(rgb(p.pulse_core))
+                },
+            ));
+        }
         // Subtle brighter luminous cap strip across the top of each bar
-        let cap_h = 2.5_f32.min(bar_h);
+        let cap_h = 2.5_f32.min(bar.bar_h);
         window.paint_quad(
             fill(
-                Bounds::new(point(px(x_left), px(y_top)), size(px(bar_w), px(cap_h))),
+                Bounds::new(point(px(x_left), px(bar.top_y)), size(px(bar.bar_w), px(cap_h))),
                 Hsla {
-                    a: if model.l2_sessions > 0 {
-                        if dark { 0.82 } else { 0.68 }
+                    a: (if model.l2_sessions > 0 {
+                        if bar.highlighted || emphasize_all {
+                            0.95
+                        } else if dark {
+                            0.82
+                        } else {
+                            0.68
+                        }
                     } else {
                         0.32
-                    },
+                    }) * dim,
                     ..bar_hsla
                 },
             )
             .corner_radii(Corners {
-                top_left: px(bar_w * 0.5),
-                top_right: px(bar_w * 0.5),
+                top_left: px(bar.bar_w * 0.5),
+                top_right: px(bar.bar_w * 0.5),
                 bottom_left: px(0.0),
                 bottom_right: px(0.0),
             }),
@@ -1722,6 +2505,7 @@ fn paint_center_hub(
     model: &FlowModel,
     t: f32,
     animate_live: bool,
+    hub_boost: bool,
     dark: bool,
     window: &mut Window,
 ) {
@@ -1734,7 +2518,6 @@ fn paint_center_hub(
         0.35
     };
 
-    // Staggered dual-wave concentric ripple when an active signal transits the Hub
     if let Some(sig) = model.signal.as_ref() {
         let accent = Hsla::from(rgb(if sig.hit || sig.is_write {
             sig.color
@@ -1794,9 +2577,16 @@ fn paint_center_hub(
     }
 
     // Complete symmetrical hairline outer ring + 4 cardinal tick notches
-    let ring_col = Hsla {
-        a: if dark { 0.28 } else { 0.22 },
-        ..Hsla::from(rgb(p.border_strong))
+    let ring_col = if hub_boost {
+        Hsla {
+            a: if dark { 0.62 } else { 0.54 },
+            ..indigo
+        }
+    } else {
+        Hsla {
+            a: if dark { 0.28 } else { 0.22 },
+            ..Hsla::from(rgb(p.border_strong))
+        }
     };
     window.paint_quad(
         outline(
@@ -1808,10 +2598,16 @@ fn paint_center_hub(
             BorderStyle::Solid,
         )
         .corner_radii(px(ring_r))
-        .border_widths(px(1.3)),
+        .border_widths(px(if hub_boost { 1.65 } else { 1.3 })),
     );
     let tick_col = Hsla {
-        a: if dark { 0.48 } else { 0.42 },
+        a: if hub_boost {
+            if dark { 0.78 } else { 0.68 }
+        } else if dark {
+            0.48
+        } else {
+            0.42
+        },
         ..indigo
     };
     for k in 0..4 {
@@ -1832,7 +2628,6 @@ fn paint_center_hub(
         }
     }
 
-    // Subtle rotating 26° specular glint gliding calmly around the ring perimeter
     if animate_live {
         let start_ang = -FRAC_PI_2 + t * TAU;
         let span_rad = 26.0_f32.to_radians();
@@ -1861,26 +2656,31 @@ fn paint_center_hub(
         }
     }
 
-    // 45° translucent frosted glass rounded diamond frame centered strictly at (g.cx, g.hub_y)
+    // 45° translucent frosted glass rounded diamond centered strictly at (g.cx, g.hub_y)
     let diamond = rotated_diamond_pts(g.cx, g.hub_y, g.layout.diamond_half, 7.0);
     fill_poly(
         window,
         &diamond,
         Hsla {
-            a: if dark { 0.24 } else { 0.14 },
+            a: if hub_boost {
+                if dark { 0.34 } else { 0.22 }
+            } else if dark {
+                0.24
+            } else {
+                0.14
+            },
             ..indigo
         },
     );
     stroke_poly(
         window,
         &diamond,
-        1.5,
+        if hub_boost { 1.85 } else { 1.5 },
         Hsla {
-            a: if dark { 0.82 } else { 0.68 },
+            a: if hub_boost { 0.94 } else if dark { 0.82 } else { 0.68 },
             ..Hsla::from(rgb(if dark { p.indigo_active } else { p.indigo }))
         },
     );
-    // Top-left white specular rim highlight along the upper-left bevel of the diamond
     if diamond.len() >= 28 {
         let mut spec_pb = PathBuilder::stroke(px(1.25));
         spec_pb.move_to(point(px(diamond[17].0), px(diamond[17].1)));
@@ -1891,7 +2691,7 @@ fn paint_center_hub(
             window.paint_path(
                 path,
                 Hsla {
-                    a: if dark { 0.50 } else { 0.78 },
+                    a: if dark { 0.56 } else { 0.82 },
                     ..Hsla::from(rgb(p.pulse_core))
                 },
             );
@@ -1903,19 +2703,21 @@ fn paint_ambient_motes(
     g: &StageGeom,
     model: &FlowModel,
     orb_positions: &[(f32, f32)],
+    l2_bars: &[L2BarGeom],
     t: f32,
     dark: bool,
     window: &mut Window,
 ) {
     let n = model.l1_orbs.len().max(1);
-    // 5 softly rising L2 -> L1 motes
+    // 5 softly rising L2 -> L1 motes anchored onto exact bar tops (`1.0x` loop speed)
     for m in 0..5usize {
         let oi = (m * 2) % n;
         let orb = &model.l1_orbs[oi];
         let pos = orb_positions[oi];
+        let bar = l2_bars[orb.l2_bar_idx.min(l2_bars.len() - 1)];
         let local_t = (t + m as f32 * 0.20) % 1.0;
         let u = ease_in_out_cubic(local_t);
-        let pt = g.orb_to_l2(orb, pos).reversed().eval(u);
+        let pt = g.orb_to_l2(pos, (bar.cx, bar.top_y)).reversed().eval(u);
         let fade = (local_t * PI).sin().max(0.0);
         paint_disc(
             window,
@@ -1938,11 +2740,11 @@ fn paint_ambient_motes(
             },
         );
     }
-    // 3 calmly gliding L1 -> Hub motes
+    // 3 calmly gliding L1 -> Hub motes (`1.0x` loop speed — zero backward jump on wrap)
     for m in 0..3usize {
         let oi = (m * 4 + 1) % n;
         let pos = orb_positions[oi];
-        let local_t = (t * 0.85 + m as f32 * 0.33) % 1.0;
+        let local_t = (t + m as f32 * 0.33333334) % 1.0;
         let u = ease_in_out_cubic(local_t);
         let pt = g.hub_to_orb(pos).reversed().eval(u);
         let fade = (local_t * PI).sin().max(0.0);
@@ -1974,14 +2776,14 @@ fn paint_ambient_motes(
 fn eval_signal_point(
     g: &StageGeom,
     sig: &ActiveSignal,
-    orb: &L1Orb,
     orb_pos: (f32, f32),
+    l2_anchor: (f32, f32),
     u: f32,
 ) -> (f32, f32) {
     let u = u.clamp(0.0, 1.0);
     let top_down = g.agent_to_hub(sig.agent_idx);
     let hub_orb = g.hub_to_orb(orb_pos);
-    let orb_l2 = g.orb_to_l2(orb, orb_pos);
+    let orb_l2 = g.orb_to_l2(orb_pos, l2_anchor);
 
     match (sig.is_write, sig.tier_idx) {
         // Write -> L0: Agent -> Hub
@@ -2004,7 +2806,7 @@ fn eval_signal_point(
                 top_down.reversed().eval((u - 0.5) * 2.0)
             }
         }
-        // Write -> L2: Agent -> Hub -> Orb -> L2 bar
+        // Write -> L2: Agent -> Hub -> Orb -> L2 bar top socket
         (true, _) => {
             if u < 0.34 {
                 top_down.eval(u / 0.34)
@@ -2014,7 +2816,7 @@ fn eval_signal_point(
                 orb_l2.eval((u - 0.67) / 0.33)
             }
         }
-        // Read <- L2: L2 bar -> Orb -> Hub -> Agent
+        // Read <- L2: L2 bar top socket -> Orb -> Hub -> Agent
         (false, _) => {
             if u < 0.33 {
                 orb_l2.reversed().eval(u / 0.33)
@@ -2031,6 +2833,7 @@ fn paint_active_signal_pulse(
     g: &StageGeom,
     model: &FlowModel,
     orb_positions: &[(f32, f32)],
+    l2_bars: &[L2BarGeom],
     t: f32,
     animate_live: bool,
     window: &mut Window,
@@ -2042,6 +2845,8 @@ fn paint_active_signal_pulse(
         return;
     };
     let orb_pos = orb_positions[sig.orb_idx];
+    let bar = l2_bars[orb.l2_bar_idx.min(l2_bars.len() - 1)];
+    let l2_anchor = (bar.cx, bar.top_y);
     let p = pal();
 
     let raw_travel = if animate_live {
@@ -2087,8 +2892,8 @@ fn paint_active_signal_pulse(
         }
         let u0 = ease_in_out_cubic(s0);
         let u1 = ease_in_out_cubic(s1);
-        let p0 = eval_signal_point(g, sig, orb, orb_pos, u0);
-        let p1 = eval_signal_point(g, sig, orb, orb_pos, u1);
+        let p0 = eval_signal_point(g, sig, orb_pos, l2_anchor, u0);
+        let p1 = eval_signal_point(g, sig, orb_pos, l2_anchor, u1);
         let seg_col = Hsla::from(rgb(leg_color(u0)));
         let frac = 1.0 - i as f32 / STEPS as f32;
         let mut pb = PathBuilder::stroke(px(1.2 + frac * 2.4));
@@ -2105,7 +2910,7 @@ fn paint_active_signal_pulse(
         }
     }
 
-    let head = eval_signal_point(g, sig, orb, orb_pos, u_head);
+    let head = eval_signal_point(g, sig, orb_pos, l2_anchor, u_head);
     let accent = Hsla::from(rgb(leg_color(u_head)));
     paint_disc(
         window,
@@ -2426,8 +3231,8 @@ fn render_recent_ticker(
 mod tests {
     use super::{
         build_l1_orbs, ease_in_out_cubic, eval_signal_point, format_compact_count,
-        format_int_commas, hub_ripple_progress, normalize_agent_id, ActiveSignal, CubicCurve,
-        StageGeom, StageLayout,
+        format_int_commas, hub_ripple_progress, l2_bar_height, normalize_agent_id, ActiveSignal,
+        CubicCurve, StageGeom, StageLayout, L2_BAR_COUNT,
     };
     use gpui_kit::{point, px, size, Bounds};
 
@@ -2437,12 +3242,10 @@ mod tests {
         let bounds = Bounds::new(point(px(10.0), px(20.0)), size(px(1000.0), px(336.0)));
         let g = StageGeom::from_bounds(bounds, layout);
 
-        // Middle column (`idx = 2`) must sit dead-center on `g.cx`.
         assert!((g.agent_x(2) - g.cx).abs() < 1e-4);
         assert!((g.agent_x(0) + g.agent_x(4) - 2.0 * g.cx).abs() < 1e-3);
         assert!((g.agent_x(1) + g.agent_x(3) - 2.0 * g.cx).abs() < 1e-3);
 
-        // Arch curves smoothly upward toward center AGY apex.
         assert!(layout.arch_drop_y(0) > layout.arch_drop_y(1));
         assert!(layout.arch_drop_y(1) > layout.arch_drop_y(2));
         assert_eq!(layout.arch_drop_y(0), layout.arch_drop_y(4));
@@ -2451,7 +3254,7 @@ mod tests {
 
     #[test]
     fn l1_orbs_stay_inside_safe_center_band() {
-        let orbs = build_l1_orbs(4, 4, 4, true);
+        let orbs = build_l1_orbs(&[], 4, 4, 4, true);
         assert_eq!(orbs.len(), 12);
         for orb in &orbs {
             assert!(
@@ -2464,6 +3267,11 @@ mod tests {
                 "orb dy {} outside vertical band",
                 orb.dy
             );
+            assert!(
+                (7..=44).contains(&orb.l2_bar_idx),
+                "orb l2_bar_idx {} outside safe bar band",
+                orb.l2_bar_idx
+            );
         }
     }
 
@@ -2472,11 +3280,11 @@ mod tests {
         let layout = StageLayout::new(false);
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(900.0), px(336.0)));
         let g = StageGeom::from_bounds(bounds, layout);
-        let orbs = build_l1_orbs(4, 4, 4, false);
+        let orbs = build_l1_orbs(&[], 4, 4, 4, false);
         let orb = &orbs[1];
         let orb_pos = g.orb_pos(orb, 0.0, false);
+        let l2_anchor = (312.0, 298.0);
 
-        // Write -> L1: starts at Agent, ends at L1 orb.
         let write_sig = ActiveSignal {
             agent_idx: 0,
             tier_idx: 1,
@@ -2486,21 +3294,50 @@ mod tests {
             color: 0,
             pill_text: String::new(),
         };
-        let ws = eval_signal_point(&g, &write_sig, orb, orb_pos, 0.0);
-        let we = eval_signal_point(&g, &write_sig, orb, orb_pos, 1.0);
+        let ws = eval_signal_point(&g, &write_sig, orb_pos, l2_anchor, 0.0);
+        let we = eval_signal_point(&g, &write_sig, orb_pos, l2_anchor, 1.0);
         assert!((ws.0 - g.agent_x(0)).abs() < 1e-3 && (ws.1 - g.agent_y(0)).abs() < 1e-3);
         assert!((we.0 - orb_pos.0).abs() < 1e-3 && (we.1 - orb_pos.1).abs() < 1e-3);
 
-        // Read <- L1: starts at L1 orb, ends at Agent.
-        let read_sig = ActiveSignal {
+        let read_l2_sig = ActiveSignal {
+            tier_idx: 2,
             is_write: false,
             hit: true,
             ..write_sig
         };
-        let rs = eval_signal_point(&g, &read_sig, orb, orb_pos, 0.0);
-        let re = eval_signal_point(&g, &read_sig, orb, orb_pos, 1.0);
-        assert!((rs.0 - orb_pos.0).abs() < 1e-3 && (rs.1 - orb_pos.1).abs() < 1e-3);
+        let rs = eval_signal_point(&g, &read_l2_sig, orb_pos, l2_anchor, 0.0);
+        let re = eval_signal_point(&g, &read_l2_sig, orb_pos, l2_anchor, 1.0);
+        assert!((rs.0 - l2_anchor.0).abs() < 1e-3 && (rs.1 - l2_anchor.1).abs() < 1e-3);
         assert!((re.0 - g.agent_x(0)).abs() < 1e-3 && (re.1 - g.agent_y(0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn periodic_loop_continuity_zero_seam() {
+        let layout = StageLayout::new(false);
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1024.0), px(336.0)));
+        let g = StageGeom::from_bounds(bounds, layout);
+        let orbs = build_l1_orbs(&[], 4, 4, 4, true);
+
+        for orb in &orbs {
+            let p0 = g.orb_pos(orb, 0.0, true);
+            let p1 = g.orb_pos(orb, 1.0, true);
+            assert!(
+                (p0.0 - p1.0).abs() < 1e-4 && (p0.1 - p1.1).abs() < 1e-4,
+                "orb wrap discontinuity: {p0:?} vs {p1:?}"
+            );
+            let bar_top = (320.0, 294.0);
+            let end = g.orb_to_l2(p0, bar_top).eval(1.0);
+            assert!((end.0 - bar_top.0).abs() < 1e-4 && (end.1 - bar_top.1).abs() < 1e-4);
+        }
+
+        for idx in 0..L2_BAR_COUNT {
+            let h0 = l2_bar_height(idx, layout.l2_max_bar_h, 0.0, true, 0.0);
+            let h1 = l2_bar_height(idx, layout.l2_max_bar_h, 1.0, true, 0.0);
+            assert!(
+                (h0 - h1).abs() < 1e-4,
+                "L2 bar {idx} wrap discontinuity: {h0} vs {h1}"
+            );
+        }
     }
 
     #[test]

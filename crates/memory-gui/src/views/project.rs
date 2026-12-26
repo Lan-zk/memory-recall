@@ -17,10 +17,10 @@ use memory_core::{truncate_chars, ConflictResolution, MemoryRecord};
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    auto_run_strip_text, format_native_agent_breakdown, merge_projects_with_custom,
-    native_kind_label, native_kind_tone, organize_run_can_rollback, pick_ambient_auto_run,
-    remind_pending_for, short_date, short_hhmm, short_origin_path, ActiveView, CacheDrillLevel,
-    CacheScope, ProjectTab, ReviewScope,
+    auto_run_strip_text, format_native_agent_breakdown, l0_budget_health,
+    merge_projects_with_custom, native_kind_label, native_kind_tone, organize_run_can_rollback,
+    pick_ambient_auto_run, remind_pending_for, short_date, short_hhmm, short_origin_path,
+    ActiveView, CacheDrillLevel, CacheScope, ProjectTab, ReviewScope,
 };
 use crate::theme::{
     action_btn, agent_chip, agent_short_name, card_surface, code_well, ease_out_expo,
@@ -286,6 +286,7 @@ pub fn render_project_view(
         .h(px(56.))
         .flex_shrink_0()
         .px(px(18.))
+        .rounded_t(px(11.))
         .bg(rgb(pal().bg_soft))
         .border_b_1()
         .border_color(rgb(pal().border))
@@ -467,7 +468,6 @@ fn render_strata_landing(
         .iter()
         .map(|m| m.token_estimate.max(0) as usize)
         .sum();
-    let l0_pct = ((l0_tokens as f32 / budget as f32) * 100.0).round() as u32;
     let l0_budget_ratio = (l0_tokens as f32 / budget as f32).clamp(0.0, 1.0);
 
     let max_l0_tok = l0_recs
@@ -580,7 +580,7 @@ fn render_strata_landing(
     let ochre_vis = if dark { palette.ochre } else { palette.ochre_border };
     let sky_vis = palette.bar_palette[2];
 
-    let l0_visual = render_l0_inline_meter(l0_budget_ratio, l0_pct, dark).into_any_element();
+    let l0_visual = render_l0_health_badge(l0_tokens, budget).into_any_element();
     let l1_visual = render_inline_stacked_bar(
         &[
             (dec_cnt as f32, palette.indigo),
@@ -601,7 +601,7 @@ fn render_strata_landing(
         format!("{} 份简报", l0_recs.len()),
         l0_visual,
         format!(
-            "~{} / {} tok",
+            "开场占用 ~{} / {} tok",
             format_commas(l0_tokens as i64),
             format_commas(budget as i64)
         ),
@@ -825,7 +825,6 @@ fn render_strata_landing(
             &l1_recs,
             l0_tokens,
             budget,
-            l0_pct,
             l1_total,
             compact,
             cx,
@@ -839,13 +838,13 @@ fn render_cache_snapshot_deck(
     l0_recs: &[&MemoryRecord],
     l1_recs: &[&MemoryRecord],
     l0_tokens: usize,
-    _budget: usize,
-    l0_pct: u32,
+    budget: usize,
     l1_total: usize,
     compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let p = pal();
+    let (l0_short_health, _, _) = l0_budget_health(l0_tokens, budget);
 
     // --- Left Card: L0 开场直载预览 (SingleProject) OR 项目缓存覆盖排行 (AllProjects) ---
     let left_card: Div = match app.cache_scope {
@@ -889,7 +888,7 @@ fn render_cache_snapshot_deck(
                                         .child("L0 开场直载预览"),
                                 )
                                 .child(mono_pill(format!(
-                                    "{} · {l0_pct}%",
+                                    "{} · {l0_short_health}",
                                     format_short_tok(l0_tokens)
                                 ))),
                         )
@@ -1358,52 +1357,39 @@ fn render_funnel_pill(
         )
 }
 
-fn render_l0_inline_meter(ratio: f32, pct: u32, dark: bool) -> impl IntoElement {
-    let p = pal();
-    let track_col = Hsla {
-        a: if dark { 0.12 } else { 0.08 },
-        ..Hsla::from(rgb(p.ink_focal))
-    };
-    let fill_hex = if pct > 85 {
-        p.rose
-    } else if pct >= 65 {
-        if dark { p.ochre } else { p.ochre_border }
-    } else if pct <= 50 {
-        p.ok_dot
-    } else {
-        p.indigo
-    };
-    let fill_w = if pct == 0 {
-        0.0
-    } else {
-        ratio.clamp(0.05, 1.0)
+fn render_l0_health_badge(tokens: usize, budget: usize) -> impl IntoElement {
+    let (_short, full, tone) = l0_budget_health(tokens, budget);
+    let (bg, fg, brd) = tone.colors();
+    let dot_col = match tone {
+        PillTone::Ok => pal().ok_dot,
+        PillTone::Ochre => {
+            if is_dark_mode() {
+                pal().ochre
+            } else {
+                pal().ochre_border
+            }
+        }
+        PillTone::Rose => pal().rose,
+        _ => pal().dot_idle,
     };
     h_flex()
         .items_center()
-        .gap(px(7.))
+        .gap(px(5.))
+        .px(px(9.))
+        .py(px(3.))
+        .rounded_full()
+        .bg(rgb(bg))
+        .border_1()
+        .border_color(rgb(brd))
         .flex_shrink_0()
+        .child(status_dot(dot_col))
         .child(
             div()
-                .w(px(116.))
-                .h(px(7.))
-                .rounded_full()
-                .bg(track_col)
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(fill_w))
-                        .rounded_full()
-                        .bg(rgb(fill_hex)),
-                ),
-        )
-        .child(
-            div()
-                .font_family(MONO_FONT)
-                .text_size(px(FONT_MONO_META))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(if pct > 85 { p.rose } else { p.ink_2 }))
-                .child(format!("{pct}%")),
+                .text_size(px(FONT_CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(fg))
+                .whitespace_nowrap()
+                .child(full),
         )
 }
 
@@ -1765,10 +1751,11 @@ fn render_l0_drill_view(
         .map(|m| m.project.clone())
         .collect();
 
+    let (l0_short_health, _, _) = l0_budget_health(total_tok, budget);
     let breadcrumb = render_drill_breadcrumb(
         app,
         format!(
-            "当前项目：{} · 开场预算 {total_tok} / {budget} tok ({usage_pct}%)",
+            "当前项目：{} · 开场占用 ~{total_tok} / {budget} tok · {l0_short_health}",
             if app.active_project.is_empty() {
                 "未选择"
             } else {
@@ -1778,7 +1765,7 @@ fn render_l0_drill_view(
         cx,
     );
 
-    // Budget Meter Card
+    // Context Footprint Guard Card
     let meter_card = card_surface()
         .p(px(14.))
         .gap(px(8.))
@@ -1798,9 +1785,9 @@ fn render_l0_drill_view(
                                 .text_size(px(FONT_CARD_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(pal().ink_focal))
-                                .child("开场热缓存预算"),
+                                .child("开场上下文占用"),
                         )
-                        .child(mono_pill(format!("{total_tok} / {budget} tok · {usage_pct}%"))),
+                        .child(mono_pill(format!("~{total_tok} / {budget} tok · {l0_short_health}"))),
                 )
                 .child(
                     h_flex()
@@ -1853,7 +1840,7 @@ fn render_l0_drill_view(
                 .text_size(px(FONT_MONO_META))
                 .text_color(rgb(quota_text_color))
                 .child(format!(
-                    "项目简报 ~{brief_tok} tok · 自载卡片 {} 条 (~{card_tok} tok) · 全局偏好 ~{global_tok} tok",
+                    "开场占用越轻越省上下文 · 上限 {budget} tok（简报 ~{brief_tok} · 自载卡片 {} 条 ~{card_tok} · 全局偏好 ~{global_tok}）",
                     loaded_cards.len()
                 )),
         );

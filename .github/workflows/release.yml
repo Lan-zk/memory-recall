@@ -16,38 +16,29 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CNB_REPOSITORY: "waitforit-lan/memory-recall"
 
 jobs:
   build-macos:
-    name: Build macOS (${{ matrix.arch }})
-    runs-on: macos-15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-            run_tests: true
-          - arch: x86_64
-            target: x86_64-apple-darwin
-            run_tests: false
+    name: Build macOS (arm64 + x86_64)
+    # Single macos-14 job avoids dual macos-15 runner starvation on hosted plans.
+    runs-on: macos-14
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Rust 1.101.0
+      - name: Install Rust 1.101.0 (arm64 + x86_64 targets)
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.101.0'
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: macos-${{ matrix.arch }}
+          shared-key: macos-both
 
       - name: Run workspace tests
-        if: matrix.run_tests
         run: cargo test --workspace
 
       - name: Resolve release version
@@ -65,22 +56,32 @@ jobs:
           fi
           echo "value=${VER#v}" >> "$GITHUB_OUTPUT"
 
-      - name: Build & package macOS (.app, .dmg, .tar.gz)
+      - name: Build & package macOS arm64 (.app, .dmg, .tar.gz)
         shell: bash
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
-          bash packaging/macos/build-macos.sh --arch "${{ matrix.arch }}" --version "${{ steps.version.outputs.value }}"
+          bash packaging/macos/build-macos.sh --arch arm64 --version "${{ steps.version.outputs.value }}"
+
+      - name: Build & package macOS x86_64 (.app, .dmg, .tar.gz)
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          bash packaging/macos/build-macos.sh --arch x86_64 --version "${{ steps.version.outputs.value }}"
 
       - name: Upload macOS release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: macos-${{ matrix.arch }}
+          name: macos-all
           if-no-files-found: error
           path: |
-            dist/Memory-Recall-*-macos-${{ matrix.arch }}.dmg
-            dist/Memory-Recall-*-macos-${{ matrix.arch }}.tar.gz
-            dist/SHA256SUMS-macos-${{ matrix.arch }}.txt
+            dist/Memory-Recall-*-macos-arm64.dmg
+            dist/Memory-Recall-*-macos-arm64.tar.gz
+            dist/SHA256SUMS-macos-arm64.txt
+            dist/Memory-Recall-*-macos-x86_64.dmg
+            dist/Memory-Recall-*-macos-x86_64.tar.gz
+            dist/SHA256SUMS-macos-x86_64.txt
 
   build-windows:
     name: Build Windows (x86_64 Setup + Portable)
@@ -214,15 +215,20 @@ jobs:
             dist/SHA256SUMS-linux-x86_64.txt
 
   release:
-    name: Publish GitHub Release
+    name: Publish GitHub Release & Mirror to CNB
     needs: [build-macos, build-windows, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Checkout (for CHANGELOG.md)
+      - name: Checkout (for CHANGELOG.md & sync script)
         uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Download release artifacts
         uses: actions/download-artifact@v4
@@ -240,15 +246,17 @@ jobs:
           cat SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
 
-      - name: Build release notes
+      - name: Build release notes & latest.json manifest
         shell: bash
         env:
           TAG: ${{ github.ref_name }}
+          CNB_REPO: ${{ env.CNB_REPOSITORY }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
           VER="${TAG#v}"
-          python3 - "$VER" <<'PY'
-          import pathlib, re, sys, textwrap
-          ver = sys.argv[1]
+          python3 - "$VER" "$TAG" "$CNB_REPO" "$COMMIT_SHA" <<'PY'
+          import datetime, json, pathlib, re, sys, textwrap
+          ver, tag, cnb_repo, sha = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
           notes = []
           cl = pathlib.Path("CHANGELOG.md")
           if cl.is_file():
@@ -267,11 +275,45 @@ jobs:
           | Windows (`x86_64`) | `Memory-Recall-{ver}-windows-x86_64-setup.exe` | `Memory-Recall-{ver}-windows-x86_64-portable.zip` |
           | Linux (`x86_64`) | `Memory-Recall-{ver}-linux-x86_64.deb` | `Memory-Recall-{ver}-linux-x86_64.tar.gz` |
 
-          > 校验文件：`SHA256SUMS.txt` · 应用内更新会自动下载对应平台安装包并校验 SHA-256。
+          > 国内镜像下载（CNB）：https://cnb.cool/{cnb_repo}/-/releases/tag/{tag}
+          > 校验文件：`SHA256SUMS.txt` · 应用内更新优先走 CNB 镜像并自动回退 GitHub，校验 SHA-256。
           > macOS 首次打开未公证版本如提示无法验证，可执行：`xattr -cr "/Applications/Memory Recall.app"`
           """).strip()
           notes.append(table)
-          pathlib.Path("release-body.md").write_text("\n\n".join(notes).strip() + "\n", encoding="utf-8")
+          body = "\n\n".join(notes).strip() + "\n"
+          pathlib.Path("release-body.md").write_text(body, encoding="utf-8")
+
+          assets_dir = pathlib.Path("release-assets")
+          assets = [
+              {"name": p.name, "size": p.stat().st_size}
+              for p in sorted(assets_dir.iterdir())
+              if p.is_file() and p.name != "latest.json"
+          ]
+          now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          manifest = {
+              "version": ver,
+              "tag_name": tag,
+              "name": f"Memory Recall {tag}",
+              "body": body,
+              "published_at": now_iso,
+              "assets": assets,
+          }
+          (assets_dir / "latest.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+          )
+
+          gh_rel = {
+              "tagName": tag,
+              "name": f"Memory Recall {tag}",
+              "body": body,
+              "targetCommitish": sha,
+              "isPrerelease": "-" in ver,
+              "isDraft": False,
+              "assets": assets,
+          }
+          pathlib.Path("github-release.json").write_text(
+              json.dumps(gh_rel, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+          )
           PY
 
       - name: Publish GitHub Release
@@ -280,3 +322,20 @@ jobs:
           generate_release_notes: true
           body_path: release-body.md
           files: release-assets/*
+
+      - name: Sync release to CNB mirror
+        continue-on-error: true
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          CNB_UPLOAD_CONCURRENCY: "3"
+        run: |
+          set -euo pipefail
+          if [ -z "${CNB_TOKEN:-}" ]; then
+            echo "::notice::CNB_TOKEN secret is not configured; skipping CNB release mirror sync."
+            exit 0
+          fi
+          node .github/scripts/sync-cnb-release.mjs \
+            --github-release github-release.json \
+            --assets-dir release-assets \
+            --overwrite-existing \
+            --make-latest

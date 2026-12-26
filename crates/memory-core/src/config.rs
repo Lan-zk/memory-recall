@@ -226,6 +226,19 @@ impl Default for AutoOrganizeConfig {
     }
 }
 
+/// Selects which release mirror the in-app auto-updater queries first.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateSource {
+    /// Try CNB mirror first (fast in mainland China), then fall back to GitHub.
+    #[default]
+    Auto,
+    /// Only check CNB mirror releases.
+    Cnb,
+    /// Only check GitHub releases.
+    Github,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiPreferences {
     #[serde(default = "default_theme_mode")]
@@ -244,6 +257,8 @@ pub struct UiPreferences {
     pub auto_check_updates: bool,
     #[serde(default)]
     pub skipped_update_version: Option<String>,
+    #[serde(default)]
+    pub update_source: UpdateSource,
 }
 
 impl Default for UiPreferences {
@@ -257,6 +272,7 @@ impl Default for UiPreferences {
             minimize_to_tray: true,
             auto_check_updates: true,
             skipped_update_version: None,
+            update_source: UpdateSource::Auto,
         }
     }
 }

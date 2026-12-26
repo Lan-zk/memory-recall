@@ -18,11 +18,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::config::MemoryHome;
+use crate::config::{MemoryHome, UpdateSource};
 use crate::error::{MemoryError, Result};
 
 /// Official GitHub repository slug polled for releases.
 pub const UPDATE_GITHUB_REPO: &str = "Lan-zk/memory-recall";
+/// Official CNB mirror repository slug polled for releases.
+pub const UPDATE_CNB_REPO: &str = "waitforit-lan/memory-recall";
 /// Compiled application/workspace version.
 pub const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -48,6 +50,8 @@ pub struct UpdateInfo {
     pub published_at: String,
     pub asset: Option<ReleaseAssetInfo>,
     pub checksums_url: Option<String>,
+    #[serde(default)]
+    pub source_label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -245,19 +249,36 @@ fn parse_release_payload(
     current_version: &str,
     os: &str,
     arch: &str,
+    download_base_override: Option<&str>,
+    source_label: &str,
 ) -> Result<UpdateCheckResult> {
-    let tag_name = val
+    let raw_tag = val
         .get("tag_name")
         .and_then(Value::as_str)
         .unwrap_or("")
-        .trim()
-        .to_string();
-    let version = tag_name
-        .strip_prefix('v')
-        .or_else(|| tag_name.strip_prefix('V'))
-        .unwrap_or(&tag_name)
-        .trim()
-        .to_string();
+        .trim();
+    let raw_ver = val
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let tag_name = if !raw_tag.is_empty() {
+        raw_tag.to_string()
+    } else if !raw_ver.is_empty() {
+        format!("v{}", raw_ver.trim_start_matches(['v', 'V']))
+    } else {
+        String::new()
+    };
+    let version = if !raw_ver.is_empty() {
+        raw_ver.trim_start_matches(['v', 'V']).trim().to_string()
+    } else {
+        tag_name
+            .strip_prefix('v')
+            .or_else(|| tag_name.strip_prefix('V'))
+            .unwrap_or(&tag_name)
+            .trim()
+            .to_string()
+    };
     if version.is_empty() {
         return Ok(UpdateCheckResult {
             current_version: current_version.to_string(),
@@ -266,6 +287,7 @@ fn parse_release_payload(
         });
     }
 
+    let base_trimmed = download_base_override.map(|b| b.trim_end_matches('/'));
     let title = val
         .get("name")
         .and_then(Value::as_str)
@@ -281,8 +303,11 @@ fn parse_release_payload(
     let html_url = val
         .get("html_url")
         .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| base_trimmed.map(|b| format!("{b}/tag/{tag_name}")))
+        .unwrap_or_default();
     let published_at = val
         .get("published_at")
         .and_then(Value::as_str)
@@ -299,12 +324,19 @@ fn parse_release_payload(
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            let download_url = a
+            let raw_dl = a
                 .get("browser_download_url")
+                .or_else(|| a.get("url"))
                 .and_then(Value::as_str)
                 .unwrap_or("")
-                .trim()
-                .to_string();
+                .trim();
+            let download_url = if !raw_dl.is_empty() {
+                raw_dl.to_string()
+            } else if let Some(b) = base_trimmed {
+                format!("{b}/download/{tag_name}/{name}")
+            } else {
+                String::new()
+            };
             let size = a.get("size").and_then(Value::as_u64).unwrap_or(0);
             if name.is_empty() || download_url.is_empty() {
                 continue;
@@ -334,6 +366,7 @@ fn parse_release_payload(
             published_at,
             asset,
             checksums_url,
+            source_label: source_label.to_string(),
         }),
         has_update,
     })
@@ -346,42 +379,118 @@ pub fn check_for_update_from_url(
     os: &str,
     arch: &str,
 ) -> Result<UpdateCheckResult> {
+    check_for_update_from_candidates(
+        &[(api_url, None, "GitHub")],
+        current_version,
+        os,
+        arch,
+    )
+}
+
+/// Try a prioritized list of release manifest/API endpoints: `(url, download_base_override, source_label)`.
+/// Falls through on 404 or transient HTTP/network failures so mirrors remain resilient.
+pub fn check_for_update_from_candidates(
+    candidates: &[(&str, Option<&str>, &str)],
+    current_version: &str,
+    os: &str,
+    arch: &str,
+) -> Result<UpdateCheckResult> {
     let client = build_http_client(CHECK_TIMEOUT_SECS)?;
-    let resp = client
-        .get(api_url)
-        .send()
-        .map_err(|e| MemoryError::Other(format!("检查更新请求失败：{e}")))?;
-    let status = resp.status();
-    if status == reqwest::StatusCode::NOT_FOUND {
+    let mut saw_404 = false;
+    let mut errors = Vec::new();
+
+    for &(url, download_base, label) in candidates {
+        let resp = match client.get(url).send() {
+            Ok(r) => r,
+            Err(e) => {
+                errors.push(format!("{label}: {e}"));
+                continue;
+            }
+        };
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            saw_404 = true;
+            continue;
+        }
+        if !status.is_success() {
+            errors.push(format!("{label}: HTTP {}", status.as_u16()));
+            continue;
+        }
+        let body = match resp.text() {
+            Ok(t) => t,
+            Err(e) => {
+                errors.push(format!("{label}: 读取响应失败：{e}"));
+                continue;
+            }
+        };
+        let val: Value = match serde_json::from_str(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                errors.push(format!("{label}: 解析响应失败：{e}"));
+                continue;
+            }
+        };
+        match parse_release_payload(&val, current_version, os, arch, download_base, label) {
+            Ok(res) if res.latest.is_some() => return Ok(res),
+            Ok(_) => {
+                saw_404 = true;
+            }
+            Err(e) => errors.push(format!("{label}: {e}")),
+        }
+    }
+
+    if !errors.is_empty() && !saw_404 {
+        return Err(MemoryError::Other(format!(
+            "检查更新失败（{}）",
+            errors.join("；")
+        )));
+    }
+    if saw_404 {
         return Ok(UpdateCheckResult {
             current_version: current_version.to_string(),
             latest: None,
             has_update: false,
         });
     }
-    if !status.is_success() {
-        return Err(MemoryError::Other(format!(
-            "检查更新失败（HTTP {}）",
-            status.as_u16()
-        )));
-    }
-    let body = resp
-        .text()
-        .map_err(|e| MemoryError::Other(format!("读取更新响应失败：{e}")))?;
-    let val: Value = serde_json::from_str(&body)
-        .map_err(|e| MemoryError::Other(format!("解析更新响应失败：{e}")))?;
-    parse_release_payload(&val, current_version, os, arch)
+    Err(MemoryError::Other("检查更新失败：未配置更新源".into()))
 }
 
-/// Check the official GitHub repository for the latest published release.
-pub fn check_for_update() -> Result<UpdateCheckResult> {
-    let api_url = format!("https://api.github.com/repos/{UPDATE_GITHUB_REPO}/releases/latest");
-    check_for_update_from_url(
-        &api_url,
+/// Check releases using the selected source policy (`Auto`: CNB mirror first, then GitHub).
+pub fn check_for_update_with_source(source: UpdateSource) -> Result<UpdateCheckResult> {
+    let cnb_manifest = format!(
+        "https://cnb.cool/{UPDATE_CNB_REPO}/-/releases/latest/download/latest.json"
+    );
+    let cnb_base = format!("https://cnb.cool/{UPDATE_CNB_REPO}/-/releases");
+    let gh_manifest = format!(
+        "https://github.com/{UPDATE_GITHUB_REPO}/releases/latest/download/latest.json"
+    );
+    let gh_base = format!("https://github.com/{UPDATE_GITHUB_REPO}/releases");
+    let gh_api = format!("https://api.github.com/repos/{UPDATE_GITHUB_REPO}/releases/latest");
+
+    let candidates: Vec<(&str, Option<&str>, &str)> = match source {
+        UpdateSource::Auto => vec![
+            (&cnb_manifest, Some(&cnb_base), "CNB 镜像"),
+            (&gh_manifest, Some(&gh_base), "GitHub"),
+            (&gh_api, None, "GitHub"),
+        ],
+        UpdateSource::Cnb => vec![(&cnb_manifest, Some(&cnb_base), "CNB 镜像")],
+        UpdateSource::Github => vec![
+            (&gh_manifest, Some(&gh_base), "GitHub"),
+            (&gh_api, None, "GitHub"),
+        ],
+    };
+
+    check_for_update_from_candidates(
+        &candidates,
         CURRENT_APP_VERSION,
         std::env::consts::OS,
         std::env::consts::ARCH,
     )
+}
+
+/// Check releases using the default `UpdateSource::Auto` (CNB first, GitHub fallback).
+pub fn check_for_update() -> Result<UpdateCheckResult> {
+    check_for_update_with_source(UpdateSource::Auto)
 }
 
 fn bytes_to_hex(bytes: &[u8]) -> String {

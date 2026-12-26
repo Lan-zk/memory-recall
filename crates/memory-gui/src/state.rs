@@ -27,6 +27,15 @@ pub enum OverviewContentScope {
     All,
 }
 
+/// Interactive node target inside the `实时记忆流转` constellation canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteCanvasTarget {
+    Agent(usize),
+    Hub,
+    Orb(usize),
+    L2Band,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverviewStatsWindow {
     Days7,
@@ -943,6 +952,43 @@ pub fn organize_run_summary(run: &OrganizeRunRecord) -> String {
     }
 }
 
+/// Detailed run summary preserving model tag and a longer error message for diagnostics/toasts.
+pub fn organize_run_detail_summary(run: &OrganizeRunRecord, max_chars: usize) -> String {
+    match run.status.as_str() {
+        "failed" | "quota_paused" => {
+            let msg = run.error_message.trim();
+            let body = if msg.is_empty() {
+                "执行未完成".to_string()
+            } else if !run.model.trim().is_empty() {
+                format!("[{}] {}", run.model.trim(), msg)
+            } else {
+                msg.to_string()
+            };
+            memory_core::truncate_chars(&body, max_chars.max(24))
+        }
+        _ => organize_run_summary(run),
+    }
+}
+
+/// Semantic health verdict for L0 opening-context token footprint (replaces misleading `%` bars).
+/// Returns `(short_label, card_badge_label, tone)`.
+pub fn l0_budget_health(tokens: usize, budget: usize) -> (&'static str, &'static str, crate::theme::PillTone) {
+    use crate::theme::PillTone;
+    if tokens == 0 {
+        return ("未生成", "待生成简报", PillTone::Neutral);
+    }
+    let pct = ((tokens as f64 / budget.max(1) as f64) * 100.0).round() as u32;
+    if pct <= 35 {
+        ("轻量", "轻量 · 预算充裕", PillTone::Ok)
+    } else if pct <= 70 {
+        ("适中", "适中 · 预算健康", PillTone::Ok)
+    } else if pct <= 90 {
+        ("偏满", "偏满 · 建议精简", PillTone::Ochre)
+    } else {
+        ("超预算", "超出开场上限", PillTone::Rose)
+    }
+}
+
 pub fn organize_run_can_rollback(run: &OrganizeRunRecord) -> bool {
     run.brief_updated && run.previous_brief.is_some()
 }
@@ -1579,5 +1625,28 @@ mod tests {
         }];
         assert_eq!(overall_cache_readiness(&wired, 0, 0).0, "已接入待充实");
         assert_eq!(overall_cache_readiness(&wired, 1, 2).0, "多级缓存已生效");
+    }
+
+    #[test]
+    fn l0_budget_health_and_detail_error_summary() {
+        use crate::theme::PillTone;
+
+        assert_eq!(l0_budget_health(0, 4000), ("未生成", "待生成简报", PillTone::Neutral));
+        assert_eq!(l0_budget_health(410, 4000), ("轻量", "轻量 · 预算充裕", PillTone::Ok));
+        assert_eq!(l0_budget_health(1400, 4000), ("轻量", "轻量 · 预算充裕", PillTone::Ok));
+        assert_eq!(l0_budget_health(2000, 4000), ("适中", "适中 · 预算健康", PillTone::Ok));
+        assert_eq!(l0_budget_health(3200, 4000), ("偏满", "偏满 · 建议精简", PillTone::Ochre));
+        assert_eq!(l0_budget_health(3800, 4000), ("超预算", "超出开场上限", PillTone::Rose));
+
+        let mut fail_run = mk_run("auto", "failed", false, 0, 1_000);
+        fail_run.model = "deepseek-v4.1-flash".into();
+        fail_run.error_message =
+            "Anthropic API error (HTTP 400): Request is missing x-opencode-session and cannot be routed efficiently."
+                .into();
+        let detail = organize_run_detail_summary(&fail_run, 120);
+        assert!(detail.contains("[deepseek-v4.1-flash]"));
+        assert!(detail.contains("HTTP 400"));
+        assert!(detail.contains("x-opencode-session"));
+        assert!(detail.chars().count() > 40);
     }
 }

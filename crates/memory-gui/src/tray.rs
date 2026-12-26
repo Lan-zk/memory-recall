@@ -1171,18 +1171,6 @@ impl Render for TrayCapsuleView {
                 }),
             ))
             .child(action_btn(
-                "cap-nav-conv",
-                "会话",
-                BtnKind::Ghost,
-                None,
-                true,
-                false,
-                cx.listener(|_, _, _, cx| {
-                    open_or_activate_main_window(cx, None, Some(ActiveView::Conversations), None);
-                    close_tray_capsule(cx);
-                }),
-            ))
-            .child(action_btn(
                 "cap-nav-mem",
                 "记忆缓存",
                 BtnKind::Ghost,
@@ -1191,6 +1179,18 @@ impl Render for TrayCapsuleView {
                 false,
                 cx.listener(|_, _, _, cx| {
                     open_or_activate_main_window(cx, None, Some(ActiveView::Project), None);
+                    close_tray_capsule(cx);
+                }),
+            ))
+            .child(action_btn(
+                "cap-nav-conv",
+                "会话",
+                BtnKind::Ghost,
+                None,
+                true,
+                false,
+                cx.listener(|_, _, _, cx| {
+                    open_or_activate_main_window(cx, None, Some(ActiveView::Conversations), None);
                     close_tray_capsule(cx);
                 }),
             ))

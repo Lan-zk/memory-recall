@@ -8,8 +8,9 @@ use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 use memory_core::{
-    check_for_update_from_url, download_and_verify_update, is_newer_version, parse_sha256sums,
-    select_release_asset_for_platform, MemoryHome, ReleaseAssetInfo, UpdateInfo,
+    check_for_update_from_candidates, check_for_update_from_url, download_and_verify_update,
+    is_newer_version, parse_sha256sums, select_release_asset_for_platform, MemoryHome,
+    ReleaseAssetInfo, UpdateInfo,
 };
 
 fn spawn_mock_server(responses: Vec<(u16, String, Vec<u8>)>) -> String {
@@ -203,6 +204,7 @@ fn download_and_verify_update_checks_sha256_and_rejects_tamper() {
             size: payload.len() as u64,
         }),
         checksums_url: Some(format!("{base_ok}/sums")),
+        source_label: "GitHub".into(),
     };
     let mut saw_progress = false;
     let staged = download_and_verify_update(
@@ -244,4 +246,51 @@ fn download_and_verify_update_checks_sha256_and_rejects_tamper() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("SHA-256"));
+}
+
+#[test]
+fn cnb_manifest_resolution_and_mirror_fallback() {
+    let manifest = json!({
+        "version": "0.2.0",
+        "tag_name": "v0.2.0",
+        "name": "Memory Recall v0.2.0",
+        "body": "Mirror release notes",
+        "published_at": "2026-12-26T00:00:00Z",
+        "assets": [
+            { "name": "Memory-Recall-0.2.0-macos-arm64.tar.gz", "size": 2048 },
+            { "name": "SHA256SUMS.txt", "size": 128 }
+        ]
+    });
+    let primary_500 = spawn_mock_server(vec![(500, "text/plain".into(), b"down".to_vec())]);
+    let secondary_ok = spawn_mock_server(vec![(
+        200,
+        "application/json".into(),
+        serde_json::to_vec(&manifest).unwrap(),
+    )]);
+    let cnb_base = "https://cnb.cool/waitforit-lan/memory-recall/-/releases";
+    let res = check_for_update_from_candidates(
+        &[
+            (&primary_500, None, "GitHub"),
+            (&secondary_ok, Some(cnb_base), "CNB 镜像"),
+        ],
+        "0.1.0",
+        "macos",
+        "aarch64",
+    )
+    .unwrap();
+    assert!(res.has_update);
+    let info = res.latest.unwrap();
+    assert_eq!(info.source_label, "CNB 镜像");
+    assert_eq!(
+        info.html_url,
+        "https://cnb.cool/waitforit-lan/memory-recall/-/releases/tag/v0.2.0"
+    );
+    assert_eq!(
+        info.asset.unwrap().download_url,
+        "https://cnb.cool/waitforit-lan/memory-recall/-/releases/download/v0.2.0/Memory-Recall-0.2.0-macos-arm64.tar.gz"
+    );
+    assert_eq!(
+        info.checksums_url.as_deref(),
+        Some("https://cnb.cool/waitforit-lan/memory-recall/-/releases/download/v0.2.0/SHA256SUMS.txt")
+    );
 }

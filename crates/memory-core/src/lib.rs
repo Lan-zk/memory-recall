@@ -49,7 +49,7 @@ pub use auto_organize::{
 pub use config::{
     atomic_write, backup_file, configure_background_command, AppConfig, AutoOrganizeConfig,
     AutoOrganizeMode, AutoOrganizeScope, CustomProjectConfig, CustomSourceConfig, MemoryHome,
-    OrganizeEngine, OrganizePreferences, UiPreferences,
+    OrganizeEngine, OrganizePreferences, UiPreferences, UpdateSource,
 };
 pub use connect::{
     apply_mcp_patch, detect_agents, format_hook_command, format_hook_command_for,
@@ -99,10 +99,10 @@ pub use uninstall::{
     UninstallReport,
 };
 pub use updater::{
-    apply_staged_update_and_relaunch, check_for_update, check_for_update_from_url,
-    download_and_verify_update, is_newer_version, open_url_in_browser, parse_sha256sums,
-    select_release_asset_for_platform, ReleaseAssetInfo, StagedUpdate, UpdateApplyOutcome,
-    UpdateCheckResult, UpdateDownloadProgress, UpdateInfo, CURRENT_APP_VERSION,
-    UPDATE_GITHUB_REPO,
+    apply_staged_update_and_relaunch, check_for_update, check_for_update_from_candidates,
+    check_for_update_from_url, check_for_update_with_source, download_and_verify_update,
+    is_newer_version, open_url_in_browser, parse_sha256sums, select_release_asset_for_platform,
+    ReleaseAssetInfo, StagedUpdate, UpdateApplyOutcome, UpdateCheckResult, UpdateDownloadProgress,
+    UpdateInfo, CURRENT_APP_VERSION, UPDATE_CNB_REPO, UPDATE_GITHUB_REPO,
 };
 pub use watcher::MemoryWatcher;
