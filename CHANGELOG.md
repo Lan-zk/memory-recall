@@ -2,6 +2,22 @@
 
 All notable changes to Memory Recall are documented in this file.
 
+## [0.2.2] - 2026-12-26
+
+### 🌐 双语国际化（i18n）
+- **中英双语全覆盖（`zh-CN` / `en`）**：复用 `rust-i18n = "4"` 与 `sys-locale = "0.3"` 完整本地化 `memory-core` 与 `memory-gui` 全部页面、弹窗、托盘微胶囊及系统托盘菜单。
+- **实时热切换与 `--lang` 参数**：设置页新增「跟随系统 / 简体中文 / English」三段切换，即时同步核心层、界面层、`gpui-component` 控件、原生托盘菜单与所有持久输入框占位符；CLI/GUI 启动支持 `--lang <system|zh|zh-cn|en>` 覆盖。
+- **自动化译文守卫测试**：新增双语键/占位符一致性校验、`t!()` 调用参数静态检查与零硬编码 CJK 泄漏守卫测试。
+
+### 🛡️ 会话中断检测精度修复
+- **收紧 `疑似中断`（`handoff_state`）判定**：移除正文宽泛子串匹配（`"超时"` / `"限额"` / `"quota"` / `"429"` 等），改用精确错误短语与消息长度收敛规则；排除 `/compact` + `summary`、结束工具（`finish` / `complete_task` 等）、CLI 合成 XML 信封与无回复单条桩会话。
+- **7 天优先置顶窗口与自动修复**：`handoff_first` 仅将近 7 天内的 `interrupted` 会话顶至普通会话之前；`reconcile_session_projects` 启动与同步时自动幂等修正旧库误标行。
+
+### 📄 许可与文档
+- **切换至 Apache-2.0 许可**：替换 `LICENSE` 并同步 `Cargo.toml`、`README*.md` 与安装包元数据。
+- **移除废弃 DBX 导入描述**：清理 `README.md` / `README-zh.md` 与文档中的过时表述。
+- **双语真实桌面截图**：在 `README.md` 与 `README-zh.md` 中新增自适应明暗主图与 2.5D 缓存、会话接力、接入中心、设置页及托盘微胶囊截图画廊。
+
 ## [0.2.1] - 2026-12-26
 
 ### 🛡️ 安全、隔离与防记忆毒化（Core / MCP / CLI）
