@@ -6,12 +6,13 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 
 use memory_core::{
-    discover_cc_switch_configs, discover_magpie_configs, format_terminal_launch_command,
-    launch_resume_in_terminal, migrate_session_native, migrate_session_native_with_options,
-    parse_magpie_providers_json, resolve_auto_organize_ai_config, run_auto_organize_tick,
-    write_l0, AiApiStyle, AiAuthMethod, AiConfigItem, AiProvider, AppConfig, AutoOrganizeConfig,
+    delete_handoff, discover_cc_switch_configs, discover_magpie_configs,
+    format_terminal_launch_command, launch_resume_in_terminal, list_handoffs,
+    migrate_session_native, migrate_session_native_with_options, parse_magpie_providers_json,
+    resolve_auto_organize_ai_config, run_auto_organize_tick, set_handoff_active_next, write_l0,
+    AiApiStyle, AiAuthMethod, AiConfigItem, AiProvider, AppConfig, AutoOrganizeConfig,
     AutoOrganizeMode, MemoryDb, MemoryHome, MigrationRequest, MigrationSupport, OrganizeEngine,
-    TargetRoots,
+    TargetRoots, MAGPIE_GATEWAY_IMPORT_ID,
 };
 
 #[test]
@@ -170,6 +171,125 @@ fn discover_magpie_configs_reads_override_home_and_handles_missing() {
     assert_eq!(found.configs.len(), 1);
     assert_eq!(found.configs[0].config.provider, AiProvider::Kimi);
     assert_eq!(found.configs[0].config.model, "moonshot-v1-32k");
+}
+
+#[test]
+fn discover_magpie_configs_imports_local_gateway_first_with_routed_models() {
+    let tmp = TempDir::new().unwrap();
+    let magpie_dir = tmp.path().join(".config").join("magpie");
+    fs::create_dir_all(&magpie_dir).unwrap();
+
+    fs::write(
+        magpie_dir.join("gateway.json"),
+        json!({ "addr": "127.0.0.1:3425", "serves": "app" }).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        magpie_dir.join("applied.json"),
+        json!({
+            "claude": { "fields": { "model": "opencode-go/deepseek-v4.1-flash[1m]" } },
+            "dsh": { "fields": { "model": "magpie/auto/glm-5.3-flash" } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        magpie_dir.join("caller-keys.json"),
+        json!([{ "id": "k1", "secret": "sk-magpie-lan-secret-1234" }]).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        magpie_dir.join("providers.json"),
+        json!({
+            "providers": [
+                {
+                    "id": "zhipu",
+                    "name": "Zhipu GLM",
+                    "preset": "zhipu",
+                    "key": "sk-zhipu-99999",
+                    "chat": "https://open.bigmodel.cn/api/coding/paas/v4",
+                    "models": ["glm-5.3"]
+                },
+                {
+                    "id": "opencode-zen-free",
+                    "name": "Free Zen",
+                    "key": "",
+                    "models": ["big-pickle", "old-dead"],
+                    "delisted": ["old-dead"]
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let report = discover_magpie_configs(Some(tmp.path())).unwrap();
+    assert_eq!(
+        report.found_path.as_deref(),
+        Some(magpie_dir.to_string_lossy().as_ref())
+    );
+    assert!(report.configs.len() >= 2);
+
+    let gw = &report.configs[0];
+    assert_eq!(gw.id, MAGPIE_GATEWAY_IMPORT_ID);
+    assert_eq!(gw.name, "Magpie 本地网关 (127.0.0.1:3425)");
+    assert_eq!(gw.config.provider, AiProvider::OpenaiCompatible);
+    assert_eq!(gw.config.api_style, AiApiStyle::Completions);
+    assert_eq!(gw.config.endpoint, "http://127.0.0.1:3425/v1");
+    assert_eq!(gw.config.api_key, "magpie");
+    assert_eq!(gw.config.model, "opencode-go/deepseek-v4.1-flash");
+
+    let models = report.available_models.get(MAGPIE_GATEWAY_IMPORT_ID).unwrap();
+    assert!(models.contains(&"opencode-go/deepseek-v4.1-flash".to_string()));
+    assert!(models.contains(&"auto/glm-5.3-flash".to_string()));
+    assert!(models.contains(&"zhipu/glm-5.3".to_string()));
+    assert!(models.contains(&"opencode-zen-free/big-pickle".to_string()));
+    assert!(!models.contains(&"opencode-zen-free/old-dead".to_string()));
+
+    // Direct upstream provider remains available after index 0.
+    assert_eq!(report.configs[1].name, "Zhipu GLM");
+
+    // Wildcard bind address normalizes to 127.0.0.1.
+    fs::write(
+        magpie_dir.join("gateway.json"),
+        json!({ "addr": "0.0.0.0:3425" }).to_string(),
+    )
+    .unwrap();
+    let wildcard_report = discover_magpie_configs(Some(tmp.path())).unwrap();
+    assert_eq!(
+        wildcard_report.configs[0].config.endpoint,
+        "http://127.0.0.1:3425/v1"
+    );
+}
+
+#[test]
+fn discover_magpie_configs_works_with_gateway_only_and_lan_caller_key() {
+    let tmp = TempDir::new().unwrap();
+    let magpie_dir = tmp.path().join(".config").join("magpie");
+    fs::create_dir_all(&magpie_dir).unwrap();
+
+    let gw_file = magpie_dir.join("gateway.json");
+    fs::write(
+        &gw_file,
+        json!({ "addr": "192.168.1.50:3425" }).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        magpie_dir.join("caller-keys.json"),
+        json!([{ "id": "k1", "secret": "sk-lan-caller-secret" }]).to_string(),
+    )
+    .unwrap();
+
+    let report = discover_magpie_configs(Some(tmp.path())).unwrap();
+    assert_eq!(
+        report.found_path.as_deref(),
+        Some(gw_file.to_string_lossy().as_ref())
+    );
+    assert_eq!(report.configs.len(), 1);
+    let gw = &report.configs[0];
+    assert_eq!(gw.id, MAGPIE_GATEWAY_IMPORT_ID);
+    assert_eq!(gw.config.endpoint, "http://192.168.1.50:3425/v1");
+    assert_eq!(gw.config.api_key, "sk-lan-caller-secret");
 }
 
 #[test]
@@ -517,4 +637,43 @@ fn terminal_launch_command_escaping_and_control_char_validation() {
     assert!(launch_resume_in_terminal("claude --resume abc\r", "/tmp").is_err());
     assert!(launch_resume_in_terminal("   ", "/tmp").is_err());
     assert!(launch_resume_in_terminal("claude --resume abc", "/tmp/bad\npath").is_err());
+}
+
+#[test]
+fn handoff_active_next_toggle_and_delete() {
+    let tmp = TempDir::new().unwrap();
+    let home = MemoryHome::from_path(tmp.path().join("home"));
+    home.ensure_dirs().unwrap();
+    let db = MemoryDb::open(&home.db_path()).unwrap();
+
+    db.conn()
+        .execute_batch(
+            "INSERT INTO handoffs (id, project, title, mode, target_agent, source_session_ids_json, selected_memory_ids_json, content_md, resume_command, backup_path, is_active_next, created_at)
+             VALUES
+             ('h1', 'proj-a', 'Draft 1', 'selective_handoff', 'codex', '[]', '[]', 'body 1', '', NULL, 1, '2026-12-25T10:00:00Z'),
+             ('h2', 'proj-a', 'Draft 2', 'selective_handoff', 'claude', '[]', '[]', 'body 2', '', NULL, 0, '2026-12-25T11:00:00Z'),
+             ('h3', 'proj-b', 'Draft B', 'selective_handoff', 'dsh', '[]', '[]', 'body b', '', NULL, 1, '2026-12-25T12:00:00Z');",
+        )
+        .unwrap();
+
+    // Turning on h2 clears h1 in proj-a, leaves proj-b untouched.
+    assert!(set_handoff_active_next(&db, "h2", true).unwrap());
+    let rows_a = list_handoffs(&db, Some("proj-a")).unwrap();
+    assert_eq!(rows_a.iter().find(|r| r.id == "h1").unwrap().is_active_next, false);
+    assert_eq!(rows_a.iter().find(|r| r.id == "h2").unwrap().is_active_next, true);
+    let rows_b = list_handoffs(&db, Some("proj-b")).unwrap();
+    assert_eq!(rows_b.iter().find(|r| r.id == "h3").unwrap().is_active_next, true);
+
+    // Turning off h2 clears it.
+    assert!(set_handoff_active_next(&db, "h2", false).unwrap());
+    let rows_a = list_handoffs(&db, Some("proj-a")).unwrap();
+    assert!(rows_a.iter().all(|r| !r.is_active_next));
+
+    // Unknown id returns false.
+    assert_eq!(set_handoff_active_next(&db, "missing", true).unwrap(), false);
+
+    // Delete returns true once, then false.
+    assert!(delete_handoff(&db, "h1").unwrap());
+    assert_eq!(delete_handoff(&db, "h1").unwrap(), false);
+    assert_eq!(list_handoffs(&db, Some("proj-a")).unwrap().len(), 1);
 }

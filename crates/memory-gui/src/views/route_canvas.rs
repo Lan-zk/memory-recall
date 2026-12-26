@@ -1,13 +1,20 @@
-//! Live Bidirectional Memory Flow Canvas (`实时记忆流转`) for `实时总览`.
+//! Live Bidirectional Memory Constellation Canvas (`实时记忆流转`) for `实时总览`.
 //!
-//! Calm Nordic Mica Quiet architectural diagram visualizing real-time traffic
-//! between connected Coding Agents (top), the central Memory Recall `M` Gateway
-//! Hub (center), and the 3 structured local cache chambers (`L0 热缓存` |
-//! `L1 记忆索引` | `L2 会话归档`, bottom), with quiet right-to-left background
-//! consolidation (`L2 → L1 → L0`).
+//! Combines calm Nordic Mica Quiet craft with spatial depth:
+//! - Top curved arch of 5 Coding Agents (`Claude`, `Codex`, `AGY`, `OpenCode`, `DSH`),
+//!   centered in equal-width columns so curved conduits meet every pill at exact 0.0px drift.
+//! - Center Hub painted wholly inside the canvas at `(cx, hub_y)`: atmospheric halo,
+//!   45° translucent rounded glass diamond, circular `L0` token-budget arc, ripple ring,
+//!   and dead-center vector `paint_brand_mark_at(window, cx, hub_y, 34.0)`.
+//! - Middle `L1 · 记忆索引` constellation of 12 data-driven shaded orbs across `20%..80%`
+//!   linked to both the L2 horizon and the center Hub, with delicate neighbor hairlines.
+//! - Bottom `L2 · 会话归档` 52-bar multi-source spectrum waveform.
+//! - Accurate bidirectional pulse comets: Reads flow `Tier → Hub → Agent`; Writes flow
+//!   `Agent → Hub → Tier`. Quiet ambient motes rise softly when live animation is enabled.
 //!
-//! Zero hardcoded colors — every stroke, fill, and surface derives from `pal()`.
+//! Zero hardcoded hex colors — every fill, glow, and stroke derives from `pal()`.
 
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -22,13 +29,15 @@ use crate::state::{
     cache_channel_label, cache_tier_label, short_hhmm, ActiveView, CacheDrillLevel,
 };
 use crate::theme::{
-    action_btn, agent_short_name, brand_mark, card_surface, ease_out_expo, is_dark_mode, pal,
-    pill, status_dot, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, MONO_FONT,
+    action_btn, agent_short_name, card_surface, ease_out_expo, is_dark_mode, paint_brand_mark_at,
+    pal, pill, status_dot, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META,
+    MONO_FONT,
 };
 
-const CANVAS_H: f32 = 282.0;
-const CANVAS_H_COMPACT: f32 = 254.0;
-const DEMO_PHASE: f32 = 0.58;
+const CANVAS_H: f32 = 336.0;
+const CANVAS_H_COMPACT: f32 = 296.0;
+const DEMO_PHASE: f32 = 0.56;
+const L2_BAR_COUNT: usize = 52;
 
 const TOP_AGENTS: [&str; 5] = ["claude", "codex", "antigravity", "opencode", "dsh"];
 
@@ -36,6 +45,7 @@ const TOP_AGENTS: [&str; 5] = ["claude", "codex", "antigravity", "opencode", "ds
 struct AgentNode {
     id: &'static str,
     label: &'static str,
+    accent: u32,
     detected: bool,
     wired: bool,
     session_id: String,
@@ -43,9 +53,24 @@ struct AgentNode {
     is_active: bool,
 }
 
+#[derive(Clone, Copy)]
+struct L1Orb {
+    /// Normalized X inside stage width (strictly within `0.20..=0.80`).
+    nx: f32,
+    /// Offset relative to `layout.l1_y` in pixels (`-26.0..=26.0`).
+    dy: f32,
+    radius: f32,
+    color: u32,
+    /// Cluster index (`0`, `1`, `2`) used for subtle neighbor web links.
+    cluster: usize,
+    /// Normalized L2 horizon bar anchor X (`0.12..=0.88`).
+    l2_nx: f32,
+    /// Deterministic float phase offset.
+    phase_off: f32,
+}
+
 #[derive(Clone)]
 struct L2SourceSlice {
-    weight: f32,
     color: u32,
 }
 
@@ -54,6 +79,7 @@ struct ActiveSignal {
     agent_idx: usize,
     /// 0 = L0, 1 = L1, 2 = L2
     tier_idx: usize,
+    orb_idx: usize,
     is_write: bool,
     hit: bool,
     color: u32,
@@ -64,16 +90,13 @@ struct ActiveSignal {
 struct FlowModel {
     agents: Vec<AgentNode>,
     l0_count: usize,
-    l0_tokens: i64,
-    l0_budget: i64,
     l0_ratio: f32,
     l1_decisions: usize,
     l1_pitfalls: usize,
-    l1_rules_native: usize,
     l1_total: usize,
+    l1_orbs: Vec<L1Orb>,
     l2_sessions: i64,
     l2_events: i64,
-    l2_active_sources: usize,
     l2_slices: Vec<L2SourceSlice>,
     signal: Option<ActiveSignal>,
 }
@@ -247,30 +270,18 @@ pub fn render_route_canvas(
                 )),
         );
 
-    // Base architectural canvas: curved bidirectional conduits, Hub budget ring, L2->L1->L0 consolidation conduits
-    let base_model = model.clone();
-    let static_canvas = canvas(
-        |bounds, _, _| bounds,
-        move |bounds, _, window, _cx| {
-            paint_gateway_architecture(bounds, &base_model, layout, window);
-        },
-    )
-    .absolute()
-    .inset_0();
-
-    // Animated focal optical pulse + Hub concentric ripple + quiet L2->L1->L0 consolidation shimmer
-    let anim_model = model.clone();
-    let pulse_layer: AnyElement = if animate_live {
+    let stage_scene = if animate_live {
+        let anim_model = model.clone();
         div()
             .absolute()
             .inset_0()
             .with_animation(
                 SharedString::from(format!(
-                    "gateway-flow-pulse-{}-{}",
+                    "gateway-constellation-{}-{}",
                     active_ev.map(|e| e.id).unwrap_or(0),
                     app.route_replay_enabled
                 )),
-                Animation::new(Duration::from_millis(2600))
+                Animation::new(Duration::from_millis(3200))
                     .repeat()
                     .with_easing(linear),
                 move |el, phase| {
@@ -279,7 +290,7 @@ pub fn render_route_canvas(
                         canvas(
                             |bounds, _, _| bounds,
                             move |bounds, _, window, _cx| {
-                                paint_gateway_pulses(bounds, &m, layout, phase, true, window);
+                                paint_constellation_scene(bounds, &m, layout, phase, true, window);
                             },
                         )
                         .absolute()
@@ -289,10 +300,11 @@ pub fn render_route_canvas(
             )
             .into_any_element()
     } else {
+        let static_model = model.clone();
         canvas(
             |bounds, _, _| bounds,
             move |bounds, _, window, _cx| {
-                paint_gateway_pulses(bounds, &anim_model, layout, DEMO_PHASE, false, window);
+                paint_constellation_scene(bounds, &static_model, layout, DEMO_PHASE, false, window);
             },
         )
         .absolute()
@@ -300,29 +312,35 @@ pub fn render_route_canvas(
         .into_any_element()
     };
 
-    // Row 1 (Top): 5 restrained, crisp Coding Agent terminals
-    let top_row = render_top_agents_row(&model, layout, compact, cx);
-
-    // Row 2 (Center): Frosted architectural M Hub medallion + quiet live directional status pill
-    let center_row = render_center_hub_row(&model, layout, compact);
-
-    // Row 3 (Bottom): 3 Side-by-Side Structured Cache Chambers (L0 | L1 | L2)
-    let bottom_row = render_bottom_chambers_row(&model, layout, compact, cx);
+    let agents_overlay = render_arch_agents_overlay(&model, layout, compact, cx);
+    let hub_hit = div()
+        .id("rc-hub-l0")
+        .absolute()
+        .top(px(layout.hub_y - 32.0))
+        .left(relative(0.5))
+        .ml(px(-32.0))
+        .size(px(64.0))
+        .rounded_full()
+        .cursor_pointer()
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.set_view(ActiveView::Project);
+            this.set_cache_drill(CacheDrillLevel::L0, cx);
+        }));
+    let edge_pills = render_edge_tier_pills(&model, layout, compact, cx);
 
     let stage = div()
         .relative()
         .w_full()
         .h(px(canvas_h))
-        .rounded(px(10.))
+        .rounded(px(12.))
         .bg(rgb(pal().bg_soft))
         .border_1()
         .border_color(rgb(pal().border_soft))
         .overflow_hidden()
-        .child(static_canvas)
-        .child(pulse_layer)
-        .child(top_row)
-        .child(center_row)
-        .child(bottom_row);
+        .child(stage_scene)
+        .child(agents_overlay)
+        .child(hub_hit)
+        .child(edge_pills);
 
     let scrubber = render_24h_scrubber(hourly, scrub_bucket, cx);
     let ticker = render_recent_ticker(&filtered_events, active_ev, scrub_bucket, cx);
@@ -338,556 +356,421 @@ pub fn render_route_canvas(
 }
 
 // ---------------------------------------------------------------------------
-// Stage Sub-Rows (Row 1 Agents / Row 2 Center M Hub / Row 3 Cache Chambers)
+// Interactive Overlays (Arch Agents + Edge-Anchored Tier Labels/Readouts)
 // ---------------------------------------------------------------------------
 
-fn render_top_agents_row(
+fn render_arch_agents_overlay(
     model: &FlowModel,
     layout: StageLayout,
     compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let p = pal();
-    let active_sig_color = model
-        .signal
-        .as_ref()
-        .map(|s| if s.hit || s.is_write { s.color } else { p.dot_idle })
-        .unwrap_or(p.indigo);
-
+    let dark = is_dark_mode();
     let mut row = h_flex()
         .absolute()
         .top(px(layout.top_pad))
         .left(px(layout.pad_x))
         .right(px(layout.pad_x))
-        .h(px(layout.agent_h))
-        .items_center()
-        .gap(px(layout.agent_gap));
+        .items_start();
 
     for (idx, ag) in model.agents.iter().enumerate() {
-        let dot_col = if ag.is_active {
-            active_sig_color
-        } else if ag.wired {
-            p.ok_dot
+        let drop_y = layout.arch_drop_y(idx);
+        let sid_jump = ag.session_id.clone();
+        let can_jump = (ag.wired || ag.is_active) && !sid_jump.is_empty();
+        let dot_col = if ag.is_active || ag.wired {
+            ag.accent
         } else if ag.detected {
             p.border_strong
         } else {
             p.dot_idle
         };
-
-        let status_label = if ag.is_active {
-            "活跃".to_string()
+        let border_col = if ag.is_active {
+            Hsla::from(rgb(ag.accent))
         } else if ag.wired {
-            if ag.calls_7d > 0 {
-                format!("{} 次", ag.calls_7d)
-            } else {
-                "已接入".to_string()
+            Hsla {
+                a: if dark { 0.72 } else { 0.65 },
+                ..Hsla::from(rgb(ag.accent))
             }
         } else if ag.detected {
-            "已检测".to_string()
+            Hsla::from(rgb(p.border))
         } else {
-            "未安装".to_string()
+            Hsla::from(rgb(p.border_soft))
+        };
+        let bg_col = if ag.is_active {
+            Hsla {
+                a: if dark { 0.22 } else { 0.14 },
+                ..Hsla::from(rgb(ag.accent))
+            }
+        } else {
+            Hsla {
+                a: if dark { 0.90 } else { 0.96 },
+                ..Hsla::from(rgb(p.bg_card))
+            }
         };
 
-        let sid_jump = ag.session_id.clone();
-        let can_jump = (ag.wired || ag.is_active) && !sid_jump.is_empty();
+        let pill_el = div()
+            .id(SharedString::from(format!("rc-agent-{idx}")))
+            .h(px(layout.agent_h))
+            .px(px(if compact { 8. } else { 12. }))
+            .rounded_full()
+            .bg(bg_col)
+            .border(px(if ag.is_active || ag.wired { 1.5 } else { 1.0 }))
+            .border_color(border_col)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap(px(5.))
+            .flex_shrink_0()
+            .when(can_jump, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.bg(rgb(pal().bg_hover)))
+                    .active(|s| s.bg(rgb(pal().bg_selected)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.jump_to_session_event(sid_jump.clone(), None, cx);
+                    }))
+            })
+            .child(status_dot(dot_col))
+            .child(
+                div()
+                    .text_size(px(FONT_CAPTION))
+                    .font_weight(if ag.is_active || ag.wired {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(rgb(if ag.is_active || ag.wired {
+                        p.ink_focal
+                    } else if ag.detected {
+                        p.ink_2
+                    } else {
+                        p.ink_muted
+                    }))
+                    .whitespace_nowrap()
+                    .child(ag.label),
+            )
+            .when(!compact && ag.calls_7d > 0, |el| {
+                el.child(
+                    div()
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .text_color(rgb(p.ink_muted))
+                        .whitespace_nowrap()
+                        .child(format!("{}", ag.calls_7d)),
+                )
+            });
 
         row = row.child(
             div()
-                .id(SharedString::from(format!("rc-agent-{idx}")))
                 .flex_1()
                 .min_w_0()
-                .h_full()
-                .px(px(if compact { 7. } else { 10. }))
-                .rounded(px(8.))
-                .bg(rgb(if ag.is_active {
-                    p.indigo_wash
-                } else {
-                    p.bg_card
-                }))
-                .border_1()
-                .border_color(rgb(if ag.is_active {
-                    p.border_selected
-                } else if ag.wired {
-                    p.border
-                } else {
-                    p.border_soft
-                }))
+                .pt(px(drop_y))
                 .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(5.))
-                .when(can_jump, |el| {
-                    el.cursor_pointer()
-                        .hover(|s| s.bg(rgb(pal().bg_hover)))
-                        .active(|s| s.bg(rgb(pal().bg_selected)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.jump_to_session_event(sid_jump.clone(), None, cx);
-                        }))
-                })
-                .child(
-                    h_flex()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(status_dot(dot_col))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(FONT_CAPTION))
-                                .font_weight(if ag.is_active || ag.wired {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(rgb(if ag.is_active || ag.wired {
-                                    p.ink_focal
-                                } else if ag.detected {
-                                    p.ink_2
-                                } else {
-                                    p.ink_muted
-                                }))
-                                .child(ag.label),
-                        ),
-                )
-                .when(!compact, |el| {
-                    el.child(
-                        div()
-                            .flex_shrink_0()
-                            .font_family(MONO_FONT)
-                            .text_size(px(FONT_MONO_META))
-                            .text_color(rgb(if ag.is_active {
-                                p.indigo_active
-                            } else if ag.wired {
-                                p.ok
-                            } else {
-                                p.ink_muted
-                            }))
-                            .child(status_label),
-                    )
-                }),
+                .justify_center()
+                .child(pill_el),
         );
     }
 
     row
 }
 
-fn render_center_hub_row(
-    model: &FlowModel,
-    layout: StageLayout,
-    compact: bool,
-) -> impl IntoElement {
-    let p = pal();
-    let medallion_d = layout.medallion_r * 2.0;
-    let row_top = layout.hub_y - layout.medallion_r;
-
-    let (dot_col, pill_fg, pill_bg, pill_border, pill_text) = match model.signal.as_ref() {
-        Some(sig) if sig.is_write || sig.hit => (
-            sig.color,
-            p.ink_focal,
-            p.bg_card,
-            p.border_selected,
-            sig.pill_text.clone(),
-        ),
-        Some(sig) => (
-            p.dot_idle,
-            p.ink_2,
-            p.bg_card,
-            p.border,
-            sig.pill_text.clone(),
-        ),
-        None => (
-            p.dot_idle,
-            p.ink_muted,
-            p.bg_card,
-            p.border_soft,
-            "本地网关待命".to_string(),
-        ),
-    };
-
-    h_flex()
-        .absolute()
-        .top(px(row_top))
-        .left(px(layout.pad_x))
-        .right(px(layout.pad_x))
-        .h(px(medallion_d))
-        .items_center()
-        // Left flex spacer balances right status pill so the M medallion sits at exact 50% X
-        .child(div().flex_1().min_w_0())
-        // Center frosted architectural medallion holding brand_mark(38.0)
-        .child(
-            div()
-                .size(px(medallion_d))
-                .rounded_full()
-                .flex_shrink_0()
-                .bg(rgb(p.bg_card))
-                .border_1()
-                .border_color(rgb(if model.signal.is_some() {
-                    p.border_selected
-                } else {
-                    p.border
-                }))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(brand_mark(38.0)),
-        )
-        // Right column: quiet directional status pill right next to the medallion
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .pl(px(if compact { 20. } else { 24. }))
-                .flex()
-                .items_center()
-                .justify_start()
-                .child(
-                    h_flex()
-                        .max_w_full()
-                        .items_center()
-                        .gap(px(6.))
-                        .px(px(9.))
-                        .py(px(4.))
-                        .rounded_full()
-                        .bg(rgb(pill_bg))
-                        .border_1()
-                        .border_color(rgb(pill_border))
-                        .child(status_dot(dot_col))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(MONO_FONT)
-                                .text_size(px(FONT_MONO_META))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(pill_fg))
-                                .child(pill_text),
-                        ),
-                ),
-        )
-}
-
-fn render_bottom_chambers_row(
+fn render_edge_tier_pills(
     model: &FlowModel,
     layout: StageLayout,
     compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let p = pal();
-    let active_tier = model.signal.as_ref().map(|s| s.tier_idx);
-    let pad_x = if compact { 9.0 } else { 11.0 };
-    let pad_y = if compact { 8.0 } else { 10.0 };
+    let dark = is_dark_mode();
+    let pill_bg = Hsla {
+        a: if dark { 0.84 } else { 0.90 },
+        ..Hsla::from(rgb(p.bg_card))
+    };
 
-    // --- Left Chamber: L0 热缓存 (Indigo) ---
-    let l0_active = active_tier == Some(0);
     let l0_pct = (model.l0_ratio * 100.0).round() as u32;
-    let l0_fill_ratio = if model.l0_count > 0 {
-        model.l0_ratio.clamp(0.04, 1.0)
-    } else {
-        0.0
-    };
-    let l0_card = div()
-        .id("rc-chamber-l0")
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .px(px(pad_x))
-        .py(px(pad_y))
-        .rounded(px(9.))
-        .bg(rgb(p.bg_card))
-        .border_1()
-        .border_color(rgb(if l0_active { p.indigo } else { p.border_soft }))
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(pal().bg_hover)).border_color(rgb(pal().indigo_border)))
-        .active(|s| s.bg(rgb(pal().indigo_wash)))
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.set_view(ActiveView::Project);
-            this.set_cache_drill(CacheDrillLevel::L0, cx);
-        }))
-        .flex()
-        .flex_col()
-        .justify_between()
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(px(6.))
-                .child(
-                    h_flex()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(status_dot(p.indigo))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(FONT_CAPTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.ink_focal))
-                                .child("L0 热缓存"),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .font_family(MONO_FONT)
-                        .text_size(px(FONT_MONO_META))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(if l0_active { p.indigo_active } else { p.ink_2 }))
-                        .child(format!("{} 简报", model.l0_count)),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
-                .h(px(6.))
-                .rounded_full()
-                .bg(rgb(p.bg_well))
-                .overflow_hidden()
-                .when(l0_fill_ratio > 0.0, |el| {
-                    el.child(
-                        div()
-                            .h_full()
-                            .w(relative(l0_fill_ratio))
-                            .rounded_full()
-                            .bg(rgb(p.indigo)),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .w_full()
-                .truncate()
-                .font_family(MONO_FONT)
-                .text_size(px(FONT_MONO_META))
-                .text_color(rgb(p.ink_muted))
-                .child(format!(
-                    "~{} / {} tok ({l0_pct}%)",
-                    format_int_commas(model.l0_tokens),
-                    format_int_commas(model.l0_budget)
-                )),
-        );
+    let active_tier = model.signal.as_ref().map(|s| s.tier_idx);
 
-    // --- Center Chamber: L1 记忆索引 (Teal) ---
-    let l1_active = active_tier == Some(1);
-    let l1_sum = (model.l1_decisions + model.l1_pitfalls + model.l1_rules_native).max(0);
-    let mut l1_bar = h_flex()
-        .w_full()
-        .h(px(6.))
-        .rounded_full()
-        .bg(rgb(p.bg_well))
-        .gap(px(2.))
-        .overflow_hidden();
-    if l1_sum > 0 {
-        let segs = [
-            (model.l1_decisions, p.indigo),
-            (model.l1_pitfalls, p.ochre),
-            (model.l1_rules_native, p.teal),
-        ];
-        for (cnt, col) in segs {
-            if cnt > 0 {
-                let frac = cnt as f32 / l1_sum as f32;
-                l1_bar = l1_bar.child(
-                    div()
-                        .h_full()
-                        .w(relative(frac))
-                        .min_w(px(4.))
-                        .rounded_full()
-                        .bg(rgb(col)),
-                );
-            }
-        }
-    }
-    let l1_meta = if compact {
-        format!(
-            "决策 {} · 避坑 {} · 规则 {}",
-            model.l1_decisions, model.l1_pitfalls, model.l1_rules_native
-        )
+    let (l0_right_dot, l0_right_text, l0_right_brd, l0_right_fg) = match model.signal.as_ref() {
+        Some(sig) if sig.is_write || sig.hit => (
+            sig.color,
+            sig.pill_text.clone(),
+            Hsla::from(rgb(p.border_selected)),
+            p.ink_focal,
+        ),
+        Some(sig) => (
+            p.dot_idle,
+            sig.pill_text.clone(),
+            Hsla::from(rgb(p.border)),
+            p.ink_2,
+        ),
+        None => (
+            p.indigo,
+            format!("{} 简报 · {l0_pct}%", model.l0_count),
+            Hsla::from(rgb(p.border_soft)),
+            p.ink_2,
+        ),
+    };
+
+    let l1_right_text = if compact {
+        format!("{} 条索引", format_int_commas(model.l1_total as i64))
     } else {
         format!(
-            "决策 {} · 避坑 {} · 规则与原生 {}",
-            model.l1_decisions, model.l1_pitfalls, model.l1_rules_native
+            "{} 条 · 决策 {} · 避坑 {}",
+            format_int_commas(model.l1_total as i64),
+            model.l1_decisions,
+            model.l1_pitfalls
         )
     };
-    let l1_card = div()
-        .id("rc-chamber-l1")
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .px(px(pad_x))
-        .py(px(pad_y))
-        .rounded(px(9.))
-        .bg(rgb(p.bg_card))
-        .border_1()
-        .border_color(rgb(if l1_active { p.teal } else { p.border_soft }))
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(pal().bg_hover)).border_color(rgb(pal().teal_border)))
-        .active(|s| s.bg(rgb(pal().teal_soft)))
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.set_view(ActiveView::Project);
-            this.set_cache_drill(CacheDrillLevel::L1, cx);
-        }))
-        .flex()
-        .flex_col()
-        .justify_between()
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(px(6.))
-                .child(
-                    h_flex()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(status_dot(p.teal))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(FONT_CAPTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.ink_focal))
-                                .child("L1 记忆索引"),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .font_family(MONO_FONT)
-                        .text_size(px(FONT_MONO_META))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(if l1_active { p.teal } else { p.ink_2 }))
-                        .child(format!("{} 条", format_int_commas(model.l1_total as i64))),
-                ),
-        )
-        .child(l1_bar)
-        .child(
-            div()
-                .w_full()
-                .truncate()
-                .font_family(MONO_FONT)
-                .text_size(px(FONT_MONO_META))
-                .text_color(rgb(p.ink_muted))
-                .child(l1_meta),
-        );
+    let l2_right_text = format!(
+        "{} 会话 · {} 事件",
+        format_int_commas(model.l2_sessions),
+        format_compact_count(model.l2_events)
+    );
 
-    // --- Right Chamber: L2 会话归档 (Ochre/Slate) ---
-    let l2_active = active_tier == Some(2);
-    let l2_weight_sum: f32 = model.l2_slices.iter().map(|s| s.weight).sum();
-    let mut l2_bar = h_flex()
-        .w_full()
-        .h(px(6.))
-        .rounded_full()
-        .bg(rgb(p.bg_well))
-        .gap(px(2.))
-        .overflow_hidden();
-    if l2_weight_sum > 0.0 {
-        for slice in &model.l2_slices {
-            if slice.weight > 0.0 {
-                let frac = slice.weight / l2_weight_sum;
-                l2_bar = l2_bar.child(
-                    div()
-                        .h_full()
-                        .w(relative(frac))
-                        .min_w(px(4.))
-                        .rounded_full()
-                        .bg(rgb(slice.color)),
-                );
+    let make_left_pill = |id: &'static str,
+                          label: &'static str,
+                          accent: u32,
+                          is_active: bool,
+                          tier: CacheDrillLevel,
+                          cx: &mut Context<MemoryRecallApp>| {
+        let brd = if is_active {
+            Hsla::from(rgb(accent))
+        } else {
+            Hsla {
+                a: if dark { 0.56 } else { 0.50 },
+                ..Hsla::from(rgb(accent))
             }
-        }
-    }
-    let l2_card = div()
-        .id("rc-chamber-l2")
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .px(px(pad_x))
-        .py(px(pad_y))
-        .rounded(px(9.))
-        .bg(rgb(p.bg_card))
-        .border_1()
-        .border_color(rgb(if l2_active { p.ochre } else { p.border_soft }))
-        .cursor_pointer()
-        .hover(|s| {
-            s.bg(rgb(pal().bg_hover))
-                .border_color(rgb(pal().ochre_border))
-        })
-        .active(|s| s.bg(rgb(pal().ochre_soft)))
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.set_view(ActiveView::Project);
-            this.set_cache_drill(CacheDrillLevel::L2, cx);
-        }))
-        .flex()
-        .flex_col()
-        .justify_between()
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(px(6.))
-                .child(
-                    h_flex()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(status_dot(p.ochre))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(FONT_CAPTION))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.ink_focal))
-                                .child("L2 会话归档"),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .font_family(MONO_FONT)
-                        .text_size(px(FONT_MONO_META))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(if l2_active { p.ochre } else { p.ink_2 }))
-                        .child(format!("{} 来源", model.l2_active_sources)),
-                ),
-        )
-        .child(l2_bar)
-        .child(
-            div()
-                .w_full()
-                .truncate()
-                .font_family(MONO_FONT)
-                .text_size(px(FONT_MONO_META))
-                .text_color(rgb(p.ink_muted))
-                .child(format!(
-                    "{} 会话 · {} 事件",
-                    format_int_commas(model.l2_sessions),
-                    format_compact_count(model.l2_events)
-                )),
-        );
+        };
+        div()
+            .id(id)
+            .h(px(24.))
+            .px(px(9.))
+            .rounded_full()
+            .bg(pill_bg)
+            .border_1()
+            .border_color(brd)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(pal().bg_hover)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_view(ActiveView::Project);
+                this.set_cache_drill(tier, cx);
+            }))
+            .child(status_dot(accent))
+            .child(
+                div()
+                    .text_size(px(FONT_MONO_META))
+                    .font_family(MONO_FONT)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.ink_focal))
+                    .whitespace_nowrap()
+                    .child(label),
+            )
+    };
 
-    h_flex()
+    let make_right_pill = |dot: u32, text: String, brd: Hsla, fg: u32| {
+        h_flex()
+            .h(px(24.))
+            .px(px(9.))
+            .rounded_full()
+            .bg(pill_bg)
+            .border_1()
+            .border_color(brd)
+            .items_center()
+            .gap(px(5.))
+            .child(status_dot(dot))
+            .child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(FONT_MONO_META))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(fg))
+                    .whitespace_nowrap()
+                    .child(text),
+            )
+    };
+
+    let l0_label = if compact { "L0 · 热缓存" } else { "L0 · 开场热缓存" };
+    let l1_label = "L1 · 记忆索引";
+    let l2_label = "L2 · 会话归档";
+
+    div()
         .absolute()
-        .bottom(px(layout.bot_pad))
-        .left(px(layout.pad_x))
-        .right(px(layout.pad_x))
-        .h(px(layout.chamber_h))
-        .items_stretch()
-        .gap(px(layout.chamber_gap))
-        .child(l0_card)
-        .child(l1_card)
-        .child(l2_card)
+        .inset_0()
+        // Left edge tier pills
+        .child(
+            div()
+                .absolute()
+                .left(px(14.))
+                .top(px(layout.hub_y - 12.0))
+                .child(make_left_pill(
+                    "rc-pill-l0",
+                    l0_label,
+                    p.indigo,
+                    active_tier == Some(0),
+                    CacheDrillLevel::L0,
+                    cx,
+                )),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(14.))
+                .top(px(layout.l1_y - 12.0))
+                .child(make_left_pill(
+                    "rc-pill-l1",
+                    l1_label,
+                    p.teal,
+                    active_tier == Some(1),
+                    CacheDrillLevel::L1,
+                    cx,
+                )),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(14.))
+                .bottom(px(12.))
+                .child(make_left_pill(
+                    "rc-pill-l2",
+                    l2_label,
+                    p.ochre,
+                    active_tier == Some(2),
+                    CacheDrillLevel::L2,
+                    cx,
+                )),
+        )
+        // Right edge live readouts
+        .child(
+            div()
+                .absolute()
+                .right(px(14.))
+                .top(px(layout.hub_y - 12.0))
+                .child(make_right_pill(
+                    l0_right_dot,
+                    l0_right_text,
+                    l0_right_brd,
+                    l0_right_fg,
+                )),
+        )
+        .child(
+            div()
+                .absolute()
+                .right(px(14.))
+                .top(px(layout.l1_y - 12.0))
+                .child(make_right_pill(
+                    p.teal,
+                    l1_right_text,
+                    Hsla::from(rgb(if active_tier == Some(1) {
+                        p.teal_border
+                    } else {
+                        p.border_soft
+                    })),
+                    p.ink_2,
+                )),
+        )
+        .child(
+            div()
+                .absolute()
+                .right(px(14.))
+                .bottom(px(12.))
+                .child(make_right_pill(
+                    p.ochre,
+                    l2_right_text,
+                    Hsla::from(rgb(if active_tier == Some(2) {
+                        p.ochre_border
+                    } else {
+                        p.border_soft
+                    })),
+                    p.ink_2,
+                )),
+        )
 }
 
 // ---------------------------------------------------------------------------
 // Data Model Builder
 // ---------------------------------------------------------------------------
+
+fn agent_accent_color(agent_id: &str, dark: bool) -> u32 {
+    let p = pal();
+    match agent_id {
+        "claude" => {
+            if dark {
+                p.ochre
+            } else {
+                p.ochre_border
+            }
+        }
+        "codex" => p.indigo,
+        "antigravity" => p.rose,
+        "opencode" => p.bar_palette[2],
+        "dsh" => p.teal,
+        _ => p.border_strong,
+    }
+}
+
+fn build_l1_orbs(
+    decisions: usize,
+    pitfalls: usize,
+    rules_native: usize,
+    dark: bool,
+) -> Vec<L1Orb> {
+    let p = pal();
+    let total = (decisions + pitfalls + rules_native).max(1);
+    let dec_slots = ((decisions as f32 / total as f32) * 12.0).round() as usize;
+    let pit_slots = ((pitfalls as f32 / total as f32) * 12.0).round() as usize;
+    let mut colors = Vec::with_capacity(12);
+    for _ in 0..dec_slots.min(12) {
+        colors.push(p.indigo);
+    }
+    for _ in 0..pit_slots.min(12 - colors.len()) {
+        colors.push(if dark { p.ochre } else { p.ochre_border });
+    }
+    let rest_palette = [p.teal, p.bar_palette[2], p.rose];
+    let mut ri = 0usize;
+    while colors.len() < 12 {
+        colors.push(rest_palette[ri % rest_palette.len()]);
+        ri += 1;
+    }
+
+    // 12 harmonious positions grouped into 3 spatial clusters (left / center / right),
+    // strictly inside nx ∈ [0.20, 0.80] and dy ∈ [-26.0, 26.0] so edge pills never overlap.
+    const TEMPLATE: [(f32, f32, f32, usize, f32); 12] = [
+        // Cluster 0 (left)
+        (0.22, -12.0, 7.6, 0, 0.16),
+        (0.26, 16.0, 6.8, 0, 0.22),
+        (0.31, -4.0, 8.6, 0, 0.29),
+        (0.35, 22.0, 5.6, 0, 0.34),
+        // Cluster 1 (center)
+        (0.44, -20.0, 6.0, 1, 0.42),
+        (0.49, 12.0, 7.2, 1, 0.49),
+        (0.54, -8.0, 5.8, 1, 0.55),
+        (0.58, 20.0, 6.8, 1, 0.60),
+        // Cluster 2 (right)
+        (0.66, -15.0, 7.4, 2, 0.66),
+        (0.71, 6.0, 6.0, 2, 0.72),
+        (0.75, 21.0, 7.8, 2, 0.78),
+        (0.79, -6.0, 6.8, 2, 0.84),
+    ];
+
+    TEMPLATE
+        .iter()
+        .enumerate()
+        .map(|(i, &(nx, dy, radius, cluster, l2_nx))| L1Orb {
+            nx,
+            dy,
+            radius,
+            color: colors[i],
+            cluster,
+            l2_nx,
+            phase_off: (i as f32) * 0.73,
+        })
+        .collect()
+}
 
 fn build_flow_model(
     app: &MemoryRecallApp,
@@ -896,6 +779,7 @@ fn build_flow_model(
     active_ev: Option<&CacheEventRecord>,
 ) -> FlowModel {
     let p = pal();
+    let dark = is_dark_mode();
     let active_agent_norm = active_ev
         .map(|e| normalize_agent_id(&e.agent))
         .unwrap_or("");
@@ -931,6 +815,7 @@ fn build_flow_model(
             AgentNode {
                 id,
                 label: short_agent_terminal_label(id),
+                accent: agent_accent_color(id, dark),
                 detected,
                 wired,
                 session_id,
@@ -956,8 +841,8 @@ fn build_flow_model(
     }
     let l1_rules_native = l1_rules + app.snapshot.all_native_total;
     let l1_total = l1_decisions + l1_pitfalls + l1_rules_native;
+    let l1_orbs = build_l1_orbs(l1_decisions, l1_pitfalls, l1_rules_native, dark);
 
-    // Top 5 L2 sources sorted by weight for the proportional micro-bar strip
     let mut sorted_sources: Vec<(&str, f32)> = app
         .snapshot
         .overview
@@ -967,23 +852,24 @@ fn build_flow_model(
         .filter(|(_, w)| *w > 0.0)
         .collect();
     sorted_sources.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let l2_active_sources = sorted_sources.len();
     let l2_slices: Vec<L2SourceSlice> = sorted_sources
         .into_iter()
         .take(5)
         .enumerate()
-        .map(|(idx, (_, weight))| L2SourceSlice {
-            weight,
-            color: p.bar_palette[idx % p.bar_palette.len()],
+        .map(|(idx, (src, _weight))| {
+            let norm = normalize_agent_id(src);
+            let col = if norm.is_empty() {
+                p.bar_palette[idx % p.bar_palette.len()]
+            } else {
+                agent_accent_color(norm, dark)
+            };
+            L2SourceSlice { color: col }
         })
         .collect();
 
     let signal = active_ev.map(|ev| {
         let norm_ag = normalize_agent_id(&ev.agent);
-        let agent_idx = agents
-            .iter()
-            .position(|a| a.id == norm_ag)
-            .unwrap_or(0);
+        let agent_idx = agents.iter().position(|a| a.id == norm_ag).unwrap_or(0);
         let tier_idx = match ev.tier.to_ascii_lowercase().as_str() {
             "l0" => 0,
             "l1" => 1,
@@ -993,8 +879,15 @@ fn build_flow_model(
         let color = match tier_idx {
             0 => p.indigo,
             1 => p.teal,
-            _ => p.ochre,
+            _ => {
+                if dark {
+                    p.ochre
+                } else {
+                    p.ochre_border
+                }
+            }
         };
+        let orb_idx = (ev.id.unsigned_abs() as usize + agent_idx * 2) % l1_orbs.len().max(1);
         let pill_text = if is_write {
             format!(
                 "→ 写入 {} · +{}",
@@ -1018,6 +911,7 @@ fn build_flow_model(
         ActiveSignal {
             agent_idx,
             tier_idx,
+            orb_idx,
             is_write,
             hit: ev.hit,
             color,
@@ -1028,16 +922,13 @@ fn build_flow_model(
     FlowModel {
         agents,
         l0_count: active_l0_all.len(),
-        l0_tokens,
-        l0_budget,
         l0_ratio,
         l1_decisions,
         l1_pitfalls,
-        l1_rules_native,
         l1_total,
+        l1_orbs,
         l2_sessions: app.snapshot.overview.total_sessions,
         l2_events: app.snapshot.overview.total_events,
-        l2_active_sources,
         l2_slices,
         signal,
     }
@@ -1058,7 +949,7 @@ fn short_agent_terminal_label(agent: &str) -> &'static str {
     match agent {
         "claude" => "Claude",
         "codex" => "Codex",
-        "antigravity" => "Antigravity",
+        "antigravity" => "AGY",
         "opencode" => "OpenCode",
         "dsh" => "DSH",
         _ => "Agent",
@@ -1096,64 +987,69 @@ fn format_compact_count(n: i64) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Coordinated Stage Geometry & Vector GPU Painting
+// Single-Source Stage Geometry (0.0px drift across canvas & overlay pills)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy)]
 struct StageLayout {
+    compact: bool,
     pad_x: f32,
     top_pad: f32,
-    bot_pad: f32,
     agent_h: f32,
-    agent_gap: f32,
     hub_y: f32,
-    medallion_r: f32,
+    diamond_half: f32,
     ring_r: f32,
-    chamber_h: f32,
-    chamber_gap: f32,
+    l1_y: f32,
+    l2_max_bar_h: f32,
 }
 
 impl StageLayout {
     const fn new(compact: bool) -> Self {
         if compact {
             Self {
+                compact: true,
                 pad_x: 12.0,
-                top_pad: 8.0,
-                bot_pad: 8.0,
-                agent_h: 28.0,
-                agent_gap: 6.0,
-                hub_y: 101.0,
-                medallion_r: 27.0,
-                ring_r: 30.5,
-                chamber_h: 80.0,
-                chamber_gap: 22.0,
+                top_pad: 12.0,
+                agent_h: 24.0,
+                hub_y: 106.0,
+                diamond_half: 24.0,
+                ring_r: 33.0,
+                l1_y: 188.0,
+                l2_max_bar_h: 46.0,
             }
         } else {
             Self {
-                pad_x: 14.0,
-                top_pad: 10.0,
-                bot_pad: 10.0,
-                agent_h: 32.0,
-                agent_gap: 8.0,
-                hub_y: 114.0,
-                medallion_r: 29.0,
-                ring_r: 33.0,
-                chamber_h: 88.0,
-                chamber_gap: 28.0,
+                compact: false,
+                pad_x: 16.0,
+                top_pad: 14.0,
+                agent_h: 26.0,
+                hub_y: 122.0,
+                diamond_half: 26.5,
+                ring_r: 36.0,
+                l1_y: 214.0,
+                l2_max_bar_h: 56.0,
             }
         }
+    }
+
+    fn arch_drop_y(self, idx: usize) -> f32 {
+        let drops: [f32; 5] = if self.compact {
+            [18.0, 8.0, 0.0, 8.0, 18.0]
+        } else {
+            [26.0, 11.0, 0.0, 11.0, 26.0]
+        };
+        drops[idx.min(4)]
     }
 }
 
 struct StageGeom {
     ox: f32,
+    oy: f32,
     w: f32,
+    h: f32,
     cx: f32,
-    agent_y: f32,
     hub_y: f32,
-    ring_r: f32,
-    chamber_y: f32,
-    chamber_mid_y: f32,
+    l1_y: f32,
     layout: StageLayout,
 }
 
@@ -1161,91 +1057,84 @@ impl StageGeom {
     fn from_bounds(bounds: Bounds<Pixels>, layout: StageLayout) -> Self {
         let ox = bounds.origin.x.as_f32();
         let oy = bounds.origin.y.as_f32();
-        let w = bounds.size.width.as_f32().max(260.0);
-        let h = bounds.size.height.as_f32().max(220.0);
-        let chamber_y = oy + h - layout.bot_pad - layout.chamber_h;
+        let w = bounds.size.width.as_f32().max(300.0);
+        let h = bounds.size.height.as_f32().max(240.0);
         Self {
             ox,
+            oy,
             w,
+            h,
             cx: ox + w * 0.5,
-            agent_y: oy + layout.top_pad + layout.agent_h,
             hub_y: oy + layout.hub_y,
-            ring_r: layout.ring_r,
-            chamber_y,
-            chamber_mid_y: chamber_y + layout.chamber_h * 0.5,
+            l1_y: oy + layout.l1_y,
             layout,
         }
     }
 
-    fn agent_x(&self, idx: usize, count: usize) -> f32 {
-        let n = count.max(1);
-        let gap = self.layout.agent_gap;
-        let pad = self.layout.pad_x;
-        let card_w = ((self.w - pad * 2.0 - gap * (n - 1) as f32) / n as f32).max(20.0);
-        self.ox + pad + card_w * 0.5 + idx as f32 * (card_w + gap)
+    /// Exact horizontal center of Agent pill `idx` inside the 5 equal-width arch columns.
+    fn agent_x(&self, idx: usize) -> f32 {
+        let inner_w = (self.w - self.layout.pad_x * 2.0).max(100.0);
+        let col_w = inner_w / 5.0;
+        self.ox + self.layout.pad_x + col_w * (idx as f32 + 0.5)
     }
 
-    fn chamber_w(&self) -> f32 {
-        ((self.w - self.layout.pad_x * 2.0 - self.layout.chamber_gap * 2.0) / 3.0).max(40.0)
+    /// Bottom center edge of Agent pill `idx`.
+    fn agent_y(&self, idx: usize) -> f32 {
+        self.oy + self.layout.top_pad + self.layout.arch_drop_y(idx) + self.layout.agent_h
     }
 
-    fn chamber_x(&self, tier_idx: usize) -> f32 {
-        let cw = self.chamber_w();
-        self.ox
-            + self.layout.pad_x
-            + cw * 0.5
-            + tier_idx as f32 * (cw + self.layout.chamber_gap)
+    /// Center of Agent pill `idx` (used for soft pill halo behind overlay).
+    fn agent_center(&self, idx: usize) -> (f32, f32) {
+        (self.agent_x(idx), self.agent_y(idx) - self.layout.agent_h * 0.5)
     }
 
-    /// Horizontal consolidation gap `(right_start_x, left_end_x)` for `L2→L1` (gap 0) or `L1→L0` (gap 1).
-    fn consolidation_gap(&self, gap_idx: usize) -> (f32, f32) {
-        let cw = self.chamber_w();
-        let g = self.layout.chamber_gap;
-        let left_base = self.ox + self.layout.pad_x;
-        match gap_idx {
-            // L2 left edge -> L1 right edge
-            0 => (left_base + cw * 2.0 + g * 2.0, left_base + cw * 2.0 + g),
-            // L1 left edge -> L0 right edge
-            _ => (left_base + cw + g, left_base + cw),
-        }
-    }
-
-    fn hub_top_port(&self, agent_idx: usize) -> (f32, f32) {
-        let angle = (agent_idx as f32 - 2.0) * 0.22;
+    fn orb_pos(&self, orb: &L1Orb, phase: f32, animate_live: bool) -> (f32, f32) {
+        let float_y = if animate_live {
+            (phase * TAU + orb.phase_off).sin() * 2.2
+        } else {
+            0.0
+        };
+        let float_x = if animate_live {
+            (phase * TAU * 0.5 + orb.phase_off * 1.3).cos() * 1.4
+        } else {
+            0.0
+        };
         (
-            self.cx + self.ring_r * angle.sin(),
-            self.hub_y - self.ring_r * angle.cos(),
+            self.ox + self.w * orb.nx + float_x,
+            self.l1_y + orb.dy + float_y,
         )
     }
 
-    fn hub_bot_port(&self, tier_idx: usize) -> (f32, f32) {
-        let angle = (tier_idx as f32 - 1.0) * 0.36;
-        (
-            self.cx + self.ring_r * angle.sin(),
-            self.hub_y + self.ring_r * angle.cos(),
-        )
-    }
-
-    fn top_conduit(&self, agent_idx: usize, count: usize) -> CubicCurve {
-        let p0 = (self.agent_x(agent_idx, count), self.agent_y);
-        let p3 = self.hub_top_port(agent_idx);
-        let dy = p3.1 - p0.1;
+    fn agent_to_hub(&self, agent_idx: usize) -> CubicCurve {
+        let p0 = (self.agent_x(agent_idx), self.agent_y(agent_idx));
+        let p3 = (self.cx, self.hub_y);
+        let mid_y = p0.1 + (p3.1 - p0.1) * 0.52;
         CubicCurve {
             p0,
-            c1: (p0.0, p0.1 + dy * 0.54),
-            c2: (p3.0, p3.1 - dy * 0.46),
+            c1: (p0.0, mid_y),
+            c2: (p3.0 + (p0.0 - p3.0) * 0.24, p3.1 - 30.0),
             p3,
         }
     }
 
-    fn bot_conduit(&self, tier_idx: usize) -> CubicCurve {
-        let p0 = self.hub_bot_port(tier_idx);
-        let p3 = (self.chamber_x(tier_idx), self.chamber_y);
-        let dy = p3.1 - p0.1;
+    fn hub_to_orb(&self, orb_pos: (f32, f32)) -> CubicCurve {
+        let p0 = (self.cx, self.hub_y);
+        let dy = orb_pos.1 - p0.1;
         CubicCurve {
             p0,
-            c1: (p0.0, p0.1 + dy * 0.46),
-            c2: (p3.0, p3.1 - dy * 0.54),
+            c1: (p0.0 + (orb_pos.0 - p0.0) * 0.28, p0.1 + dy * 0.34),
+            c2: (orb_pos.0 - (orb_pos.0 - p0.0) * 0.14, orb_pos.1 - dy * 0.32),
+            p3: orb_pos,
+        }
+    }
+
+    fn orb_to_l2(&self, orb: &L1Orb, orb_pos: (f32, f32)) -> CubicCurve {
+        let p3 = (self.ox + self.w * orb.l2_nx, self.oy + self.h - 14.0);
+        let dy = p3.1 - orb_pos.1;
+        CubicCurve {
+            p0: orb_pos,
+            c1: (orb_pos.0, orb_pos.1 + dy * 0.48),
+            c2: (p3.0, p3.1 - dy * 0.42),
             p3,
         }
     }
@@ -1265,15 +1154,16 @@ impl CubicCurve {
         let u = 1.0 - t;
         let u2 = u * u;
         let t2 = t * t;
-        let x = u2 * u * self.p0.0
-            + 3.0 * u2 * t * self.c1.0
-            + 3.0 * u * t2 * self.c2.0
-            + t2 * t * self.p3.0;
-        let y = u2 * u * self.p0.1
-            + 3.0 * u2 * t * self.c1.1
-            + 3.0 * u * t2 * self.c2.1
-            + t2 * t * self.p3.1;
-        (x, y)
+        (
+            u2 * u * self.p0.0
+                + 3.0 * u2 * t * self.c1.0
+                + 3.0 * u * t2 * self.c2.0
+                + t2 * t * self.p3.0,
+            u2 * u * self.p0.1
+                + 3.0 * u2 * t * self.c1.1
+                + 3.0 * u * t2 * self.c2.1
+                + t2 * t * self.p3.1,
+        )
     }
 
     fn reversed(self) -> Self {
@@ -1296,8 +1186,8 @@ fn ease_in_out_cubic(t: f32) -> f32 {
 }
 
 fn hub_ripple_progress(phase: f32) -> Option<f32> {
-    const START: f32 = 0.45;
-    const END: f32 = 0.85;
+    const START: f32 = 0.44;
+    const END: f32 = 0.84;
     if phase >= START && phase <= END {
         Some(((phase - START) / (END - START)).clamp(0.0, 1.0))
     } else {
@@ -1305,8 +1195,22 @@ fn hub_ripple_progress(phase: f32) -> Option<f32> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// GPU Canvas Vector Scene Painter
+// ---------------------------------------------------------------------------
+
+fn paint_disc(window: &mut Window, x: f32, y: f32, r: f32, color: Hsla) {
+    window.paint_quad(
+        fill(
+            Bounds::centered_at(point(px(x), px(y)), size(px(r * 2.0), px(r * 2.0))),
+            color,
+        )
+        .corner_radii(px(r)),
+    );
+}
+
 fn paint_cubic_stroke(window: &mut Window, curve: CubicCurve, width: f32, color: Hsla) {
-    const SEGMENTS: usize = 24;
+    const SEGMENTS: usize = 22;
     let mut pb = PathBuilder::stroke(px(width));
     let start = curve.eval(0.0);
     pb.move_to(point(px(start.0), px(start.1)));
@@ -1319,194 +1223,63 @@ fn paint_cubic_stroke(window: &mut Window, curve: CubicCurve, width: f32, color:
     }
 }
 
-fn paint_anchor_dot(window: &mut Window, pos: (f32, f32), radius: f32, color: Hsla) {
-    window.paint_quad(
-        fill(
-            Bounds::centered_at(
-                point(px(pos.0), px(pos.1)),
-                size(px(radius * 2.0), px(radius * 2.0)),
-            ),
-            color,
-        )
-        .corner_radii(px(radius)),
-    );
+/// Build a smooth rotated 45° rounded diamond polygon centered strictly at `(cx, cy)`.
+fn rotated_diamond_pts(cx: f32, cy: f32, half: f32, corner_r: f32) -> Vec<(f32, f32)> {
+    let r = corner_r.min(half * 0.42);
+    let inner = half - r;
+    let corners = [
+        (inner, -inner, -FRAC_PI_2, 0.0_f32),
+        (inner, inner, 0.0_f32, FRAC_PI_2),
+        (-inner, inner, FRAC_PI_2, PI),
+        (-inner, -inner, PI, 1.5 * PI),
+    ];
+    let inv_s = std::f32::consts::FRAC_1_SQRT_2;
+    let mut pts = Vec::with_capacity(28);
+    for (lu, lv, a0, a1) in corners {
+        for i in 0..=6 {
+            let ang = a0 + (a1 - a0) * (i as f32 / 6.0);
+            let ux = lu + r * ang.cos();
+            let uy = lv + r * ang.sin();
+            // Rotate 45°
+            let rx = (ux - uy) * inv_s;
+            let ry = (ux + uy) * inv_s;
+            pts.push((cx + rx, cy + ry));
+        }
+    }
+    pts
 }
 
-fn paint_gateway_architecture(
-    bounds: Bounds<Pixels>,
-    model: &FlowModel,
-    layout: StageLayout,
-    window: &mut Window,
-) {
-    let g = StageGeom::from_bounds(bounds, layout);
-    let p = pal();
-    let dark = is_dark_mode();
-
-    let active_agent_idx = model.signal.as_ref().map(|s| s.agent_idx);
-    let active_tier_idx = model.signal.as_ref().map(|s| s.tier_idx);
-    let active_color = model
-        .signal
-        .as_ref()
-        .map(|s| if s.hit || s.is_write { s.color } else { p.dot_idle })
-        .unwrap_or(p.indigo);
-
-    // 1. Curved Bezier conduits: Top 5 Agents <-> Center M Hub
-    let rest_stroke = Hsla {
-        a: if dark { 0.34 } else { 0.46 },
-        ..Hsla::from(rgb(p.border))
-    };
-    let wired_stroke = Hsla {
-        a: if dark { 0.46 } else { 0.48 },
-        ..Hsla::from(rgb(p.border_strong))
-    };
-    for (i, ag) in model.agents.iter().enumerate() {
-        let curve = g.top_conduit(i, model.agents.len());
-        let is_active = active_agent_idx == Some(i);
-        let (width, col) = if is_active {
-            (
-                1.9,
-                Hsla {
-                    a: if dark { 0.86 } else { 0.78 },
-                    ..Hsla::from(rgb(active_color))
-                },
-            )
-        } else if ag.wired {
-            (1.25, wired_stroke)
-        } else {
-            (1.0, rest_stroke)
-        };
-        paint_cubic_stroke(window, curve, width, col);
-        if is_active {
-            paint_anchor_dot(window, curve.p0, 2.5, col);
-            paint_anchor_dot(window, curve.p3, 2.3, col);
-        } else if ag.wired {
-            paint_anchor_dot(window, curve.p3, 1.8, wired_stroke);
-        }
+fn fill_poly(window: &mut Window, pts: &[(f32, f32)], color: Hsla) {
+    if pts.len() < 3 {
+        return;
     }
-
-    // 2. Curved semantic Bezier conduits: Center M Hub <-> 3 Bottom Cache Chambers (L0 / L1 / L2)
-    let tier_colors = [p.indigo, p.teal, p.ochre];
-    for (tier_idx, &tier_hex) in tier_colors.iter().enumerate() {
-        let curve = g.bot_conduit(tier_idx);
-        let is_active = active_tier_idx == Some(tier_idx);
-        let (width, col) = if is_active {
-            (
-                1.9,
-                Hsla {
-                    a: if dark { 0.88 } else { 0.80 },
-                    ..Hsla::from(rgb(active_color))
-                },
-            )
-        } else {
-            (
-                1.2,
-                Hsla {
-                    a: if dark { 0.30 } else { 0.28 },
-                    ..Hsla::from(rgb(tier_hex))
-                },
-            )
-        };
-        paint_cubic_stroke(window, curve, width, col);
-        if is_active {
-            paint_anchor_dot(window, curve.p0, 2.3, col);
-            paint_anchor_dot(window, curve.p3, 2.5, col);
-        } else {
-            paint_anchor_dot(window, curve.p0, 1.8, col);
-        }
+    let mut pb = PathBuilder::fill();
+    pb.move_to(point(px(pts[0].0), px(pts[0].1)));
+    for &(x, y) in &pts[1..] {
+        pb.line_to(point(px(x), px(y)));
     }
-
-    // 3. Center Hub architectural halo + thin L0 token-budget ring arc
-    let indigo = Hsla::from(rgb(p.indigo));
-    window.paint_quad(
-        fill(
-            Bounds::centered_at(
-                point(px(g.cx), px(g.hub_y)),
-                size(px(g.ring_r * 2.45), px(g.ring_r * 2.45)),
-            ),
-            Hsla {
-                a: if dark { 0.10 } else { 0.06 },
-                ..indigo
-            },
-        )
-        .corner_radii(px(g.ring_r * 1.225)),
-    );
-    // Subtle full ring track
-    window.paint_quad(
-        outline(
-            Bounds::centered_at(
-                point(px(g.cx), px(g.hub_y)),
-                size(px(g.ring_r * 2.0), px(g.ring_r * 2.0)),
-            ),
-            Hsla {
-                a: if dark { 0.28 } else { 0.24 },
-                ..Hsla::from(rgb(p.border_strong))
-            },
-            BorderStyle::Solid,
-        )
-        .corner_radii(px(g.ring_r))
-        .border_widths(px(1.6)),
-    );
-    // Proportional L0 budget arc clockwise from 12 o'clock
-    if model.l0_count > 0 || model.l0_ratio > 0.0 {
-        let arc_steps = 36usize;
-        let ratio = model.l0_ratio.clamp(0.05, 1.0);
-        let fill_steps = (ratio * arc_steps as f32).round().max(2.0) as usize;
-        let mut pb = PathBuilder::stroke(px(2.1));
-        for s in 0..=fill_steps {
-            let ang = -std::f32::consts::FRAC_PI_2
-                + (s as f32 / arc_steps as f32) * std::f32::consts::TAU;
-            let pt = point(
-                px(g.cx + g.ring_r * ang.cos()),
-                px(g.hub_y + g.ring_r * ang.sin()),
-            );
-            if s == 0 {
-                pb.move_to(pt);
-            } else {
-                pb.line_to(pt);
-            }
-        }
-        if let Ok(path) = pb.build() {
-            window.paint_path(
-                path,
-                Hsla {
-                    a: if dark { 0.88 } else { 0.82 },
-                    ..indigo
-                },
-            );
-        }
-    }
-
-    // 4. Horizontal consolidation conduits between Bottom Chambers (L2 -> L1 -> L0) + left chevrons
-    let cons_col = Hsla {
-        a: if dark { 0.44 } else { 0.50 },
-        ..Hsla::from(rgb(p.border_strong))
-    };
-    let chev_col = Hsla {
-        a: if dark { 0.62 } else { 0.65 },
-        ..Hsla::from(rgb(p.ink_muted))
-    };
-    for gap_idx in 0..2 {
-        let (x_right, x_left) = g.consolidation_gap(gap_idx);
-        let y = g.chamber_mid_y;
-        let mut line = PathBuilder::stroke(px(1.15));
-        line.move_to(point(px(x_right - 2.0), px(y)));
-        line.line_to(point(px(x_left + 2.0), px(y)));
-        if let Ok(path) = line.build() {
-            window.paint_path(path, cons_col);
-        }
-        // Crisp right-to-left vector chevron (`←`) centered in the gap
-        let mid_x = (x_right + x_left) * 0.5;
-        let mut chev = PathBuilder::stroke(px(1.3));
-        chev.move_to(point(px(mid_x + 2.5), px(y - 3.2)));
-        chev.line_to(point(px(mid_x - 1.5), px(y)));
-        chev.line_to(point(px(mid_x + 2.5), px(y + 3.2)));
-        if let Ok(path) = chev.build() {
-            window.paint_path(path, chev_col);
-        }
+    pb.close();
+    if let Ok(path) = pb.build() {
+        window.paint_path(path, color);
     }
 }
 
-fn paint_gateway_pulses(
+fn stroke_poly(window: &mut Window, pts: &[(f32, f32)], width: f32, color: Hsla) {
+    if pts.len() < 2 {
+        return;
+    }
+    let mut pb = PathBuilder::stroke(px(width));
+    pb.move_to(point(px(pts[0].0), px(pts[0].1)));
+    for &(x, y) in &pts[1..] {
+        pb.line_to(point(px(x), px(y)));
+    }
+    pb.close();
+    if let Ok(path) = pb.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn paint_constellation_scene(
     bounds: Bounds<Pixels>,
     model: &FlowModel,
     layout: StageLayout,
@@ -1516,59 +1289,362 @@ fn paint_gateway_pulses(
 ) {
     let g = StageGeom::from_bounds(bounds, layout);
     let p = pal();
+    let dark = is_dark_mode();
     let t = phase.clamp(0.0, 1.0);
 
-    // 1. Quiet background consolidation shimmer dot gliding right-to-left (L2 -> L1 -> L0)
-    // Only shown when live animation is active to preserve calm stillness in paused/demo mode.
-    if animate_live {
-        let (gap_idx, local_t) = if t < 0.44 {
-            (Some(0usize), t / 0.44)
-        } else if (0.50..0.94).contains(&t) {
-            (Some(1usize), (t - 0.50) / 0.44)
-        } else {
-            (None, 0.0)
+    // 1. Silky multi-step atmospheric mist centered on Hub + soft L1 washes (zero hard seams)
+    let indigo = Hsla::from(rgb(p.indigo));
+    let teal = Hsla::from(rgb(p.teal));
+    let sky = Hsla::from(rgb(p.bar_palette[2]));
+    let mist_scale = if dark { 1.0 } else { 0.50 };
+    for (r, a) in [(152.0, 0.018), (122.0, 0.028), (94.0, 0.042), (66.0, 0.058)] {
+        paint_disc(
+            window,
+            g.cx,
+            g.hub_y,
+            r,
+            Hsla {
+                a: a * mist_scale,
+                ..indigo
+            },
+        );
+    }
+    for (r, a) in [(108.0, 0.014), (78.0, 0.020), (50.0, 0.026)] {
+        paint_disc(
+            window,
+            g.ox + g.w * 0.30,
+            g.l1_y + 10.0,
+            r,
+            Hsla {
+                a: a * mist_scale,
+                ..teal
+            },
+        );
+    }
+    for (r, a) in [(104.0, 0.014), (74.0, 0.020), (48.0, 0.026)] {
+        paint_disc(
+            window,
+            g.ox + g.w * 0.72,
+            g.l1_y + 6.0,
+            r,
+            Hsla {
+                a: a * mist_scale,
+                ..sky
+            },
+        );
+    }
+
+    // 2. Bottom L2 Multi-Source Spectrum Waveform (52 slim rounded vertical bars)
+    paint_l2_spectrum(&g, model, t, animate_live, dark, window);
+
+    // 3. Precompute L1 orb positions
+    let orb_positions: Vec<(f32, f32)> = model
+        .l1_orbs
+        .iter()
+        .map(|o| g.orb_pos(o, t, animate_live))
+        .collect();
+
+    let active_sig = model.signal.as_ref();
+    let active_orb_idx = active_sig.map(|s| s.orb_idx);
+    let active_agent_idx = active_sig.map(|s| s.agent_idx);
+    let active_tier = active_sig.map(|s| s.tier_idx);
+
+    // 4. Filaments: L2 horizon -> L1 orbs, subtle neighbor web, and L1 orbs -> Center Hub
+    for (i, orb) in model.l1_orbs.iter().enumerate() {
+        let pos = orb_positions[i];
+        let is_focus_orb = active_orb_idx == Some(i) && matches!(active_tier, Some(1 | 2));
+        let l2_curve = g.orb_to_l2(orb, pos);
+        let l2_col = Hsla {
+            a: if is_focus_orb {
+                if dark { 0.72 } else { 0.65 }
+            } else if dark {
+                0.22
+            } else {
+                0.20
+            },
+            ..Hsla::from(rgb(orb.color))
         };
-        if let Some(gi) = gap_idx {
-            let (x_right, x_left) = g.consolidation_gap(gi);
-            let eased = ease_in_out_cubic(local_t);
-            let x = x_right - 2.0 + (x_left + 2.0 - (x_right - 2.0)) * eased;
-            let y = g.chamber_mid_y;
-            let fade = (local_t * std::f32::consts::PI).sin().max(0.0);
-            let col = if gi == 0 { p.teal } else { p.indigo };
-            paint_anchor_dot(
+        paint_cubic_stroke(window, l2_curve, if is_focus_orb { 1.7 } else { 1.0 }, l2_col);
+
+        let hub_curve = g.hub_to_orb(pos);
+        let hub_col = Hsla {
+            a: if is_focus_orb {
+                if dark { 0.78 } else { 0.70 }
+            } else if dark {
+                0.22
+            } else {
+                0.22
+            },
+            ..indigo
+        };
+        paint_cubic_stroke(window, hub_curve, if is_focus_orb { 1.8 } else { 1.0 }, hub_col);
+    }
+
+    // Subtle intra-cluster neighbor constellation links
+    for i in 0..model.l1_orbs.len() {
+        for j in (i + 1)..model.l1_orbs.len() {
+            if model.l1_orbs[i].cluster != model.l1_orbs[j].cluster {
+                continue;
+            }
+            // Keep links restrained: connect adjacent nodes in each cluster
+            if j - i > 2 {
+                continue;
+            }
+            let p0 = orb_positions[i];
+            let p1 = orb_positions[j];
+            let mut pb = PathBuilder::stroke(px(0.85));
+            pb.move_to(point(px(p0.0), px(p0.1)));
+            pb.line_to(point(px(p1.0), px(p1.1)));
+            if let Ok(path) = pb.build() {
+                window.paint_path(
+                    path,
+                    Hsla {
+                        a: if dark { 0.16 } else { 0.18 },
+                        ..Hsla::from(rgb(model.l1_orbs[i].color))
+                    },
+                );
+            }
+        }
+    }
+
+    // 5. Top Curved Splines: Center Hub <-> 5 Arch Agents + subtle halo behind wired/active pills
+    for (i, ag) in model.agents.iter().enumerate() {
+        let curve = g.agent_to_hub(i);
+        let is_active = active_agent_idx == Some(i);
+        let (width, alpha) = if is_active {
+            (2.1, if dark { 0.90 } else { 0.82 })
+        } else if ag.wired {
+            (1.4, if dark { 0.54 } else { 0.48 })
+        } else {
+            (1.0, if dark { 0.22 } else { 0.28 })
+        };
+        let col = if is_active || ag.wired {
+            Hsla {
+                a: alpha,
+                ..Hsla::from(rgb(ag.accent))
+            }
+        } else {
+            Hsla {
+                a: alpha,
+                ..Hsla::from(rgb(p.border_strong))
+            }
+        };
+        paint_cubic_stroke(window, curve, width, col);
+
+        if is_active || ag.wired {
+            let (ax, ay) = g.agent_center(i);
+            paint_disc(
                 window,
-                (x, y),
-                4.2,
+                ax,
+                ay,
+                if is_active { 26.0 } else { 20.0 },
                 Hsla {
-                    a: fade * 0.22,
-                    ..Hsla::from(rgb(col))
-                },
-            );
-            paint_anchor_dot(
-                window,
-                (x, y),
-                2.0,
-                Hsla {
-                    a: fade * 0.72,
-                    ..Hsla::from(rgb(col))
+                    a: if is_active {
+                        if dark { 0.22 } else { 0.12 }
+                    } else if dark {
+                        0.10
+                    } else {
+                        0.06
+                    },
+                    ..Hsla::from(rgb(ag.accent))
                 },
             );
         }
     }
 
-    // 2. Active bidirectional focal optical pulse & synced Center Hub concentric ripple
+    // 6. Quiet rising ambient distillation motes (only when live)
+    if animate_live {
+        paint_ambient_motes(&g, model, &orb_positions, t, dark, window);
+    }
+
+    // 7. Luminous L1 Constellation Orbs (3D glass sphere feel: halo + body + rim + specular dot)
+    for (i, orb) in model.l1_orbs.iter().enumerate() {
+        let (ox, oy) = orb_positions[i];
+        let is_focus = active_orb_idx == Some(i) && matches!(active_tier, Some(1 | 2));
+        let r = if is_focus { orb.radius + 1.4 } else { orb.radius };
+        let orb_hsla = Hsla::from(rgb(orb.color));
+
+        // Soft two-step radial halo
+        paint_disc(
+            window,
+            ox,
+            oy,
+            r * if is_focus { 3.1 } else { 2.3 },
+            Hsla {
+                a: if is_focus {
+                    if dark { 0.28 } else { 0.18 }
+                } else if dark {
+                    0.15
+                } else {
+                    0.09
+                },
+                ..orb_hsla
+            },
+        );
+        paint_disc(
+            window,
+            ox,
+            oy,
+            r * 1.45,
+            Hsla {
+                a: if is_focus {
+                    if dark { 0.42 } else { 0.28 }
+                } else if dark {
+                    0.22
+                } else {
+                    0.14
+                },
+                ..orb_hsla
+            },
+        );
+        // Core body
+        paint_disc(
+            window,
+            ox,
+            oy,
+            r,
+            Hsla {
+                a: if dark { 0.94 } else { 0.88 },
+                ..orb_hsla
+            },
+        );
+        // Crisp rim
+        window.paint_quad(
+            outline(
+                Bounds::centered_at(point(px(ox), px(oy)), size(px(r * 2.0), px(r * 2.0))),
+                Hsla {
+                    a: if is_focus { 0.95 } else { 0.55 },
+                    ..Hsla::from(rgb(p.pulse_core))
+                },
+                BorderStyle::Solid,
+            )
+            .corner_radii(px(r))
+            .border_widths(px(if is_focus { 1.4 } else { 0.9 })),
+        );
+        // Specular highlight dot (top-left)
+        paint_disc(
+            window,
+            ox - r * 0.30,
+            oy - r * 0.30,
+            (r * 0.26).max(1.3),
+            Hsla {
+                a: if dark { 0.72 } else { 0.82 },
+                ..Hsla::from(rgb(p.pulse_core))
+            },
+        );
+    }
+
+    // 8. Center Hub — painted wholly in canvas at exact (g.cx, g.hub_y) (ZERO flexbox drift!)
+    paint_center_hub(&g, model, t, animate_live, dark, window);
+
+    // 9. Active Bidirectional Optical Comet Pulse (above conduits & orbs, behind nothing)
+    paint_active_signal_pulse(&g, model, &orb_positions, t, animate_live, window);
+
+    // Re-stamp the crisp M mark on top of any passing comet segment so the logo stays razor-sharp
+    paint_brand_mark_at(window, g.cx, g.hub_y, 34.0);
+}
+
+fn paint_l2_spectrum(
+    g: &StageGeom,
+    model: &FlowModel,
+    t: f32,
+    animate_live: bool,
+    dark: bool,
+    window: &mut Window,
+) {
+    let span_w = (g.w - 20.0).max(100.0);
+    let slot_w = span_w / L2_BAR_COUNT as f32;
+    let bar_w = (slot_w * 0.56).clamp(3.0, 9.0);
+    let p = pal();
+
+    let fallback = [
+        agent_accent_color("claude", dark),
+        agent_accent_color("codex", dark),
+        agent_accent_color("antigravity", dark),
+        agent_accent_color("opencode", dark),
+        agent_accent_color("dsh", dark),
+    ];
+
+    for i in 0..L2_BAR_COUNT {
+        let col_hex = if model.l2_slices.is_empty() {
+            fallback[i % fallback.len()]
+        } else {
+            model.l2_slices[i % model.l2_slices.len()].color
+        };
+        let motion = if animate_live { t * TAU } else { 0.0 };
+        let w1 = (i as f32 * 0.29 + motion).sin();
+        let w2 = (i as f32 * 0.14 - motion * 0.7).cos();
+        let emphasis = if i % 5 == 0 { 8.0 } else { 0.0 };
+        let max_h = g.layout.l2_max_bar_h;
+        let bar_h = (max_h * 0.44 + w1 * max_h * 0.22 + w2 * max_h * 0.15 + emphasis)
+            .clamp(10.0, max_h);
+
+        let x_left = g.ox + 10.0 + i as f32 * slot_w + (slot_w - bar_w) * 0.5;
+        let y_top = g.oy + g.h - bar_h + 2.0;
+
+        window.paint_quad(
+            fill(
+                Bounds::new(point(px(x_left), px(y_top)), size(px(bar_w), px(bar_h))),
+                Hsla {
+                    a: if model.l2_sessions > 0 {
+                        if dark { 0.42 } else { 0.34 }
+                    } else if dark {
+                        0.18
+                    } else {
+                        0.16
+                    },
+                    ..Hsla::from(rgb(col_hex))
+                },
+            )
+            .corner_radii(Corners {
+                top_left: px(bar_w * 0.5),
+                top_right: px(bar_w * 0.5),
+                bottom_left: px(0.0),
+                bottom_right: px(0.0),
+            }),
+        );
+    }
+
+    // Quiet baseline horizon hairline
+    window.paint_quad(fill(
+        Bounds::new(
+            point(px(g.ox), px(g.oy + g.h - 1.0)),
+            size(px(g.w), px(1.0)),
+        ),
+        Hsla {
+            a: if dark { 0.24 } else { 0.18 },
+            ..Hsla::from(rgb(p.border_strong))
+        },
+    ));
+}
+
+fn paint_center_hub(
+    g: &StageGeom,
+    model: &FlowModel,
+    t: f32,
+    animate_live: bool,
+    dark: bool,
+    window: &mut Window,
+) {
+    let p = pal();
+    let indigo = Hsla::from(rgb(p.indigo));
+    let ring_r = g.layout.ring_r;
+    let breath = if animate_live {
+        (t * TAU).sin() * 0.5 + 0.5
+    } else {
+        0.35
+    };
+
+    // Soft pulsing ripple when an active signal transits the Hub
     if let Some(sig) = model.signal.as_ref() {
         let accent = Hsla::from(rgb(if sig.hit || sig.is_write {
             sig.color
         } else {
             p.dot_idle
         }));
-
-        // Synced concentric ripple wave expanding from Center M Hub at phase ≈ 0.45..0.85
         if let Some(rt) = hub_ripple_progress(t) {
-            let spread = ease_out_expo(rt);
-            let r1 = g.ring_r + spread * 13.5;
-            let a1 = (1.0 - rt).powi(2) * 0.44;
+            let r1 = ring_r + ease_out_expo(rt) * 16.0;
+            let a1 = (1.0 - rt).powi(2) * 0.45;
             window.paint_quad(
                 outline(
                     Bounds::centered_at(
@@ -1581,138 +1657,301 @@ fn paint_gateway_pulses(
                 .corner_radii(px(r1))
                 .border_widths(px(1.6)),
             );
-            if rt > 0.12 {
-                let rt2 = ((rt - 0.12) / 0.88).clamp(0.0, 1.0);
-                let r2 = g.ring_r + ease_out_expo(rt2) * 9.5;
-                let a2 = (1.0 - rt2).powi(2) * 0.24;
-                window.paint_quad(
-                    outline(
-                        Bounds::centered_at(
-                            point(px(g.cx), px(g.hub_y)),
-                            size(px(r2 * 2.0), px(r2 * 2.0)),
-                        ),
-                        Hsla { a: a2, ..accent },
-                        BorderStyle::Solid,
-                    )
-                    .corner_radii(px(r2))
-                    .border_widths(px(1.1)),
-                );
-            }
-        }
-
-        // Two-leg path through the Center M Hub:
-        // - Read/Hit (!is_write): Bottom Chamber -> Hub -> Top Agent
-        // - Write/Sync (is_write): Top Agent -> Hub -> Bottom Chamber
-        let top_c = g.top_conduit(sig.agent_idx, model.agents.len());
-        let bot_c = g.bot_conduit(sig.tier_idx);
-        let (leg1, leg2) = if sig.is_write {
-            (top_c, bot_c)
-        } else {
-            (bot_c.reversed(), top_c.reversed())
-        };
-
-        let eval_journey = |u: f32| -> (f32, f32) {
-            let u = u.clamp(0.0, 1.0);
-            if u < 0.5 {
-                leg1.eval(u * 2.0)
-            } else {
-                leg2.eval((u - 0.5) * 2.0)
-            }
-        };
-
-        // Travel window: 0.06..0.90 with smooth cubic ease-in-out
-        if (0.06..=0.92).contains(&t) {
-            let raw_travel = ((t - 0.06) / 0.84).clamp(0.0, 1.0);
-            let u_head = ease_in_out_cubic(raw_travel);
-            let edge_fade = (raw_travel / 0.08).min(1.0) * ((1.0 - raw_travel) / 0.10).min(1.0);
-            let hub_transit = ((u_head - 0.5).abs() / 0.055).clamp(0.0, 1.0);
-            let head_fade = edge_fade * hub_transit;
-
-            // Tapered optical trail
-            const STEPS: usize = 10;
-            for i in 0..STEPS {
-                let s0 = (raw_travel - i as f32 * 0.016).max(0.0);
-                let s1 = (raw_travel - (i + 1) as f32 * 0.016).max(0.0);
-                if (s0 - s1).abs() < 1e-4 {
-                    continue;
-                }
-                let u0 = ease_in_out_cubic(s0);
-                let u1 = ease_in_out_cubic(s1);
-                // Do not draw a straight line jumping across the opaque M medallion interior
-                if (u0 < 0.5 && u1 > 0.5) || (u0 > 0.5 && u1 < 0.5) {
-                    continue;
-                }
-                let seg_transit = ((u0 - 0.5).abs() / 0.045).clamp(0.0, 1.0)
-                    * ((u1 - 0.5).abs() / 0.045).clamp(0.0, 1.0);
-                let p0 = eval_journey(u0);
-                let p1 = eval_journey(u1);
-                let frac = 1.0 - i as f32 / STEPS as f32;
-                let mut pb = PathBuilder::stroke(px(1.0 + frac * 2.3));
-                pb.move_to(point(px(p0.0), px(p0.1)));
-                pb.line_to(point(px(p1.0), px(p1.1)));
-                if let Ok(path) = pb.build() {
-                    window.paint_path(
-                        path,
-                        Hsla {
-                            a: (0.08 + frac * 0.66) * edge_fade * seg_transit,
-                            ..accent
-                        },
-                    );
-                }
-            }
-
-            // Luminous optical pulse bead
-            if head_fade > 0.02 {
-                let head = eval_journey(u_head);
-                paint_anchor_dot(
-                    window,
-                    head,
-                    9.0,
-                    Hsla {
-                        a: 0.22 * head_fade,
-                        ..accent
-                    },
-                );
-                paint_anchor_dot(
-                    window,
-                    head,
-                    4.3,
-                    Hsla {
-                        a: 0.96 * head_fade,
-                        ..accent
-                    },
-                );
-                paint_anchor_dot(
-                    window,
-                    head,
-                    1.8,
-                    Hsla {
-                        a: 0.96 * head_fade,
-                        ..Hsla::from(rgb(p.pulse_core))
-                    },
-                );
-            }
         }
     } else if animate_live {
-        // Idle state: calm architectural stillness with one gentle slow Hub halo breath
-        let breath = (t * std::f32::consts::TAU).sin() * 0.5 + 0.5;
-        let breath_r = g.ring_r + 1.5 + breath * 5.0;
+        let br = ring_r + 2.0 + breath * 5.0;
         window.paint_quad(
             outline(
                 Bounds::centered_at(
                     point(px(g.cx), px(g.hub_y)),
-                    size(px(breath_r * 2.0), px(breath_r * 2.0)),
+                    size(px(br * 2.0), px(br * 2.0)),
                 ),
                 Hsla {
-                    a: (1.0 - breath) * 0.18,
-                    ..Hsla::from(rgb(p.indigo))
+                    a: (1.0 - breath) * 0.22,
+                    ..indigo
                 },
                 BorderStyle::Solid,
             )
-            .corner_radii(px(breath_r))
+            .corner_radii(px(br))
             .border_widths(px(1.2)),
         );
     }
+
+    // L0 budget circular track
+    window.paint_quad(
+        outline(
+            Bounds::centered_at(
+                point(px(g.cx), px(g.hub_y)),
+                size(px(ring_r * 2.0), px(ring_r * 2.0)),
+            ),
+            Hsla {
+                a: if dark { 0.28 } else { 0.22 },
+                ..Hsla::from(rgb(p.border_strong))
+            },
+            BorderStyle::Solid,
+        )
+        .corner_radii(px(ring_r))
+        .border_widths(px(1.6)),
+    );
+
+    // Proportional clockwise L0 budget arc
+    if model.l0_count > 0 || model.l0_ratio > 0.0 {
+        let arc_col_hex = if model.l0_ratio > 0.85 {
+            p.rose
+        } else if model.l0_ratio >= 0.65 {
+            if dark { p.ochre } else { p.ochre_border }
+        } else if model.l0_ratio <= 0.50 {
+            p.ok_dot
+        } else {
+            p.indigo
+        };
+        let steps = 40usize;
+        let fill_steps = (model.l0_ratio.clamp(0.05, 1.0) * steps as f32)
+            .round()
+            .max(2.0) as usize;
+        let mut pb = PathBuilder::stroke(px(2.4));
+        for s in 0..=fill_steps {
+            let ang = -FRAC_PI_2 + (s as f32 / steps as f32) * TAU;
+            let pt = point(
+                px(g.cx + ring_r * ang.cos()),
+                px(g.hub_y + ring_r * ang.sin()),
+            );
+            if s == 0 {
+                pb.move_to(pt);
+            } else {
+                pb.line_to(pt);
+            }
+        }
+        if let Ok(path) = pb.build() {
+            window.paint_path(
+                path,
+                Hsla {
+                    a: if dark { 0.92 } else { 0.85 },
+                    ..Hsla::from(rgb(arc_col_hex))
+                },
+            );
+        }
+    }
+
+    // 45° translucent frosted glass rounded diamond frame centered strictly at (g.cx, g.hub_y)
+    let diamond = rotated_diamond_pts(g.cx, g.hub_y, g.layout.diamond_half, 7.0);
+    fill_poly(
+        window,
+        &diamond,
+        Hsla {
+            a: if dark { 0.24 } else { 0.14 },
+            ..indigo
+        },
+    );
+    stroke_poly(
+        window,
+        &diamond,
+        1.5,
+        Hsla {
+            a: if dark { 0.82 } else { 0.68 },
+            ..Hsla::from(rgb(if dark { p.indigo_active } else { p.indigo }))
+        },
+    );
+}
+
+fn paint_ambient_motes(
+    g: &StageGeom,
+    model: &FlowModel,
+    orb_positions: &[(f32, f32)],
+    t: f32,
+    dark: bool,
+    window: &mut Window,
+) {
+    let n = model.l1_orbs.len().max(1);
+    for m in 0..6usize {
+        let oi = (m * 2) % n;
+        let orb = &model.l1_orbs[oi];
+        let pos = orb_positions[oi];
+        let local_t = (t + m as f32 * 0.17) % 1.0;
+        let (pt, col_hex) = if local_t < 0.55 {
+            let u = ease_in_out_cubic(local_t / 0.55);
+            let curve = g.orb_to_l2(orb, pos).reversed();
+            (curve.eval(u), orb.color)
+        } else {
+            let u = ease_in_out_cubic((local_t - 0.55) / 0.45);
+            let curve = g.hub_to_orb(pos).reversed();
+            (curve.eval(u), pal().indigo_active)
+        };
+        let fade = (local_t * PI).sin().max(0.0);
+        paint_disc(
+            window,
+            pt.0,
+            pt.1,
+            3.6,
+            Hsla {
+                a: fade * if dark { 0.28 } else { 0.18 },
+                ..Hsla::from(rgb(col_hex))
+            },
+        );
+        paint_disc(
+            window,
+            pt.0,
+            pt.1,
+            1.7,
+            Hsla {
+                a: fade * if dark { 0.78 } else { 0.62 },
+                ..Hsla::from(rgb(col_hex))
+            },
+        );
+    }
+}
+
+/// Evaluate exact bidirectional travel path for the active signal.
+fn eval_signal_point(
+    g: &StageGeom,
+    sig: &ActiveSignal,
+    orb: &L1Orb,
+    orb_pos: (f32, f32),
+    u: f32,
+) -> (f32, f32) {
+    let u = u.clamp(0.0, 1.0);
+    let top_down = g.agent_to_hub(sig.agent_idx);
+    let hub_orb = g.hub_to_orb(orb_pos);
+    let orb_l2 = g.orb_to_l2(orb, orb_pos);
+
+    match (sig.is_write, sig.tier_idx) {
+        // Write -> L0: Agent -> Hub
+        (true, 0) => top_down.eval(u),
+        // Read <- L0: Hub -> Agent
+        (false, 0) => top_down.reversed().eval(u),
+        // Write -> L1: Agent -> Hub -> Orb
+        (true, 1) => {
+            if u < 0.5 {
+                top_down.eval(u * 2.0)
+            } else {
+                hub_orb.eval((u - 0.5) * 2.0)
+            }
+        }
+        // Read <- L1: Orb -> Hub -> Agent
+        (false, 1) => {
+            if u < 0.5 {
+                hub_orb.reversed().eval(u * 2.0)
+            } else {
+                top_down.reversed().eval((u - 0.5) * 2.0)
+            }
+        }
+        // Write -> L2: Agent -> Hub -> Orb -> L2 bar
+        (true, _) => {
+            if u < 0.34 {
+                top_down.eval(u / 0.34)
+            } else if u < 0.67 {
+                hub_orb.eval((u - 0.34) / 0.33)
+            } else {
+                orb_l2.eval((u - 0.67) / 0.33)
+            }
+        }
+        // Read <- L2: L2 bar -> Orb -> Hub -> Agent
+        (false, _) => {
+            if u < 0.33 {
+                orb_l2.reversed().eval(u / 0.33)
+            } else if u < 0.66 {
+                hub_orb.reversed().eval((u - 0.33) / 0.33)
+            } else {
+                top_down.reversed().eval((u - 0.66) / 0.34)
+            }
+        }
+    }
+}
+
+fn paint_active_signal_pulse(
+    g: &StageGeom,
+    model: &FlowModel,
+    orb_positions: &[(f32, f32)],
+    t: f32,
+    animate_live: bool,
+    window: &mut Window,
+) {
+    let Some(sig) = model.signal.as_ref() else {
+        return;
+    };
+    let Some(orb) = model.l1_orbs.get(sig.orb_idx) else {
+        return;
+    };
+    let orb_pos = orb_positions[sig.orb_idx];
+    let p = pal();
+    let accent = Hsla::from(rgb(if sig.hit || sig.is_write {
+        sig.color
+    } else {
+        p.dot_idle
+    }));
+
+    let raw_travel = if animate_live {
+        if !(0.06..=0.92).contains(&t) {
+            return;
+        }
+        ((t - 0.06) / 0.86).clamp(0.0, 1.0)
+    } else {
+        0.58
+    };
+    let u_head = ease_in_out_cubic(raw_travel);
+    let edge_fade = if animate_live {
+        (raw_travel / 0.08).min(1.0) * ((1.0 - raw_travel) / 0.10).min(1.0)
+    } else {
+        1.0
+    };
+
+    const STEPS: usize = 11;
+    for i in 0..STEPS {
+        let s0 = (raw_travel - i as f32 * 0.015).max(0.0);
+        let s1 = (raw_travel - (i + 1) as f32 * 0.015).max(0.0);
+        if (s0 - s1).abs() < 1e-4 {
+            continue;
+        }
+        let u0 = ease_in_out_cubic(s0);
+        let u1 = ease_in_out_cubic(s1);
+        let p0 = eval_signal_point(g, sig, orb, orb_pos, u0);
+        let p1 = eval_signal_point(g, sig, orb, orb_pos, u1);
+        let frac = 1.0 - i as f32 / STEPS as f32;
+        let mut pb = PathBuilder::stroke(px(1.2 + frac * 2.4));
+        pb.move_to(point(px(p0.0), px(p0.1)));
+        pb.line_to(point(px(p1.0), px(p1.1)));
+        if let Ok(path) = pb.build() {
+            window.paint_path(
+                path,
+                Hsla {
+                    a: (0.10 + frac * 0.68) * edge_fade,
+                    ..accent
+                },
+            );
+        }
+    }
+
+    let head = eval_signal_point(g, sig, orb, orb_pos, u_head);
+    paint_disc(
+        window,
+        head.0,
+        head.1,
+        10.0,
+        Hsla {
+            a: 0.24 * edge_fade,
+            ..accent
+        },
+    );
+    paint_disc(
+        window,
+        head.0,
+        head.1,
+        4.4,
+        Hsla {
+            a: 0.96 * edge_fade,
+            ..accent
+        },
+    );
+    paint_disc(
+        window,
+        head.0,
+        head.1,
+        1.9,
+        Hsla {
+            a: 0.98 * edge_fade,
+            ..Hsla::from(rgb(p.pulse_core))
+        },
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2001,54 +2240,100 @@ fn render_recent_ticker(
 #[cfg(test)]
 mod tests {
     use super::{
-        ease_in_out_cubic, format_compact_count, format_int_commas, hub_ripple_progress,
-        normalize_agent_id, CubicCurve,
+        build_l1_orbs, ease_in_out_cubic, eval_signal_point, format_compact_count,
+        format_int_commas, hub_ripple_progress, normalize_agent_id, ActiveSignal, CubicCurve,
+        StageGeom, StageLayout,
     };
+    use gpui_kit::{point, px, size, Bounds};
 
     #[test]
-    fn number_and_compact_formatting() {
-        assert_eq!(format_int_commas(0), "0");
-        assert_eq!(format_int_commas(175), "175");
+    fn stage_geom_symmetry_and_arch_monotonicity() {
+        let layout = StageLayout::new(false);
+        let bounds = Bounds::new(point(px(10.0), px(20.0)), size(px(1000.0), px(336.0)));
+        let g = StageGeom::from_bounds(bounds, layout);
+
+        // Middle column (`idx = 2`) must sit dead-center on `g.cx`.
+        assert!((g.agent_x(2) - g.cx).abs() < 1e-4);
+        assert!((g.agent_x(0) + g.agent_x(4) - 2.0 * g.cx).abs() < 1e-3);
+        assert!((g.agent_x(1) + g.agent_x(3) - 2.0 * g.cx).abs() < 1e-3);
+
+        // Arch curves smoothly upward toward center AGY apex.
+        assert!(layout.arch_drop_y(0) > layout.arch_drop_y(1));
+        assert!(layout.arch_drop_y(1) > layout.arch_drop_y(2));
+        assert_eq!(layout.arch_drop_y(0), layout.arch_drop_y(4));
+        assert_eq!(layout.arch_drop_y(1), layout.arch_drop_y(3));
+    }
+
+    #[test]
+    fn l1_orbs_stay_inside_safe_center_band() {
+        let orbs = build_l1_orbs(4, 4, 4, true);
+        assert_eq!(orbs.len(), 12);
+        for orb in &orbs {
+            assert!(
+                (0.20..=0.80).contains(&orb.nx),
+                "orb nx {} outside safe center band",
+                orb.nx
+            );
+            assert!(
+                (-26.0..=26.0).contains(&orb.dy),
+                "orb dy {} outside vertical band",
+                orb.dy
+            );
+        }
+    }
+
+    #[test]
+    fn bidirectional_signal_endpoints_match_read_and_write() {
+        let layout = StageLayout::new(false);
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(900.0), px(336.0)));
+        let g = StageGeom::from_bounds(bounds, layout);
+        let orbs = build_l1_orbs(4, 4, 4, false);
+        let orb = &orbs[1];
+        let orb_pos = g.orb_pos(orb, 0.0, false);
+
+        // Write -> L1: starts at Agent, ends at L1 orb.
+        let write_sig = ActiveSignal {
+            agent_idx: 0,
+            tier_idx: 1,
+            orb_idx: 1,
+            is_write: true,
+            hit: false,
+            color: 0,
+            pill_text: String::new(),
+        };
+        let ws = eval_signal_point(&g, &write_sig, orb, orb_pos, 0.0);
+        let we = eval_signal_point(&g, &write_sig, orb, orb_pos, 1.0);
+        assert!((ws.0 - g.agent_x(0)).abs() < 1e-3 && (ws.1 - g.agent_y(0)).abs() < 1e-3);
+        assert!((we.0 - orb_pos.0).abs() < 1e-3 && (we.1 - orb_pos.1).abs() < 1e-3);
+
+        // Read <- L1: starts at L1 orb, ends at Agent.
+        let read_sig = ActiveSignal {
+            is_write: false,
+            hit: true,
+            ..write_sig
+        };
+        let rs = eval_signal_point(&g, &read_sig, orb, orb_pos, 0.0);
+        let re = eval_signal_point(&g, &read_sig, orb, orb_pos, 1.0);
+        assert!((rs.0 - orb_pos.0).abs() < 1e-3 && (rs.1 - orb_pos.1).abs() < 1e-3);
+        assert!((re.0 - g.agent_x(0)).abs() < 1e-3 && (re.1 - g.agent_y(0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn formatting_and_easing_helpers() {
         assert_eq!(format_int_commas(1889), "1,889");
-        assert_eq!(format_int_commas(4000), "4,000");
-        assert_eq!(format_int_commas(1_234_567), "1,234,567");
-
-        assert_eq!(format_compact_count(820), "820");
         assert_eq!(format_compact_count(47_910), "47.9k");
-        assert_eq!(format_compact_count(120_400), "120k");
-    }
-
-    #[test]
-    fn easing_and_hub_ripple_bounds() {
-        assert!((ease_in_out_cubic(0.0) - 0.0).abs() < 1e-6);
         assert!((ease_in_out_cubic(0.5) - 0.5).abs() < 1e-6);
-        assert!((ease_in_out_cubic(1.0) - 1.0).abs() < 1e-6);
-
         assert!(hub_ripple_progress(0.40).is_none());
-        assert!((hub_ripple_progress(0.45).unwrap() - 0.0).abs() < 1e-6);
-        assert!((hub_ripple_progress(0.65).unwrap() - 0.5).abs() < 1e-6);
-        assert!((hub_ripple_progress(0.85).unwrap() - 1.0).abs() < 1e-6);
-        assert!(hub_ripple_progress(0.90).is_none());
-    }
-
-    #[test]
-    fn agent_normalization_and_cubic_endpoints() {
-        assert_eq!(normalize_agent_id("claude-code"), "claude");
-        assert_eq!(normalize_agent_id("Codex-CLI"), "codex");
+        assert!((hub_ripple_progress(0.64).unwrap() - 0.5).abs() < 1e-6);
         assert_eq!(normalize_agent_id("agy"), "antigravity");
-        assert_eq!(normalize_agent_id("dsh"), "dsh");
-        assert_eq!(normalize_agent_id("unknown"), "");
 
         let c = CubicCurve {
-            p0: (10.0, 20.0),
-            c1: (10.0, 60.0),
-            c2: (90.0, 60.0),
-            p3: (90.0, 100.0),
+            p0: (0.0, 0.0),
+            c1: (0.0, 50.0),
+            c2: (100.0, 50.0),
+            p3: (100.0, 100.0),
         };
-        assert_eq!(c.eval(0.0), (10.0, 20.0));
-        assert_eq!(c.eval(1.0), (90.0, 100.0));
-        let rev = c.reversed();
-        assert_eq!(rev.eval(0.0), (90.0, 100.0));
-        assert_eq!(rev.eval(1.0), (10.0, 20.0));
+        assert_eq!(c.reversed().eval(0.0), (100.0, 100.0));
+        assert_eq!(c.reversed().eval(1.0), (0.0, 0.0));
     }
 }

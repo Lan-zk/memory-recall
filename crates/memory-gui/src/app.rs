@@ -16,13 +16,14 @@ use memory_core::adapters::generic::import_generic_file;
 use memory_core::{
     adopt_native_memory, apply_mcp_patch, approve_memory, archive_memory,
     build_agent_summary_prompt, build_handoff_draft, bulk_resolve_legacy_pending,
-    canonical_project_from_path, detect_agents, detect_cli_agents, dismiss_native_memory,
-    discover_cc_switch_configs, discover_magpie_configs, distill_project_memories,
-    execute_uninstall, fetch_ai_models, get_project_context, has_static_ai_memory_sync,
-    inspect_uninstall_plan, install_skill, invalidate_memory, list_memories, list_native_memories,
-    merge_ai_configs, migrate_session_native_with_options, parse_dbx_ai_configs_json,
-    preview_mcp_patch, preview_organize_scope, read_l0, resolve_conflict, run_agent_organize,
-    run_builtin_organize, save_handoff, set_hook_enabled_with_bin, sync_all,
+    canonical_project_from_path, delete_handoff, detect_agents, detect_cli_agents,
+    dismiss_native_memory, discover_cc_switch_configs, discover_magpie_configs,
+    distill_project_memories, execute_uninstall, fetch_ai_models, get_project_context,
+    has_static_ai_memory_sync, inspect_uninstall_plan, install_skill, invalidate_memory,
+    list_handoffs, list_memories, list_native_memories, merge_ai_configs,
+    migrate_session_native_with_options, parse_dbx_ai_configs_json, preview_mcp_patch,
+    preview_organize_scope, read_l0, resolve_conflict, run_agent_organize, run_builtin_organize,
+    save_handoff, set_handoff_active_next, set_hook_enabled_with_bin, sync_all,
     sync_project_markdown, sync_source, test_ai_connection, test_mcp_binary, upsert_memory,
     write_l0, AdapterRoots, AiApiStyle, AiAuthMethod, AiConfig, AiConfigItem,
     AiConnectionTestResult, AiModelListItem, AiProvider, AiReasoningLevel, CacheTelemetrySummary,
@@ -31,6 +32,7 @@ use memory_core::{
     MigrationRequest, OrganizeEngine, OrganizePreferences, OrganizePreview, OrganizeProgress,
     OrganizeRequest, OrganizeResult, OrganizeStage, OrganizeWriteMode, OverviewStats,
     SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind, TargetRoots, UninstallOptions,
+    MAGPIE_GATEWAY_IMPORT_ID,
 };
 
 use memory_core::{
@@ -128,7 +130,9 @@ pub struct MemoryRecallApp {
     pub receive_shared_prefs: bool,
     pub relay_goal: String,
     pub relay_picked_ids: BTreeSet<i64>,
+    #[allow(dead_code)]
     pub relay_kinds: BTreeMap<i64, String>,
+    #[allow(dead_code)]
     pub relay_include_citations: bool,
     #[allow(dead_code)]
     pub review_scope: ReviewScope,
@@ -219,6 +223,7 @@ pub struct MemoryRecallApp {
     pub in_thread_search_input: Entity<InputState>,
     pub transfer_next_q_input: Entity<InputState>,
     pub project_brief_input: Entity<TextareaState>,
+    #[allow(dead_code)]
     pub relay_goal_input: Entity<InputState>,
     pub custom_source_name_input: Entity<InputState>,
     pub custom_source_path_input: Entity<InputState>,
@@ -377,7 +382,7 @@ impl MemoryRecallApp {
             }
             st
         });
-        let default_relay_goal = "基于上述已确认决策，完成新客户端的 MCP 接入并跑通验证测试".to_string();
+        let default_relay_goal = String::new();
         let relay_goal_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder("下一步要让新 Agent 完成什么？");
             st.set_value(default_relay_goal.clone(), window, cx);
@@ -1484,6 +1489,105 @@ impl MemoryRecallApp {
                     }
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn launch_handoff_command(
+        &mut self,
+        cmd: String,
+        project: String,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = self
+            .snapshot
+            .projects
+            .iter()
+            .find(|p| p.project == project)
+            .map(|p| p.project_path.clone())
+            .unwrap_or_default();
+        if self.is_demo_mode {
+            self.show_toast_tone(
+                format!("演示模式：已准备终端命令 {cmd}"),
+                ToastTone::Info,
+                cx,
+            );
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { memory_core::launch_resume_in_terminal(&cmd, &dir) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => app.show_toast_tone("已在终端中打开目标会话", ToastTone::Ok, cx),
+                Err(e) => app.show_toast_tone(format!("启动终端失败：{e}"), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_handoff_active_next(
+        &mut self,
+        handoff_id: String,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    set_handoff_active_next(&db, &handoff_id, active)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(true) => {
+                    app.show_toast_tone(
+                        if active {
+                            "已设为下次启动自动注入"
+                        } else {
+                            "已取消下次启动自动注入"
+                        },
+                        ToastTone::Ok,
+                        cx,
+                    );
+                    app.reload_snapshot(cx);
+                }
+                Ok(false) => {
+                    app.show_toast_tone("未找到该交接记录", ToastTone::Warn, cx);
+                }
+                Err(e) => {
+                    app.show_toast_tone(format!("更新自动注入失败：{e}"), ToastTone::Error, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_handoff_action(&mut self, handoff_id: String, cx: &mut Context<Self>) {
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    delete_handoff(&db, &handoff_id)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(true) => {
+                    app.show_toast_tone("已删除交接记录", ToastTone::Ok, cx);
+                    app.reload_snapshot(cx);
+                }
+                Ok(false) => {
+                    app.show_toast_tone("未找到该交接记录", ToastTone::Warn, cx);
+                }
+                Err(e) => {
+                    app.show_toast_tone(format!("删除交接记录失败：{e}"), ToastTone::Error, cx);
+                }
             });
         })
         .detach();
@@ -3694,8 +3798,10 @@ impl MemoryRecallApp {
                                 ));
                             }
                         } else {
-                            // Pre-select entries that are not already imported.
-                            for (idx, item) in report.configs.iter().enumerate() {
+                            // When Magpie's unified local gateway is discovered and not yet imported,
+                            // pre-select ONLY the gateway so users don't accidentally dump redundant
+                            // direct upstream providers. Otherwise pre-select all non-duplicate rows.
+                            let is_dup = |item: &AiConfigItem| -> bool {
                                 let ep = item
                                     .config
                                     .effective_endpoint()
@@ -3703,7 +3809,7 @@ impl MemoryRecallApp {
                                     .trim_end_matches('/')
                                     .to_ascii_lowercase();
                                 let model = item.config.model.trim().to_ascii_lowercase();
-                                let dup = app.snapshot.config.ai_configs.iter().any(|ex| {
+                                app.snapshot.config.ai_configs.iter().any(|ex| {
                                     ex.config.provider == item.config.provider
                                         && ex
                                             .config
@@ -3713,9 +3819,22 @@ impl MemoryRecallApp {
                                             .to_ascii_lowercase()
                                             == ep
                                         && ex.config.model.trim().to_ascii_lowercase() == model
-                                });
-                                if !dup {
-                                    app.ai_json_selected.insert(idx);
+                                })
+                            };
+                            if let Some((gw_idx, _)) = report
+                                .configs
+                                .iter()
+                                .enumerate()
+                                .find(|(_, item)| {
+                                    item.id == MAGPIE_GATEWAY_IMPORT_ID && !is_dup(item)
+                                })
+                            {
+                                app.ai_json_selected.insert(gw_idx);
+                            } else {
+                                for (idx, item) in report.configs.iter().enumerate() {
+                                    if !is_dup(item) {
+                                        app.ai_json_selected.insert(idx);
+                                    }
                                 }
                             }
                             app.ai_json_preview = report.configs;
@@ -4861,6 +4980,7 @@ fn load_snapshot_blocking(
 
     let connect_agents = detect_agents(home_paths);
     let registered_sources = db.list_registered_sources()?;
+    let handoffs = list_handoffs(&db, None).unwrap_or_default();
     let cache_telemetry = db.cache_telemetry_summary(None, 160).unwrap_or_default();
     let active_proj_path = projects
         .iter()
@@ -4914,6 +5034,7 @@ fn load_snapshot_blocking(
         connect_agents,
         registered_sources,
         project_events,
+        handoffs,
         uninstall_plan,
         project_native_memories,
         global_native_memories,
@@ -4980,6 +5101,7 @@ fn empty_snapshot() -> Snapshot {
         connect_agents: vec![],
         registered_sources: vec![],
         project_events: vec![],
+        handoffs: vec![],
         uninstall_plan: None,
         project_native_memories: vec![],
         global_native_memories: vec![],

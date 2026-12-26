@@ -1017,6 +1017,43 @@ pub fn list_handoffs(db: &MemoryDb, project: Option<&str>) -> Result<Vec<Handoff
     Ok(out)
 }
 
+/// Toggle `is_active_next` for a saved handoff record. When turning `active` on,
+/// clears `is_active_next` on all other handoffs in the same project atomically.
+pub fn set_handoff_active_next(db: &MemoryDb, handoff_id: &str, active: bool) -> Result<bool> {
+    let project: Option<String> = db
+        .conn()
+        .query_row(
+            "SELECT project FROM handoffs WHERE id = ?1",
+            params![handoff_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(project) = project else {
+        return Ok(false);
+    };
+    let tx = db.conn().unchecked_transaction()?;
+    if active {
+        tx.execute(
+            "UPDATE handoffs SET is_active_next = 0 WHERE project = ?1",
+            params![project],
+        )?;
+    }
+    tx.execute(
+        "UPDATE handoffs SET is_active_next = ?1 WHERE id = ?2",
+        params![if active { 1 } else { 0 }, handoff_id],
+    )?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Delete a saved handoff record by ID. Returns `true` if a row was removed.
+pub fn delete_handoff(db: &MemoryDb, handoff_id: &str) -> Result<bool> {
+    let rows = db
+        .conn()
+        .execute("DELETE FROM handoffs WHERE id = ?1", params![handoff_id])?;
+    Ok(rows > 0)
+}
+
 fn find_reusable_migration(
     db: &MemoryDb,
     source_session_id: &str,

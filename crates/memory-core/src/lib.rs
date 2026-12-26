@@ -33,7 +33,7 @@ pub use ai_provider::{
     redact_ai_error, resolve_completion_endpoint, resolve_model_list_endpoint, test_ai_connection,
     uses_anthropic_messages_api, AiApiStyle, AiAuthMethod, AiConfig, AiConfigItem,
     AiConnectionTestResult, AiModelListItem, AiProvider, AiReasoningLevel, BuiltinLlmResponse,
-    DbxImportReport, DEFAULT_MAX_RETRIES, MAX_MAX_RETRIES,
+    DbxImportReport, DEFAULT_MAX_RETRIES, MAGPIE_GATEWAY_IMPORT_ID, MAX_MAX_RETRIES,
 };
 pub use auto_organize::{
     evaluate_auto_organize_candidates, get_daily_organize_usage, get_organize_watermark,
@@ -87,8 +87,9 @@ pub use text::{
 };
 pub use tokenizer::{build_fts_query, build_fts_query_any, tokenize_for_fts};
 pub use transfer::{
-    build_handoff_draft, format_terminal_launch_command, launch_resume_in_terminal, list_handoffs,
-    migrate_session_native, migrate_session_native_with_options, save_handoff, TargetRoots,
+    build_handoff_draft, delete_handoff, format_terminal_launch_command, launch_resume_in_terminal,
+    list_handoffs, migrate_session_native, migrate_session_native_with_options, save_handoff,
+    set_handoff_active_next, TargetRoots,
 };
 pub use uninstall::{
     execute_uninstall, inspect_uninstall_plan, UninstallAgentItem, UninstallOptions, UninstallPlan,

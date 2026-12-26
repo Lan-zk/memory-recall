@@ -18,7 +18,7 @@ use gpui_kit::*;
 
 use memory_core::{
     mask_api_key, truncate_chars, AiApiStyle, AiAuthMethod, AiConfig, AiProvider, AiReasoningLevel,
-    OrganizeEngine,
+    OrganizeEngine, MAGPIE_GATEWAY_IMPORT_ID,
 };
 
 use crate::app::MemoryRecallApp;
@@ -1277,10 +1277,12 @@ fn render_json_import_view(
                 .cloned()
                 .unwrap_or_default();
 
-            let mut badges = h_flex()
-                .items_center()
-                .gap(px(5.))
-                .flex_wrap()
+            let is_magpie_gw = item.id == MAGPIE_GATEWAY_IMPORT_ID;
+            let mut badges = h_flex().items_center().gap(px(5.)).flex_wrap();
+            if is_magpie_gw {
+                badges = badges.child(pill("本地网关 · 推荐", PillTone::Ok));
+            }
+            badges = badges
                 .child(pill(item.config.provider.label(), PillTone::Accent))
                 .child(pill(api_style_label(item.config.api_style), PillTone::Neutral));
             if exists {
@@ -1370,7 +1372,18 @@ fn render_json_import_view(
                         .child(badges),
                 );
 
+            if is_magpie_gw {
+                row_card = row_card.child(
+                    div()
+                        .pl(px(24.))
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(pal().ink_muted))
+                        .child("直连 Magpie 统一网关，自动复用多源路由与免费/OAuth 模型；导入后可在编辑页点「拉取模型」获取全部路由模型。"),
+                );
+            }
+
             if candidates.len() > 1 {
+                let chip_limit = if is_magpie_gw { 8 } else { 6 };
                 let mut model_chips = h_flex()
                     .w_full()
                     .pl(px(24.))
@@ -1383,7 +1396,7 @@ fn render_json_import_view(
                             .text_color(rgb(pal().ink_muted))
                             .child("模型："),
                     );
-                for (m_idx, m_name) in candidates.iter().take(6).enumerate() {
+                for (m_idx, m_name) in candidates.iter().take(chip_limit).enumerate() {
                     let is_cur = item.config.model.trim() == m_name.trim();
                     let m_pick = m_name.clone();
                     model_chips = model_chips.child(chip_btn(

@@ -574,6 +574,80 @@ pub fn apply_mica_quiet_theme(dark: bool, cx: &mut App) {
 // ---------------------------------------------------------------------------
 // Brand Mark: E · 折翼书签 M (vector GPU canvas matching app icon)
 // ---------------------------------------------------------------------------
+#[inline]
+fn bounds_centered_tile(cx: f32, cy: f32, size_px: f32) -> Bounds<Pixels> {
+    Bounds::centered_at(point(px(cx), px(cy)), size(px(size_px), px(size_px)))
+}
+
+fn paint_brand_mark_glyphs(window: &mut Window, ox: f32, oy: f32, w: f32, h: f32) {
+    let pt = |nx: f32, ny: f32| point(px(ox + nx * w), px(oy + ny * h));
+
+    // Left vertical stem (slate-ink)
+    let mut stem = PathBuilder::fill();
+    stem.move_to(pt(0.18, 0.26));
+    stem.line_to(pt(0.35, 0.43));
+    stem.line_to(pt(0.35, 0.78));
+    stem.line_to(pt(0.18, 0.78));
+    stem.close();
+    if let Ok(path) = stem.build() {
+        window.paint_path(path, Hsla::from(rgb(0x0f172a)));
+    }
+
+    // Upper-left folded crown (mid slate)
+    let mut crown = PathBuilder::fill();
+    crown.move_to(pt(0.18, 0.26));
+    crown.line_to(pt(0.28, 0.16));
+    crown.line_to(pt(0.60, 0.46));
+    crown.line_to(pt(0.47, 0.60));
+    crown.line_to(pt(0.18, 0.34));
+    crown.close();
+    if let Ok(path) = crown.build() {
+        window.paint_path(path, Hsla::from(rgb(0x334155)));
+    }
+
+    // Right ascending wing (electric indigo)
+    let mut wing = PathBuilder::fill();
+    wing.move_to(pt(0.41, 0.54));
+    wing.line_to(pt(0.74, 0.20));
+    wing.line_to(pt(0.84, 0.28));
+    wing.line_to(pt(0.55, 0.67));
+    wing.close();
+    if let Ok(path) = wing.build() {
+        window.paint_path(path, Hsla::from(rgb(0x4f46e5)));
+    }
+
+    // Forward bookmark chevron (sky blue)
+    let mut chev = PathBuilder::fill();
+    chev.move_to(pt(0.61, 0.78));
+    chev.line_to(pt(0.82, 0.50));
+    chev.line_to(pt(0.82, 0.78));
+    chev.close();
+    if let Ok(path) = chev.build() {
+        window.paint_path(path, Hsla::from(rgb(0x0ea5e9)));
+    }
+}
+
+pub fn paint_brand_mark_at(window: &mut Window, cx: f32, cy: f32, size_px: f32) {
+    let dst = bounds_centered_tile(cx, cy, size_px);
+    window.paint_quad(
+        fill(dst, rgb(0xe8eef6))
+            .corner_radii(px(size_px * 0.24))
+            .border_widths(px(1.))
+            .border_color(rgba(if is_dark_mode() {
+                0xffffff48
+            } else {
+                0x0f172a1c
+            })),
+    );
+    paint_brand_mark_glyphs(
+        window,
+        cx - size_px * 0.5,
+        cy - size_px * 0.5,
+        size_px,
+        size_px,
+    );
+}
+
 pub fn brand_mark(size_px: f32) -> impl IntoElement {
     let radius = size_px * 0.24;
     div()
@@ -592,55 +666,13 @@ pub fn brand_mark(size_px: f32) -> impl IntoElement {
             canvas(
                 |_bounds, _window, _cx| (),
                 move |bounds, (), window, _cx| {
-                    let ox = bounds.origin.x.as_f32();
-                    let oy = bounds.origin.y.as_f32();
-                    let w = bounds.size.width.as_f32();
-                    let h = bounds.size.height.as_f32();
-                    let pt = |nx: f32, ny: f32| point(px(ox + nx * w), px(oy + ny * h));
-
-                    // Left vertical stem (slate-ink)
-                    let mut stem = PathBuilder::fill();
-                    stem.move_to(pt(0.18, 0.26));
-                    stem.line_to(pt(0.35, 0.43));
-                    stem.line_to(pt(0.35, 0.78));
-                    stem.line_to(pt(0.18, 0.78));
-                    stem.close();
-                    if let Ok(path) = stem.build() {
-                        window.paint_path(path, Hsla::from(rgb(0x0f172a)));
-                    }
-
-                    // Upper-left folded crown (mid slate)
-                    let mut crown = PathBuilder::fill();
-                    crown.move_to(pt(0.18, 0.26));
-                    crown.line_to(pt(0.28, 0.16));
-                    crown.line_to(pt(0.60, 0.46));
-                    crown.line_to(pt(0.47, 0.60));
-                    crown.line_to(pt(0.18, 0.34));
-                    crown.close();
-                    if let Ok(path) = crown.build() {
-                        window.paint_path(path, Hsla::from(rgb(0x334155)));
-                    }
-
-                    // Right ascending wing (electric indigo)
-                    let mut wing = PathBuilder::fill();
-                    wing.move_to(pt(0.41, 0.54));
-                    wing.line_to(pt(0.74, 0.20));
-                    wing.line_to(pt(0.84, 0.28));
-                    wing.line_to(pt(0.55, 0.67));
-                    wing.close();
-                    if let Ok(path) = wing.build() {
-                        window.paint_path(path, Hsla::from(rgb(0x4f46e5)));
-                    }
-
-                    // Forward bookmark chevron (sky blue)
-                    let mut chev = PathBuilder::fill();
-                    chev.move_to(pt(0.61, 0.78));
-                    chev.line_to(pt(0.82, 0.50));
-                    chev.line_to(pt(0.82, 0.78));
-                    chev.close();
-                    if let Ok(path) = chev.build() {
-                        window.paint_path(path, Hsla::from(rgb(0x0ea5e9)));
-                    }
+                    paint_brand_mark_glyphs(
+                        window,
+                        bounds.origin.x.as_f32(),
+                        bounds.origin.y.as_f32(),
+                        bounds.size.width.as_f32(),
+                        bounds.size.height.as_f32(),
+                    );
                 },
             )
             .size_full(),

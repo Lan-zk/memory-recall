@@ -871,6 +871,24 @@ fn seed_auto_organize_demo(db: &MemoryDb, home: &MemoryHome) -> Result<()> {
         ));
     }
     db.conn().execute_batch(&run_sql)?;
+
+    // 4) Seed sample handoff history rows so 「交接记录」 shows realistic native & draft entries.
+    let handoff_sql = format!(
+        "INSERT OR IGNORE INTO handoffs \
+         (id, project, title, mode, target_agent, source_session_ids_json, \
+          selected_memory_ids_json, content_md, resume_command, backup_path, \
+          is_active_next, created_at) VALUES \
+         ('demo-handoff-native-1', 'memory-recall', 'Antigravity → Claude Code 原生续聊', \
+          'native_migration', 'claude', '[\"antigravity:10aaa29b\"]', '[]', \
+          '已迁移 5 条正文并附带 L0 项目简报。', \
+          'claude --resume 9f2c8b1e-demo-4a7d-8c31-7e5a01b2c3d4', NULL, 0, \
+          '2026-12-25T14:20:00Z'), \
+         ('demo-handoff-draft-1', 'memory-recall', '北欧雾蓝视觉规范与 FTS5 检索交接稿', \
+          'selective_handoff', 'codex', '[\"codex:8f41c2ab\"]', '[]', \
+          {}, '', NULL, 1, '2026-12-25T11:05:00Z');",
+        sql_str("# memory-recall 交接要点\n- 已确认：Bigram FTS5 标题权重 3.0，所有敏感字段先脱敏\n- 下一步：补充 960x640 紧凑窗口回归验证并更新桌面端图例")
+    );
+    db.conn().execute_batch(&handoff_sql)?;
     Ok(())
 }
 

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use memory_core::{
     is_noise_project_path, AgentConnectStatus, AppConfig, AutoOrganizeMode, CacheTelemetrySummary,
     CliAgentInfo, ConfigPatchPreview, ConnectScope, DailyOrganizeUsage, EventRecord,
-    MemoryRecord, NativeMemoryRecord, OrganizeRunRecord, OrganizeStage,
+    HandoffRecord, MemoryRecord, NativeMemoryRecord, OrganizeRunRecord, OrganizeStage,
     OverviewStats, ProjectDeltaCandidate, ProjectSummary, RegisteredSourceRecord, SessionDetail,
     SessionRecord, SourceStats, UninstallAgentItem, UninstallPlan,
 };
@@ -129,6 +129,7 @@ pub struct Snapshot {
     pub connect_agents: Vec<AgentConnectStatus>,
     pub registered_sources: Vec<RegisteredSourceRecord>,
     pub project_events: Vec<(SessionRecord, EventRecord)>,
+    pub handoffs: Vec<HandoffRecord>,
     pub uninstall_plan: Option<UninstallPlan>,
     pub project_native_memories: Vec<NativeMemoryRecord>,
     pub global_native_memories: Vec<NativeMemoryRecord>,
@@ -589,6 +590,7 @@ pub fn compose_selective_draft(
 }
 
 /// Live client-side draft builder for View 3 (MemoDock-style Project Relay Workbench).
+#[allow(dead_code)]
 pub fn compose_relay_draft(
     project: &str,
     goal: &str,
@@ -642,6 +644,7 @@ pub fn compose_relay_draft(
     lines.join("\n")
 }
 
+#[allow(dead_code)]
 pub fn next_relay_kind(cur: &str) -> &'static str {
     match cur {
         "decision" => "verify",
@@ -651,6 +654,7 @@ pub fn next_relay_kind(cur: &str) -> &'static str {
     }
 }
 
+#[allow(dead_code)]
 pub fn relay_kind_label(cur: &str) -> &'static str {
     match cur {
         "verify" => "待验证",

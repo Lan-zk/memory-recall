@@ -967,42 +967,316 @@ pub fn parse_magpie_providers_json(raw: &str) -> Result<ExternalAiImportReport> 
     Ok(report)
 }
 
-fn magpie_candidate_paths(home_override: Option<&Path>) -> Vec<PathBuf> {
+/// Stable import ID assigned to Magpie's unified local HTTP gateway profile.
+pub const MAGPIE_GATEWAY_IMPORT_ID: &str = "ext-magpie-gateway";
+
+fn normalize_magpie_gateway_endpoint(raw_addr: &str) -> Option<(String, String)> {
+    let trimmed = raw_addr.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let ep_base = trimmed.trim_end_matches('/');
+        let scheme_end = ep_base.find("://")? + 3;
+        let after_scheme = &ep_base[scheme_end..];
+        let (host_port, has_path) = match after_scheme.find('/') {
+            Some(pos) => (&after_scheme[..pos], !after_scheme[pos + 1..].is_empty()),
+            None => (after_scheme, false),
+        };
+        if host_port.is_empty() {
+            return None;
+        }
+        let endpoint = if has_path {
+            ep_base.to_string()
+        } else {
+            format!("{ep_base}/v1")
+        };
+        return Some((endpoint, host_port.to_string()));
+    }
+
+    let host_port = if let Some(port) = trimmed.strip_prefix("0.0.0.0:") {
+        format!("127.0.0.1:{port}")
+    } else if let Some(port) = trimmed.strip_prefix("[::]:") {
+        format!("127.0.0.1:{port}")
+    } else if let Some(port) = trimmed.strip_prefix(':') {
+        format!("127.0.0.1:{port}")
+    } else {
+        trimmed.trim_end_matches('/').to_string()
+    };
+    if host_port.is_empty() {
+        return None;
+    }
+    Some((format!("http://{host_port}/v1"), host_port))
+}
+
+fn normalize_magpie_gateway_model(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.len() >= 7 && s[..7].eq_ignore_ascii_case("magpie/") {
+        s = &s[7..];
+    }
+    if s.len() >= 4 && s[s.len() - 4..].eq_ignore_ascii_case("[1m]") {
+        s = s[..s.len() - 4].trim_end();
+    }
+    if s.is_empty() || s.eq_ignore_ascii_case("off") {
+        return None;
+    }
+    Some(s.to_string())
+}
+
+fn collect_magpie_gateway_models(
+    providers_raw: Option<&str>,
+    applied_raw: Option<&str>,
+    settings_raw: Option<&str>,
+) -> Vec<String> {
+    const MAX_MODELS: usize = 40;
+    let mut out = Vec::new();
+    let push_norm = |out: &mut Vec<String>, raw: &str| {
+        if out.len() >= MAX_MODELS {
+            return;
+        }
+        if let Some(m) = normalize_magpie_gateway_model(raw) {
+            push_unique_model(out, &m);
+        }
+    };
+
+    // Priority 1: currently applied models from `applied.json`
+    if let Some(raw) = applied_raw {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) {
+            let preferred = ["claude", "pi", "dsh", "opencode", "alma"];
+            let mut order: Vec<&str> = Vec::new();
+            for k in preferred {
+                if map.contains_key(k) {
+                    order.push(k);
+                }
+            }
+            for k in map.keys() {
+                if !order.contains(&k.as_str()) {
+                    order.push(k.as_str());
+                }
+            }
+            for k in order {
+                if let Some(fields) = map.get(k).and_then(|v| v.get("fields")).and_then(Value::as_object) {
+                    for fk in ["model", "sonnet", "haiku", "opus"] {
+                        if let Some(s) = fields.get(fk).and_then(Value::as_str) {
+                            push_norm(&mut out, s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Priority 2: `settings.json` vision model
+    if let Some(raw) = settings_raw {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) {
+            if let Some(s) = map.get("vision").and_then(Value::as_str) {
+                push_norm(&mut out, s);
+            }
+        }
+    }
+
+    // Priority 3: qualified `<provider_id>/<model>` across EVERY provider in `providers.json`
+    // (including free/OAuth providers that lack a direct API key, since Magpie routes them too)
+    if let Some(raw) = providers_raw {
+        if let Ok(root) = serde_json::from_str::<Value>(raw) {
+            let arr = root
+                .get("providers")
+                .and_then(Value::as_array)
+                .or_else(|| root.as_array());
+            if let Some(entries) = arr {
+                for entry in entries {
+                    if out.len() >= MAX_MODELS {
+                        break;
+                    }
+                    let pid = ext_trim_str(entry.get("id"));
+                    if pid.is_empty() {
+                        continue;
+                    }
+                    let delisted: Vec<String> = entry
+                        .get("delisted")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().map(|v| ext_trim_str(Some(v))).collect())
+                        .unwrap_or_default();
+                    let mut gather = |v: &Value| {
+                        if out.len() >= MAX_MODELS {
+                            return;
+                        }
+                        if let Some(s) = v.as_str() {
+                            let ms = s.trim();
+                            if !ms.is_empty() && !delisted.iter().any(|d| d == ms) {
+                                let qual = if ms.contains('/') {
+                                    ms.to_string()
+                                } else {
+                                    format!("{pid}/{ms}")
+                                };
+                                push_norm(&mut out, &qual);
+                            }
+                        }
+                    };
+                    if let Some(models) = entry.get("models").and_then(Value::as_array) {
+                        models.iter().for_each(&mut gather);
+                    }
+                    if let Some(acct) = entry.get("accountModels").and_then(Value::as_object) {
+                        for list in acct.values() {
+                            if let Some(arr) = list.as_array() {
+                                arr.iter().for_each(&mut gather);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}
+
+fn resolve_magpie_gateway_key(
+    endpoint: &str,
+    caller_keys_raw: Option<&str>,
+    settings_raw: Option<&str>,
+) -> String {
+    if url_is_loopback(endpoint) {
+        return "magpie".to_string();
+    }
+    if let Some(raw) = caller_keys_raw {
+        if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(raw) {
+            for item in arr {
+                let sec = ext_trim_str(item.get("secret"));
+                if !sec.is_empty() {
+                    return sec;
+                }
+            }
+        }
+    }
+    if let Some(raw) = settings_raw {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) {
+            let lan_key = ext_trim_str(map.get("lanKey"));
+            if !lan_key.is_empty() {
+                return lan_key;
+            }
+        }
+    }
+    "magpie".to_string()
+}
+
+fn magpie_candidate_dirs(home_override: Option<&Path>) -> Vec<PathBuf> {
     if let Some(home) = home_override {
-        return vec![home.join(".config").join("magpie").join("providers.json")];
+        return vec![home.join(".config").join("magpie")];
     }
     let mut out = Vec::new();
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
     {
-        out.push(xdg.join("magpie").join("providers.json"));
+        out.push(xdg.join("magpie"));
     }
     if let Some(home) = resolve_user_home_dir() {
-        out.push(home.join(".config").join("magpie").join("providers.json"));
+        out.push(home.join(".config").join("magpie"));
     }
     if cfg!(windows) {
         if let Some(appdata) = std::env::var_os("APPDATA")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
         {
-            out.push(appdata.join("magpie").join("providers.json"));
+            out.push(appdata.join("magpie"));
         }
     }
     out
 }
 
-/// Locate and parse Magpie's `providers.json` (read-only). A missing file is not an error.
+/// Locate and parse Magpie's local gateway (`gateway.json`) and `providers.json` (read-only).
+/// Missing files are not errors.
 pub fn discover_magpie_configs(home_override: Option<&Path>) -> Result<ExternalAiImportReport> {
-    for path in magpie_candidate_paths(home_override) {
-        if !path.is_file() {
+    for dir in magpie_candidate_dirs(home_override) {
+        let gw_path = dir.join("gateway.json");
+        let prov_path = dir.join("providers.json");
+        let has_gw = gw_path.is_file();
+        let has_prov = prov_path.is_file();
+        if !has_gw && !has_prov {
             continue;
         }
-        let raw = std::fs::read_to_string(&path).map_err(|e| {
-            MemoryError::Other(format!("failed reading {}: {e}", path.display()))
-        })?;
-        let mut report = parse_magpie_providers_json(&raw)?;
-        report.found_path = Some(path.to_string_lossy().into_owned());
+
+        let providers_raw = if has_prov {
+            Some(std::fs::read_to_string(&prov_path).map_err(|e| {
+                MemoryError::Other(format!("failed reading {}: {e}", prov_path.display()))
+            })?)
+        } else {
+            None
+        };
+        let applied_raw = std::fs::read_to_string(dir.join("applied.json")).ok();
+        let settings_raw = std::fs::read_to_string(dir.join("settings.json")).ok();
+        let caller_keys_raw = std::fs::read_to_string(dir.join("caller-keys.json")).ok();
+
+        let mut report = match providers_raw.as_deref() {
+            Some(raw) => parse_magpie_providers_json(raw)?,
+            None => ExternalAiImportReport {
+                source: "magpie".to_string(),
+                ..Default::default()
+            },
+        };
+
+        if has_gw {
+            if let Ok(gw_raw) = std::fs::read_to_string(&gw_path) {
+                if let Ok(gw_val) = serde_json::from_str::<Value>(&gw_raw) {
+                    let addr = ext_trim_str(gw_val.get("addr"));
+                    if let Some((endpoint, display_addr)) = normalize_magpie_gateway_endpoint(&addr)
+                    {
+                        let api_key = resolve_magpie_gateway_key(
+                            &endpoint,
+                            caller_keys_raw.as_deref(),
+                            settings_raw.as_deref(),
+                        );
+                        let gateway_models = collect_magpie_gateway_models(
+                            providers_raw.as_deref(),
+                            applied_raw.as_deref(),
+                            settings_raw.as_deref(),
+                        );
+                        let mut cfg = AiConfig::from_provider(AiProvider::OpenaiCompatible);
+                        cfg.api_style = AiApiStyle::Completions;
+                        cfg.auth_method = AiAuthMethod::Bearer;
+                        cfg.endpoint = endpoint;
+                        cfg.api_key = api_key;
+                        cfg.model = gateway_models.first().cloned().unwrap_or_default();
+                        cfg.models = gateway_models
+                            .iter()
+                            .take(30)
+                            .map(|m| AiModelListItem {
+                                name: m.clone(),
+                                label: None,
+                                supported_effort_levels: Vec::new(),
+                            })
+                            .collect();
+
+                        let item = AiConfigItem {
+                            id: MAGPIE_GATEWAY_IMPORT_ID.to_string(),
+                            name: format!("Magpie 本地网关 ({display_addr})"),
+                            is_default: false,
+                            config: cfg,
+                        };
+                        report.configs.insert(0, item);
+                        if !gateway_models.is_empty() {
+                            report
+                                .available_models
+                                .insert(MAGPIE_GATEWAY_IMPORT_ID.to_string(), gateway_models);
+                        }
+                    }
+                }
+            }
+        }
+
+        report.found_path = Some(
+            if has_gw && has_prov {
+                dir.to_string_lossy().into_owned()
+            } else if has_gw {
+                gw_path.to_string_lossy().into_owned()
+            } else {
+                prov_path.to_string_lossy().into_owned()
+            },
+        );
         return Ok(report);
     }
     Ok(ExternalAiImportReport {
