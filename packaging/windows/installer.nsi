@@ -5,20 +5,20 @@
 ; (no third-party EnVar plugin, no 1024-char truncation).
 ;
 ; Expected defines (passed by build-windows.ps1):
-;   /DVERSION=0.2.0
-;   /DVIPRODUCTVERSION=0.2.0.0
+;   /DVERSION=0.2.1
+;   /DVIPRODUCTVERSION=0.2.1.0
 ;   /DSOURCE_DIR=..\..\dist\windows\Memory Recall
-;   /DOUTFILE=..\..\dist\Memory-Recall-0.2.0-windows-x86_64-setup.exe
+;   /DOUTFILE=..\..\dist\Memory-Recall-0.2.1-windows-x86_64-setup.exe
 ;   /DICON_PATH=..\assets\AppIcon.ico
 
 Unicode true
 SetCompressor /SOLID lzma
 
 !ifndef VERSION
-  !define VERSION "0.2.0"
+  !define VERSION "0.2.1"
 !endif
 !ifndef VIPRODUCTVERSION
-  !define VIPRODUCTVERSION "0.2.0.0"
+  !define VIPRODUCTVERSION "0.2.1.0"
 !endif
 !ifndef SOURCE_DIR
   !define SOURCE_DIR "..\..\dist\windows\Memory Recall"

@@ -15,13 +15,13 @@
 #define VER_MINOR 2
 #endif
 #ifndef VER_PATCH
-#define VER_PATCH 0
+#define VER_PATCH 1
 #endif
 #ifndef VER_BUILD
 #define VER_BUILD 0
 #endif
 #ifndef VER_STR
-#define VER_STR "0.2.0"
+#define VER_STR "0.2.1"
 #endif
 
 1 ICON "../assets/AppIcon.ico"
