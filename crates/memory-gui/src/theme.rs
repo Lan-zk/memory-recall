@@ -811,26 +811,26 @@ pub fn mono_pill(label: impl Into<SharedString>) -> Div {
     pill(label, PillTone::Neutral).font_family(MONO_FONT)
 }
 
-pub fn agent_short_name(agent: &str) -> &'static str {
+pub fn agent_short_name(agent: &str) -> String {
     match agent.to_ascii_lowercase().as_str() {
-        "claude" | "claude-code" | "claude_code" => "Claude Code",
-        "codex" | "codex-cli" | "codex_cli" => "Codex CLI",
-        "dsh" | "deepseek_harness" | "deepseek-harness" => "DSH",
-        "opencode" | "open-code" | "open_code" => "OpenCode",
-        "antigravity" | "agy" | "orca" => "Antigravity",
-        "zcode" => "ZCode",
-        "cursor" => "Cursor",
-        "gemini_cli" | "gemini-cli" | "geminicli" => "Gemini CLI",
-        "workbuddy" | "work-buddy" | "work_buddy" => "WorkBuddy",
-        "hermes" => "Hermes",
-        "pi" | "pi-cli" | "pi_cli" => "Pi CLI",
-        "omp" | "oh-my-pi" | "oh_my_pi" => "oh-my-pi",
-        "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => "千问办公",
-        "trae_cn" | "trae-cn" | "trae" | "traecn" => "Trae CN",
-        "grok_bot" | "grok-bot" | "grokbot" => "Grok Bot",
-        "generic" => "自定义",
-        "manual" => "手动",
-        _ => "其他",
+        "claude" | "claude-code" | "claude_code" => "Claude Code".to_string(),
+        "codex" | "codex-cli" | "codex_cli" => "Codex CLI".to_string(),
+        "dsh" | "deepseek_harness" | "deepseek-harness" => "DSH".to_string(),
+        "opencode" | "open-code" | "open_code" => "OpenCode".to_string(),
+        "antigravity" | "agy" | "orca" => "Antigravity".to_string(),
+        "zcode" => "ZCode".to_string(),
+        "cursor" => "Cursor".to_string(),
+        "gemini_cli" | "gemini-cli" | "geminicli" => "Gemini CLI".to_string(),
+        "workbuddy" | "work-buddy" | "work_buddy" => "WorkBuddy".to_string(),
+        "hermes" => "Hermes".to_string(),
+        "pi" | "pi-cli" | "pi_cli" => "Pi CLI".to_string(),
+        "omp" | "oh-my-pi" | "oh_my_pi" => "oh-my-pi".to_string(),
+        "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => t!("agent.qwen_work").into_owned(),
+        "trae_cn" | "trae-cn" | "trae" | "traecn" => "Trae CN".to_string(),
+        "grok_bot" | "grok-bot" | "grokbot" => "Grok Bot".to_string(),
+        "generic" => t!("agent.generic").into_owned(),
+        "manual" => t!("agent.manual").into_owned(),
+        _ => t!("agent.other").into_owned(),
     }
 }
 
@@ -877,23 +877,23 @@ pub fn agent_chip_colors(agent: &str) -> (u32, u32, u32) {
     }
 }
 
-pub fn agent_compact_name(agent: &str) -> &'static str {
+pub fn agent_compact_name(agent: &str) -> String {
     match agent.to_ascii_lowercase().as_str() {
-        "claude" | "claude-code" | "claude_code" => "Claude",
-        "codex" | "codex-cli" | "codex_cli" => "Codex",
-        "dsh" | "deepseek_harness" | "deepseek-harness" => "DSH",
-        "opencode" | "open-code" | "open_code" => "OpenCode",
-        "antigravity" | "agy" | "orca" => "AGY",
-        "zcode" => "ZCode",
-        "cursor" => "Cursor",
-        "gemini_cli" | "gemini-cli" | "geminicli" => "Gemini",
-        "workbuddy" | "work-buddy" | "work_buddy" => "WorkBuddy",
-        "hermes" => "Hermes",
-        "pi" | "pi-cli" | "pi_cli" => "Pi",
-        "omp" | "oh-my-pi" | "oh_my_pi" => "omp",
-        "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => "千问",
-        "trae_cn" | "trae-cn" | "trae" | "traecn" => "Trae",
-        "grok_bot" | "grok-bot" | "grokbot" => "Grok",
+        "claude" | "claude-code" | "claude_code" => "Claude".to_string(),
+        "codex" | "codex-cli" | "codex_cli" => "Codex".to_string(),
+        "dsh" | "deepseek_harness" | "deepseek-harness" => "DSH".to_string(),
+        "opencode" | "open-code" | "open_code" => "OpenCode".to_string(),
+        "antigravity" | "agy" | "orca" => "AGY".to_string(),
+        "zcode" => "ZCode".to_string(),
+        "cursor" => "Cursor".to_string(),
+        "gemini_cli" | "gemini-cli" | "geminicli" => "Gemini".to_string(),
+        "workbuddy" | "work-buddy" | "work_buddy" => "WorkBuddy".to_string(),
+        "hermes" => "Hermes".to_string(),
+        "pi" | "pi-cli" | "pi_cli" => "Pi".to_string(),
+        "omp" | "oh-my-pi" | "oh_my_pi" => "omp".to_string(),
+        "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => t!("agent.qwen_compact").into_owned(),
+        "trae_cn" | "trae-cn" | "trae" | "traecn" => "Trae".to_string(),
+        "grok_bot" | "grok-bot" | "grokbot" => "Grok".to_string(),
         _ => agent_short_name(agent),
     }
 }
@@ -1497,16 +1497,16 @@ pub fn empty_state_card(
     box_el
 }
 
-pub fn memory_kind_label(kind: &str) -> &'static str {
+pub fn memory_kind_label(kind: &str) -> String {
     match kind {
-        "decision" => "已决定",
-        "pitfall" => "避坑",
-        "rule" => "经验规则",
-        "verify" => "待验证",
-        "handoff" => "交接",
-        "brief" => "简报",
-        "preference" => "个人偏好",
-        _ => "记忆",
+        "decision" => t!("memory_kind.decision").into_owned(),
+        "pitfall" => t!("memory_kind.pitfall").into_owned(),
+        "rule" => t!("memory_kind.rule").into_owned(),
+        "verify" => t!("memory_kind.verify").into_owned(),
+        "handoff" => t!("memory_kind.handoff").into_owned(),
+        "brief" => t!("memory_kind.brief").into_owned(),
+        "preference" => t!("memory_kind.preference").into_owned(),
+        _ => t!("memory_kind.default").into_owned(),
     }
 }
 

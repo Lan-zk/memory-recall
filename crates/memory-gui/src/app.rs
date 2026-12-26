@@ -377,16 +377,16 @@ impl MemoryRecallApp {
             .unwrap_or_else(|| "codex".to_string());
 
         let conv_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索标题、原文或关键词…")
+            InputState::new(window, cx).placeholder(t!("app.ph_conv_search"))
         });
         let in_thread_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("在当前对话内查找…")
+            InputState::new(window, cx).placeholder(t!("app.ph_in_thread_search"))
         });
         let transfer_next_q_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("例如：请继续实现测试并检查边界条件")
+            InputState::new(window, cx).placeholder(t!("app.ph_transfer_next_q"))
         });
         let project_brief_input = cx.new(|cx| {
-            let mut st = TextareaState::new(window, cx).placeholder("简述项目目标、架构约定与关键边界…");
+            let mut st = TextareaState::new(window, cx).placeholder(t!("app.ph_project_brief"));
             if !initial_brief.is_empty() {
                 st.set_value(initial_brief, window, cx);
             }
@@ -394,27 +394,27 @@ impl MemoryRecallApp {
         });
         let default_relay_goal = String::new();
         let relay_goal_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder("下一步要让新 Agent 完成什么？");
+            let mut st = InputState::new(window, cx).placeholder(t!("app.ph_relay_goal"));
             st.set_value(default_relay_goal.clone(), window, cx);
             st
         });
         let custom_source_name_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("来源名称（如 cursor）")
+            InputState::new(window, cx).placeholder(t!("app.ph_custom_source_name"))
         });
         let custom_source_path_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("输入本地 JSON / JSONL 文件或目录绝对路径…")
+            InputState::new(window, cx).placeholder(t!("app.ph_custom_source_path"))
         });
         let cache_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("跨层检索记忆或原始对话...")
+            InputState::new(window, cx).placeholder(t!("app.ph_cache_search"))
         });
         let palette_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("输入命令或搜索历史对话…")
+            InputState::new(window, cx).placeholder(t!("app.ph_palette"))
         });
         let project_picker_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("筛选项目名称或目录路径…")
+            InputState::new(window, cx).placeholder(t!("app.ph_project_picker"))
         });
         let sidebar_project_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("筛选项目…")
+            InputState::new(window, cx).placeholder(t!("app.ph_sidebar_project_search"))
         });
         let org_pref = &initial_snapshot.config.organize;
         let initial_org_agent = if initial_snapshot
@@ -458,14 +458,14 @@ impl MemoryRecallApp {
             .filter(|m| m != "default")
             .unwrap_or_default();
         let organize_model_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder("自定义模型");
+            let mut st = InputState::new(window, cx).placeholder(t!("app.ph_custom_model"));
             if !init_model_str.is_empty() {
                 st.set_value(init_model_str, window, cx);
             }
             st
         });
         let add_project_path_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("输入本地项目目录绝对路径…")
+            InputState::new(window, cx).placeholder(t!("app.ph_add_project_path"))
         });
         let init_auto_model = initial_snapshot
             .config
@@ -474,14 +474,14 @@ impl MemoryRecallApp {
             .clone()
             .unwrap_or_default();
         let auto_model_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder("自定义模型");
+            let mut st = InputState::new(window, cx).placeholder(t!("app.ph_custom_model"));
             if !init_auto_model.is_empty() {
                 st.set_value(init_auto_model, window, cx);
             }
             st
         });
         let ai_form_name_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("例如：OpenAI 工作账号 / 本地 Ollama")
+            InputState::new(window, cx).placeholder(t!("app.ph_ai_form_name"))
         });
         let ai_form_endpoint_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("https://api.openai.com/v1/chat/completions")
@@ -492,7 +492,7 @@ impl MemoryRecallApp {
             st
         });
         let ai_form_model_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("例如：gpt-4o-mini / claude-sonnet-4-20250514")
+            InputState::new(window, cx).placeholder(t!("app.ph_ai_form_model"))
         });
         let ai_form_max_tokens_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("4096")
@@ -501,8 +501,7 @@ impl MemoryRecallApp {
             InputState::new(window, cx).placeholder("socks5://127.0.0.1:7890")
         });
         let ai_json_import_input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("粘贴 AI 模型配置 JSON（支持单条对象、数组或 { \"configs\": [...] }）…")
+            TextareaState::new(window, cx).placeholder(t!("app.ph_ai_json_import"))
         });
 
         let mut subs = Vec::new();
@@ -717,7 +716,7 @@ impl MemoryRecallApp {
                     stage: OrganizeStage::RunningAgent,
                     percent: 54,
                     elapsed_ms: 8_400,
-                    message: "正在调用 CLI Agent 深度整理会话与原生记忆…".to_string(),
+                    message: t!("app.demo_organize_progress").into_owned(),
                 })
             } else {
                 None
@@ -904,7 +903,7 @@ impl MemoryRecallApp {
         if self.is_demo_mode {
             if !silent {
                 self.update_state = UpdateUiState::UpToDate;
-                self.show_toast_tone("演示模式：当前版本已是最新", ToastTone::Info, cx);
+                self.show_toast_tone(t!("app.update_demo_latest"), ToastTone::Info, cx);
                 cx.notify();
             }
             return;
@@ -935,7 +934,7 @@ impl MemoryRecallApp {
                             }
                             if !silent {
                                 app.show_toast_tone(
-                                    format!("发现新版本 v{}", info.version),
+                                    t!("app.update_found", version = info.version),
                                     ToastTone::Ok,
                                     cx,
                                 );
@@ -944,7 +943,7 @@ impl MemoryRecallApp {
                         }
                     } else if !silent {
                         app.update_state = UpdateUiState::UpToDate;
-                        app.show_toast_tone("当前已是最新版本", ToastTone::Ok, cx);
+                        app.show_toast_tone(t!("app.update_up_to_date"), ToastTone::Ok, cx);
                     }
                     cx.notify();
                 }
@@ -965,7 +964,7 @@ impl MemoryRecallApp {
         self.snapshot.config.ui.skipped_update_version = Some(version.clone());
         let _ = self.home.save_config(&self.snapshot.config);
         self.update_state = UpdateUiState::Idle;
-        self.show_toast(format!("已跳过 v{version} 的自动提示"), cx);
+        self.show_toast(t!("app.update_skipped", version = version), cx);
         cx.notify();
     }
 
@@ -1043,6 +1042,10 @@ impl MemoryRecallApp {
             let res = task.await;
             drop(drain_task);
             let _ = this.update(cx, |app, cx| {
+                let was_cancelled = app
+                    .update_cancel
+                    .as_ref()
+                    .is_some_and(|c| c.load(Ordering::Relaxed));
                 app.update_cancel = None;
                 match res {
                     Ok(staged) => {
@@ -1051,16 +1054,20 @@ impl MemoryRecallApp {
                             staged,
                         };
                         app.show_toast_tone(
-                            format!("v{} 下载并校验完成，点击「安装并重启」完成更新", info.version),
+                            t!("app.update_ready", version = info.version),
                             ToastTone::Ok,
                             cx,
                         );
                     }
                     Err(e) => {
                         let msg = e.to_string();
-                        if msg.contains("已取消") {
+                        if was_cancelled
+                            // Fallback sentinel for localized core cancel errors ("已取消" / "cancel").
+                            || msg.contains("\u{5df2}\u{53d6}\u{6d88}")
+                            || msg.to_ascii_lowercase().contains("cancel")
+                        {
                             app.update_state = UpdateUiState::Available(info.clone());
-                            app.show_toast("已取消下载更新", cx);
+                            app.show_toast(t!("app.update_cancelled"), cx);
                         } else {
                             app.update_state = UpdateUiState::Error(msg.clone());
                             app.show_toast_tone(msg, ToastTone::Error, cx);
@@ -1088,7 +1095,7 @@ impl MemoryRecallApp {
                     }
                 }
                 Err(e) => {
-                    app.show_toast_tone(format!("安装更新失败：{e}"), ToastTone::Error, cx);
+                    app.show_toast_tone(t!("app.update_install_failed", err = e), ToastTone::Error, cx);
                 }
             });
         })
@@ -1097,21 +1104,21 @@ impl MemoryRecallApp {
 
     pub fn open_external_url(&mut self, url: String, cx: &mut Context<Self>) {
         if let Err(e) = open_url_in_browser(&url) {
-            self.show_toast_tone(format!("打开链接失败：{e}"), ToastTone::Error, cx);
+            self.show_toast_tone(t!("app.open_url_failed", err = e), ToastTone::Error, cx);
         }
     }
 
     pub fn retry_failed_organize_run(&mut self, project: String, cx: &mut Context<Self>) {
         if self.is_demo_mode {
             self.show_toast_tone(
-                format!("演示模式：已模拟重跑 {project}"),
+                t!("app.retry_demo", project = project),
                 ToastTone::Info,
                 cx,
             );
             return;
         }
         if self.auto_running_project.is_some() {
-            self.show_toast_tone("后台已有整理任务正在运行，请稍候", ToastTone::Warn, cx);
+            self.show_toast_tone(t!("app.retry_busy"), ToastTone::Warn, cx);
             return;
         }
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1144,13 +1151,13 @@ impl MemoryRecallApp {
                                 _ => ToastTone::Error,
                             };
                             app.show_toast_tone(
-                                format!("{project} 重跑结果：{summary}"),
+                                t!("app.retry_result", project = project, summary = summary),
                                 tone,
                                 cx,
                             );
                         } else if let Some(reason) = report.skipped_reason {
                             app.show_toast_tone(
-                                format!("{project} 暂未执行：{reason}"),
+                                t!("app.retry_skipped", project = project, reason = reason),
                                 ToastTone::Warn,
                                 cx,
                             );
@@ -1159,7 +1166,7 @@ impl MemoryRecallApp {
                     }
                     Err(e) => {
                         app.show_toast_tone(
-                            format!("重跑 {project} 失败：{e}"),
+                            t!("app.retry_failed", project = project, err = e),
                             ToastTone::Error,
                             cx,
                         );
@@ -1530,15 +1537,15 @@ impl MemoryRecallApp {
                 match res {
                     Ok(n) => {
                         let msg = if activate {
-                            format!("已一键生效 {n} 条旧版记忆")
+                            t!("app.legacy_activated", count = n)
                         } else {
-                            format!("已忽略 {n} 条旧版记忆")
+                            t!("app.legacy_dismissed", count = n)
                         };
                         app.show_toast_tone(msg, ToastTone::Ok, cx);
                         app.reload_snapshot(cx);
                     }
                     Err(e) => {
-                        app.show_toast_tone(format!("批量处理失败：{e}"), ToastTone::Error, cx);
+                        app.show_toast_tone(t!("app.bulk_failed", err = e), ToastTone::Error, cx);
                     }
                 }
                 cx.notify();
@@ -1645,7 +1652,7 @@ impl MemoryRecallApp {
         let dir = self.transfer_target_dir.clone();
         if self.is_demo_mode {
             self.show_toast_tone(
-                format!("演示模式：已准备终端命令 {cmd}"),
+                t!("app.terminal_demo_cmd", cmd = cmd),
                 ToastTone::Info,
                 cx,
             );
@@ -1659,8 +1666,8 @@ impl MemoryRecallApp {
                 })
                 .await;
             let _ = this.update(cx, |app, cx| match res {
-                Ok(()) => app.show_toast_tone("已在终端中打开目标会话", ToastTone::Ok, cx),
-                Err(e) => app.show_toast_tone(format!("启动终端失败：{e}"), ToastTone::Error, cx),
+                Ok(()) => app.show_toast_tone(t!("app.terminal_opened"), ToastTone::Ok, cx),
+                Err(e) => app.show_toast_tone(t!("app.terminal_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -1678,10 +1685,17 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {
-                    app.show_toast(if starred { "已加入收藏" } else { "已取消收藏" }, cx);
+                    app.show_toast(
+                        if starred {
+                            t!("app.star_added")
+                        } else {
+                            t!("app.star_removed")
+                        },
+                        cx,
+                    );
                     app.reload_snapshot(cx);
                 }
-                Err(e) => app.show_toast_tone(format!("更新收藏失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.star_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -1701,15 +1715,15 @@ impl MemoryRecallApp {
                 Ok(_) => {
                     app.show_toast(
                         if is_private {
-                            "已设为私密，不参与跨 Agent 共享"
+                            t!("app.private_on")
                         } else {
-                            "已恢复跨 Agent 共享"
+                            t!("app.private_off")
                         },
                         cx,
                     );
                     app.reload_snapshot(cx);
                 }
-                Err(e) => app.show_toast_tone(format!("更新隐私状态失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.private_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -1783,10 +1797,10 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {
-                    app.show_toast_tone("已记住并加入自动装载", ToastTone::Ok, cx);
+                    app.show_toast_tone(t!("app.memory_saved_autoload"), ToastTone::Ok, cx);
                     app.reload_snapshot(cx);
                 }
-                Err(e) => app.show_toast_tone(format!("保存记忆失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.memory_save_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -1839,11 +1853,11 @@ impl MemoryRecallApp {
                             reused: r.reused,
                             warnings: r.warnings,
                         });
-                        app.show_toast_tone("已完成原生会话迁移", ToastTone::Ok, cx);
+                        app.show_toast_tone(t!("app.migration_done"), ToastTone::Ok, cx);
                         app.reload_snapshot(cx);
                     }
                     Err(e) => {
-                        app.show_toast_tone(format!("迁移失败：{e}"), ToastTone::Error, cx);
+                        app.show_toast_tone(t!("app.migration_failed", err = e), ToastTone::Error, cx);
                     }
                 }
                 cx.notify();
@@ -1867,7 +1881,7 @@ impl MemoryRecallApp {
             .unwrap_or_default();
         if self.is_demo_mode {
             self.show_toast_tone(
-                format!("演示模式：已准备终端命令 {cmd}"),
+                t!("app.terminal_demo_cmd", cmd = cmd),
                 ToastTone::Info,
                 cx,
             );
@@ -1879,8 +1893,8 @@ impl MemoryRecallApp {
                 .spawn(async move { memory_core::launch_resume_in_terminal(&cmd, &dir) })
                 .await;
             let _ = this.update(cx, |app, cx| match res {
-                Ok(()) => app.show_toast_tone("已在终端中打开目标会话", ToastTone::Ok, cx),
-                Err(e) => app.show_toast_tone(format!("启动终端失败：{e}"), ToastTone::Error, cx),
+                Ok(()) => app.show_toast_tone(t!("app.terminal_opened"), ToastTone::Ok, cx),
+                Err(e) => app.show_toast_tone(t!("app.terminal_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -1905,9 +1919,9 @@ impl MemoryRecallApp {
                 Ok(true) => {
                     app.show_toast_tone(
                         if active {
-                            "已设为下次启动自动注入"
+                            t!("app.handoff_autoinject_on")
                         } else {
-                            "已取消下次启动自动注入"
+                            t!("app.handoff_autoinject_off")
                         },
                         ToastTone::Ok,
                         cx,
@@ -1915,10 +1929,10 @@ impl MemoryRecallApp {
                     app.reload_snapshot(cx);
                 }
                 Ok(false) => {
-                    app.show_toast_tone("未找到该交接记录", ToastTone::Warn, cx);
+                    app.show_toast_tone(t!("app.handoff_not_found"), ToastTone::Warn, cx);
                 }
                 Err(e) => {
-                    app.show_toast_tone(format!("更新自动注入失败：{e}"), ToastTone::Error, cx);
+                    app.show_toast_tone(t!("app.handoff_autoinject_failed", err = e), ToastTone::Error, cx);
                 }
             });
         })
@@ -1937,14 +1951,14 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(true) => {
-                    app.show_toast_tone("已删除交接记录", ToastTone::Ok, cx);
+                    app.show_toast_tone(t!("app.handoff_deleted"), ToastTone::Ok, cx);
                     app.reload_snapshot(cx);
                 }
                 Ok(false) => {
-                    app.show_toast_tone("未找到该交接记录", ToastTone::Warn, cx);
+                    app.show_toast_tone(t!("app.handoff_not_found"), ToastTone::Warn, cx);
                 }
                 Err(e) => {
-                    app.show_toast_tone(format!("删除交接记录失败：{e}"), ToastTone::Error, cx);
+                    app.show_toast_tone(t!("app.handoff_delete_failed", err = e), ToastTone::Error, cx);
                 }
             });
         })
@@ -1982,7 +1996,7 @@ impl MemoryRecallApp {
                         &db,
                         &HandoffDraftRequest {
                             project: project.clone(),
-                            title: Some(format!("{project} 续聊交接稿")),
+                            title: Some(t!("app.handoff_default_title", project = project).into_owned()),
                             target_agent,
                             session_ids,
                             event_ids: vec![],
@@ -2006,15 +2020,15 @@ impl MemoryRecallApp {
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {
                     let msg = if export_repo_file {
-                        "已导出 .ai-memory/HANDOFF.md（原文件已备份）"
+                        t!("app.handoff_exported_repo")
                     } else {
-                        "已设为下次启动自动装载交接稿"
+                        t!("app.handoff_saved_next")
                     };
                     app.show_toast_tone(msg, ToastTone::Ok, cx);
                     app.reload_snapshot(cx);
                 }
                 Err(e) => {
-                    app.show_toast_tone(format!("保存交接稿失败：{e}"), ToastTone::Error, cx);
+                    app.show_toast_tone(t!("app.handoff_save_failed", err = e), ToastTone::Error, cx);
                 }
             });
         })
@@ -2055,10 +2069,10 @@ impl MemoryRecallApp {
                             }
                         }
                         let msg = match (rep.brief_created || rep.brief_updated, rep.candidates_created) {
-                            (true, n) if n > 0 => format!("已生成项目简报与 {n} 条候选记忆"),
-                            (true, _) => "已生成项目简报".to_string(),
-                            (false, n) if n > 0 => format!("已生成 {n} 条候选记忆（待审）"),
-                            _ => "暂无新的可提炼记忆".to_string(),
+                            (true, n) if n > 0 => t!("app.distill_brief_and_cards", count = n),
+                            (true, _) => t!("app.distill_brief_only"),
+                            (false, n) if n > 0 => t!("app.distill_cards_only", count = n),
+                            _ => t!("app.distill_none"),
                         };
                         let tone = if rep.brief_created || rep.brief_updated || rep.candidates_created > 0 {
                             ToastTone::Ok
@@ -2069,7 +2083,7 @@ impl MemoryRecallApp {
                         app.reload_snapshot(cx);
                     }
                     Err(e) => {
-                        app.show_toast_tone(format!("提炼失败：{e}"), ToastTone::Error, cx);
+                        app.show_toast_tone(t!("app.distill_failed", err = e), ToastTone::Error, cx);
                     }
                 }
                 cx.notify();
@@ -2128,10 +2142,10 @@ impl MemoryRecallApp {
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {
                     app.brief_editing = false;
-                    app.show_toast_tone("已保存项目简报", ToastTone::Ok, cx);
+                    app.show_toast_tone(t!("app.brief_saved"), ToastTone::Ok, cx);
                     app.reload_snapshot(cx);
                 }
-                Err(e) => app.show_toast_tone(format!("保存简报失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.brief_save_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -2155,10 +2169,10 @@ impl MemoryRecallApp {
                 Ok(()) => {
                     app.brief_editing = false;
                     app.pending_brief_text = Some(String::new());
-                    app.show_toast_tone("已清空项目简报", ToastTone::Info, cx);
+                    app.show_toast_tone(t!("app.brief_cleared"), ToastTone::Info, cx);
                     app.reload_snapshot(cx);
                 }
-                Err(e) => app.show_toast_tone(format!("清空简报失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.brief_clear_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -2198,7 +2212,7 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => app.reload_snapshot(cx),
-                Err(e) => app.show_toast_tone(format!("更新失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.update_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -2207,7 +2221,7 @@ impl MemoryRecallApp {
     pub fn open_context_preview_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let proj = self.active_project.clone();
         let brief = self.project_brief_input.read(cx).value().to_string();
-        let mut md = format!("# {proj} 开场上下文\n\n");
+        let mut md = t!("app.opening_ctx_heading", project = proj).into_owned();
         if !brief.trim().is_empty() {
             md.push_str(brief.trim());
             md.push_str("\n\n");
@@ -2220,7 +2234,7 @@ impl MemoryRecallApp {
                 .filter(|m| m.auto_load)
                 .collect();
             if !globals.is_empty() {
-                md.push_str("## 个人偏好\n");
+                md.push_str(&t!("app.opening_ctx_prefs"));
                 for g in globals {
                     md.push_str(&format!("- {}：{}\n", g.title, g.summary));
                 }
@@ -2241,8 +2255,8 @@ impl MemoryRecallApp {
             ));
         }
         overlays::open_text_preview_modal(
-            format!("开场自动装载预览（{proj}）"),
-            "新开已接入的 Coding Agent 会话时，将自动带入以下精简上下文。".into(),
+            t!("app.opening_ctx_preview_title", project = proj).into_owned(),
+            t!("app.opening_ctx_preview_desc").into_owned(),
             md,
             window,
             cx,
@@ -2259,7 +2273,7 @@ impl MemoryRecallApp {
             .map(|p| PathBuf::from(&p.project_path))
             .filter(|p| p.exists());
         let Some(repo) = repo_path else {
-            self.show_toast_tone("当前项目本地目录不存在，无法导出 .ai-memory/", ToastTone::Warn, cx);
+            self.show_toast_tone(t!("app.export_no_repo"), ToastTone::Warn, cx);
             return;
         };
         let home = self.home.clone();
@@ -2273,11 +2287,15 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(rep) => app.show_toast_tone(
-                    format!("已同步 .ai-memory/（{} 个文件，{} 张卡片）", rep.files_written.len(), rep.card_count),
+                    t!(
+                        "app.export_synced",
+                        files = rep.files_written.len(),
+                        cards = rep.card_count
+                    ),
                     ToastTone::Ok,
                     cx,
                 ),
-                Err(e) => app.show_toast_tone(format!("导出失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.export_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -2296,10 +2314,10 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {
-                    app.show_toast_tone("已采纳并加入项目记忆", ToastTone::Ok, cx);
+                    app.show_toast_tone(t!("app.approved_memory"), ToastTone::Ok, cx);
                     app.reload_snapshot(cx);
                 }
-                Err(e) => app.show_toast_tone(format!("操作失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.op_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -2324,14 +2342,14 @@ impl MemoryRecallApp {
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {
                     let label = match resolution {
-                        ConflictResolution::Replace => "已采纳新结论并替代旧记忆",
-                        ConflictResolution::Merge => "已合并两者内容",
-                        ConflictResolution::KeepExisting => "已保留旧记忆并归档新提议",
+                        ConflictResolution::Replace => t!("app.conflict_replaced"),
+                        ConflictResolution::Merge => t!("app.conflict_merged"),
+                        ConflictResolution::KeepExisting => t!("app.conflict_kept"),
                     };
                     app.show_toast_tone(label, ToastTone::Ok, cx);
                     app.reload_snapshot(cx);
                 }
-                Err(e) => app.show_toast_tone(format!("裁决失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.conflict_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -2356,9 +2374,9 @@ impl MemoryRecallApp {
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {
                     let msg = if prev_status == "active" {
-                        "已将记忆移出自动装载"
+                        t!("app.memory_removed_autoload")
                     } else {
-                        "已忽略该条记录"
+                        t!("app.memory_dismissed")
                     };
                     app.toast_generation += 1;
                     let gen = app.toast_generation;
@@ -2372,7 +2390,7 @@ impl MemoryRecallApp {
                     app.schedule_toast_clear(gen, cx);
                     app.reload_snapshot(cx);
                 }
-                Err(e) => app.show_toast_tone(format!("归档失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.archive_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -2415,10 +2433,10 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {
-                    app.show_toast_tone("已恢复该条记忆", ToastTone::Ok, cx);
+                    app.show_toast_tone(t!("app.memory_restored"), ToastTone::Ok, cx);
                     app.reload_snapshot(cx);
                 }
-                Err(e) => app.show_toast_tone(format!("撤销失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.undo_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -2486,7 +2504,7 @@ impl MemoryRecallApp {
             .and_then(|p| p.preview.as_ref().ok())
             .cloned()
         else {
-            self.show_toast_tone("配置预览尚未就绪，请稍候", ToastTone::Warn, cx);
+            self.show_toast_tone(t!("app.connect_preview_not_ready"), ToastTone::Warn, cx);
             return;
         };
         self.connect_applying = true;
@@ -2502,16 +2520,16 @@ impl MemoryRecallApp {
                 match res {
                     Ok(r) => {
                         let msg = if r.backup_path.is_some() {
-                            "已备份并写入 MCP 配置"
+                            t!("app.mcp_written_backup")
                         } else {
-                            "已写入 MCP 配置"
+                            t!("app.mcp_written")
                         };
                         app.show_toast_tone(msg, ToastTone::Ok, cx);
                         app.reload_snapshot(cx);
                         app.refresh_connect_preview(cx);
                         app.refresh_uninstall_plan(cx);
                     }
-                    Err(e) => app.show_toast_tone(format!("写入失败：{e}"), ToastTone::Error, cx),
+                    Err(e) => app.show_toast_tone(t!("app.write_failed", err = e), ToastTone::Error, cx),
                 }
                 cx.notify();
             });
@@ -2535,7 +2553,7 @@ impl MemoryRecallApp {
                 app.connect_pinging = false;
                 match res {
                     Ok(p) => app.connect_ping = Some(p),
-                    Err(e) => app.show_toast_tone(format!("连通性检测失败：{e}"), ToastTone::Error, cx),
+                    Err(e) => app.show_toast_tone(t!("app.ping_failed", err = e), ToastTone::Error, cx),
                 }
                 cx.notify();
             });
@@ -2555,11 +2573,11 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {
-                    app.show_toast_tone("已安装 memory-recall Skill", ToastTone::Ok, cx);
+                    app.show_toast_tone(t!("app.skill_installed"), ToastTone::Ok, cx);
                     app.reload_snapshot(cx);
                     app.refresh_uninstall_plan(cx);
                 }
-                Err(e) => app.show_toast_tone(format!("安装 Skill 失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.skill_install_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -2580,9 +2598,9 @@ impl MemoryRecallApp {
                 Ok(_) => {
                     app.show_toast_tone(
                         if enabled {
-                            "已开启会话 Hooks（不影响现有其他 Hooks）"
+                            t!("app.hooks_enabled")
                         } else {
-                            "已关闭会话 Hooks"
+                            t!("app.hooks_disabled")
                         },
                         ToastTone::Ok,
                         cx,
@@ -2590,7 +2608,7 @@ impl MemoryRecallApp {
                     app.reload_snapshot(cx);
                     app.refresh_uninstall_plan(cx);
                 }
-                Err(e) => app.show_toast_tone(format!("切换 Hooks 失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.hooks_toggle_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -2622,12 +2640,13 @@ impl MemoryRecallApp {
                 match res {
                     Ok(rep) => {
                         if rep.paused {
-                            app.show_toast_tone("当前处于隐私暂停模式，已跳过采集", ToastTone::Warn, cx);
+                            app.show_toast_tone(t!("app.sync_privacy_paused"), ToastTone::Warn, cx);
                         } else {
                             app.show_toast_tone(
-                                format!(
-                                    "增量同步完成（新增 {} 条，跳过 {} 条重复）",
-                                    rep.total_inserted, rep.total_ignored
+                                t!(
+                                    "app.sync_done",
+                                    inserted = rep.total_inserted,
+                                    ignored = rep.total_ignored
                                 ),
                                 ToastTone::Ok,
                                 cx,
@@ -2636,7 +2655,7 @@ impl MemoryRecallApp {
                         app.reload_snapshot(cx);
                         app.schedule_auto_organize_check(20, cx);
                     }
-                    Err(e) => app.show_toast_tone(format!("同步失败：{e}"), ToastTone::Error, cx),
+                    Err(e) => app.show_toast_tone(t!("app.sync_failed", err = e), ToastTone::Error, cx),
                 }
                 cx.notify();
             });
@@ -2669,17 +2688,17 @@ impl MemoryRecallApp {
                 match res {
                     Ok(st) => {
                         app.show_toast_tone(
-                            format!(
-                                "{} 重扫完成（新增 {} 条）",
-                                crate::theme::agent_short_name(&src),
-                                st.events_inserted
+                            t!(
+                                "app.rescan_done",
+                                agent = crate::theme::agent_short_name(&src),
+                                inserted = st.events_inserted
                             ),
                             ToastTone::Ok,
                             cx,
                         );
                         app.reload_snapshot(cx);
                     }
-                    Err(e) => app.show_toast_tone(format!("重扫失败：{e}"), ToastTone::Error, cx),
+                    Err(e) => app.show_toast_tone(t!("app.rescan_failed", err = e), ToastTone::Error, cx),
                 }
                 cx.notify();
             });
@@ -2729,33 +2748,36 @@ impl MemoryRecallApp {
                         app.uninstall_purge_data = false;
 
                         #[cfg(target_os = "macos")]
-                        let platform_hint =
-                            "若不再使用桌面端，可将 /Applications 中的 Memory Recall.app 拖入废纸篓。";
+                        let platform_hint = t!("app.uninstall_hint_macos");
                         #[cfg(target_os = "windows")]
-                        let platform_hint =
-                            "若不再使用桌面端，请运行安装目录下的 Uninstall.exe 或在系统“应用”中卸载。";
+                        let platform_hint = t!("app.uninstall_hint_windows");
                         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-                        let platform_hint = "若不再使用桌面端，请移除对应的可执行文件或安装包。";
+                        let platform_hint = t!("app.uninstall_hint_linux");
 
                         let data_note = if report.data_purged {
-                            "本地数据目录已删除。"
+                            t!("app.uninstall_data_purged")
                         } else {
-                            "本地数据库、备份与各 Agent 原始历史已保留。"
+                            t!("app.uninstall_data_kept")
                         };
                         let warn_note = if report.warnings.is_empty() {
                             String::new()
                         } else {
-                            format!("（另有 {} 项提醒）", report.warnings.len())
+                            t!("app.uninstall_warn_more", count = report.warnings.len())
+                                .into_owned()
                         };
-                        let summary = format!(
-                            "已清理 {} 个 Agent、{} 个 CLI 入口{warn_note}。{data_note}{platform_hint}",
-                            report.agents_cleaned.len(),
-                            report.cli_links_removed.len(),
-                        );
+                        let summary = t!(
+                            "app.uninstall_summary",
+                            agents = report.agents_cleaned.len(),
+                            cli = report.cli_links_removed.len(),
+                            warn_note = warn_note,
+                            data_note = data_note,
+                            platform_hint = platform_hint
+                        )
+                        .into_owned();
                         app.uninstall_completed_hint = Some(summary.clone());
                         app.show_toast_tone(
                             if report.warnings.is_empty() {
-                                format!("卸载清理完成。{data_note}")
+                                t!("app.uninstall_done", data_note = data_note).into_owned()
                             } else {
                                 summary
                             },
@@ -2778,7 +2800,7 @@ impl MemoryRecallApp {
                         }
                     }
                     Err(e) => {
-                        app.show_toast_tone(format!("卸载失败：{e}"), ToastTone::Error, cx);
+                        app.show_toast_tone(t!("app.uninstall_failed", err = e), ToastTone::Error, cx);
                     }
                 }
                 cx.notify();
@@ -2791,7 +2813,7 @@ impl MemoryRecallApp {
         let mut cfg = self.snapshot.config.clone();
         cfg.watch_enabled = enabled;
         if let Err(e) = self.home.save_config(&cfg) {
-            self.show_toast_tone(format!("保存配置失败：{e}"), ToastTone::Error, cx);
+            self.show_toast_tone(t!("app.save_config_failed", err = e), ToastTone::Error, cx);
             return;
         }
         self._watcher = if enabled && !cfg.privacy_paused {
@@ -2803,9 +2825,9 @@ impl MemoryRecallApp {
         self.refresh_uninstall_plan(cx);
         self.show_toast(
             if enabled {
-                "已开启实时文件监听"
+                t!("app.watch_enabled")
             } else {
-                "已关闭实时文件监听"
+                t!("app.watch_disabled")
             },
             cx,
         );
@@ -2816,7 +2838,7 @@ impl MemoryRecallApp {
         let mut cfg = self.snapshot.config.clone();
         cfg.privacy_paused = paused;
         if let Err(e) = self.home.save_config(&cfg) {
-            self.show_toast_tone(format!("保存配置失败：{e}"), ToastTone::Error, cx);
+            self.show_toast_tone(t!("app.save_config_failed", err = e), ToastTone::Error, cx);
             return;
         }
         self._watcher = if !paused && cfg.watch_enabled {
@@ -2827,9 +2849,9 @@ impl MemoryRecallApp {
         self.snapshot.config = cfg;
         self.show_toast_tone(
             if paused {
-                "已进入隐私暂停模式，停止本地采集"
+                t!("app.privacy_paused_on")
             } else {
-                "已恢复本地采集"
+                t!("app.privacy_paused_off")
             },
             if paused { ToastTone::Warn } else { ToastTone::Ok },
             cx,
@@ -2841,7 +2863,7 @@ impl MemoryRecallApp {
         let name = self.custom_source_name_input.read(cx).value().trim().to_string();
         let path_str = self.custom_source_path_input.read(cx).value().trim().to_string();
         if path_str.is_empty() {
-            self.show_toast_tone("请输入要导入的文件或目录路径", ToastTone::Warn, cx);
+            self.show_toast_tone(t!("app.custom_src_path_empty"), ToastTone::Warn, cx);
             return;
         }
         let label = if name.is_empty() {
@@ -2866,13 +2888,13 @@ impl MemoryRecallApp {
             let _ = this.update(cx, |app, cx| match res {
                 Ok((inserted, _ignored)) => {
                     app.show_toast_tone(
-                        format!("已导入自定义来源（新增 {inserted} 条）"),
+                        t!("app.custom_src_imported", count = inserted),
                         ToastTone::Ok,
                         cx,
                     );
                     app.reload_snapshot(cx);
                 }
-                Err(e) => app.show_toast_tone(format!("导入失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.import_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -2890,10 +2912,10 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(_) => {
-                    app.show_toast("已移除自定义来源登记", cx);
+                    app.show_toast(t!("app.custom_src_removed"), cx);
                     app.reload_snapshot(cx);
                 }
-                Err(e) => app.show_toast_tone(format!("移除失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.remove_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -2911,11 +2933,17 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(path) => app.show_toast_tone(
-                    format!("快照备份已保存：{}", path.file_name().and_then(|s| s.to_str()).unwrap_or("backup.db")),
+                    t!(
+                        "app.backup_saved",
+                        name = path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("backup.db")
+                    ),
                     ToastTone::Ok,
                     cx,
                 ),
-                Err(e) => app.show_toast_tone(format!("备份失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.backup_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -2936,14 +2964,18 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok((out, n)) => app.show_toast_tone(
-                    format!(
-                        "已导出 {n} 段非私密对话至 {}",
-                        out.file_name().and_then(|s| s.to_str()).unwrap_or("snapshot.json")
+                    t!(
+                        "app.json_exported",
+                        count = n,
+                        name = out
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("snapshot.json")
                     ),
                     ToastTone::Ok,
                     cx,
                 ),
-                Err(e) => app.show_toast_tone(format!("导出失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.export_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -2987,15 +3019,15 @@ impl MemoryRecallApp {
             true
         };
         if let Err(e) = self.home.save_config(&cfg) {
-            self.show_toast_tone(format!("保存置顶状态失败：{e}"), ToastTone::Error, cx);
+            self.show_toast_tone(t!("app.pin_save_failed", err = e), ToastTone::Error, cx);
             return;
         }
         self.snapshot.config = cfg;
         self.show_toast(
             if pinned {
-                format!("已置顶 {name}")
+                t!("app.project_pinned", name = name)
             } else {
-                format!("已取消置顶 {name}")
+                t!("app.project_unpinned", name = name)
             },
             cx,
         );
@@ -3012,15 +3044,15 @@ impl MemoryRecallApp {
             true
         };
         if let Err(e) = self.home.save_config(&cfg) {
-            self.show_toast_tone(format!("保存隐藏状态失败：{e}"), ToastTone::Error, cx);
+            self.show_toast_tone(t!("app.hide_save_failed", err = e), ToastTone::Error, cx);
             return;
         }
         self.snapshot.config = cfg;
         self.show_toast(
             if hidden {
-                format!("已隐藏 {name}")
+                t!("app.project_hidden", name = name)
             } else {
-                format!("已恢复显示 {name}")
+                t!("app.project_unhidden", name = name)
             },
             cx,
         );
@@ -3029,7 +3061,7 @@ impl MemoryRecallApp {
     pub fn add_custom_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let raw = self.add_project_path_input.read(cx).value().trim().to_string();
         if raw.is_empty() {
-            self.show_toast_tone("请输入本地项目目录路径", ToastTone::Warn, cx);
+            self.show_toast_tone(t!("app.add_project_path_empty"), ToastTone::Warn, cx);
             return;
         }
         let (name, canon_path, _) = canonical_project_from_path(&raw);
@@ -3049,7 +3081,7 @@ impl MemoryRecallApp {
             cfg.pinned_projects.push(name.clone());
         }
         if let Err(e) = self.home.save_config(&cfg) {
-            self.show_toast_tone(format!("添加项目失败：{e}"), ToastTone::Error, cx);
+            self.show_toast_tone(t!("app.add_project_failed", err = e), ToastTone::Error, cx);
             return;
         }
         self.snapshot.config = cfg;
@@ -3057,7 +3089,7 @@ impl MemoryRecallApp {
             s.set_value("", window, cx);
         });
         self.open_project(name.clone(), ProjectTab::Context, cx);
-        self.show_toast_tone(format!("已添加并置顶项目 {name}"), ToastTone::Ok, cx);
+        self.show_toast_tone(t!("app.project_added_pinned", name = name), ToastTone::Ok, cx);
     }
 
     // -----------------------------------------------------------------------
@@ -3072,7 +3104,7 @@ impl MemoryRecallApp {
         let mut cfg = self.snapshot.config.clone();
         f(&mut cfg.auto_organize);
         if let Err(e) = self.home.save_config(&cfg) {
-            self.show_toast_tone(format!("保存配置失败：{e}"), ToastTone::Error, cx);
+            self.show_toast_tone(t!("app.save_config_failed", err = e), ToastTone::Error, cx);
             return;
         }
         self.snapshot.config = cfg;
@@ -3149,7 +3181,7 @@ impl MemoryRecallApp {
         let mut cfg = self.snapshot.config.clone();
         cfg.ui.theme = pref.as_config_str().to_string();
         if let Err(e) = self.home.save_config(&cfg) {
-            self.show_toast_tone(format!("保存外观设置失败：{e}"), ToastTone::Error, cx);
+            self.show_toast_tone(t!("app.save_appearance_failed", err = e), ToastTone::Error, cx);
             return;
         }
         self.snapshot.config = cfg;
@@ -3172,11 +3204,67 @@ impl MemoryRecallApp {
         cx.notify();
     }
 
+    pub fn set_language_preference(
+        &mut self,
+        pref: memory_core::LanguagePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut cfg = self.snapshot.config.clone();
+        cfg.ui.language = pref.as_config_str().to_string();
+        if let Err(e) = self.home.save_config(&cfg) {
+            self.show_toast_tone(t!("app.save_language_failed", err = e), ToastTone::Error, cx);
+            return;
+        }
+        self.snapshot.config = cfg;
+        let locale = memory_core::resolve_locale(pref);
+        crate::i18n::apply_locale(locale);
+        self.refresh_localized_placeholders(window, cx);
+        if let Some(ctrl) = cx.try_global::<crate::tray::TrayAppController>() {
+            ctrl.refresh_locale();
+        }
+        cx.refresh_windows();
+        cx.notify();
+    }
+
+    pub fn refresh_localized_placeholders(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let inputs = [
+            (&self.conv_search_input, t!("app.ph_conv_search")),
+            (&self.in_thread_search_input, t!("app.ph_in_thread_search")),
+            (&self.transfer_next_q_input, t!("app.ph_transfer_next_q")),
+            (&self.relay_goal_input, t!("app.ph_relay_goal")),
+            (&self.custom_source_name_input, t!("app.ph_custom_source_name")),
+            (&self.custom_source_path_input, t!("app.ph_custom_source_path")),
+            (&self.cache_search_input, t!("app.ph_cache_search")),
+            (&self.palette_input, t!("app.ph_palette")),
+            (&self.project_picker_input, t!("app.ph_project_picker")),
+            (&self.sidebar_project_search_input, t!("app.ph_sidebar_project_search")),
+            (&self.organize_model_input, t!("app.ph_custom_model")),
+            (&self.add_project_path_input, t!("app.ph_add_project_path")),
+            (&self.auto_model_input, t!("app.ph_custom_model")),
+            (&self.ai_form_name_input, t!("app.ph_ai_form_name")),
+            (&self.ai_form_model_input, t!("app.ph_ai_form_model")),
+        ];
+        for (entity, ph) in inputs {
+            entity.update(cx, |st, cx| st.set_placeholder(ph, window, cx));
+        }
+        let brief_ph = t!("app.ph_project_brief");
+        self.project_brief_input
+            .update(cx, |st, cx| st.set_placeholder(brief_ph, window, cx));
+        let json_ph = t!("app.ph_ai_json_import");
+        self.ai_json_import_input
+            .update(cx, |st, cx| st.set_placeholder(json_ph, window, cx));
+    }
+
     pub fn set_minimize_to_tray(&mut self, enabled: bool, cx: &mut Context<Self>) {
         let mut cfg = self.snapshot.config.clone();
         cfg.ui.minimize_to_tray = enabled;
         if let Err(e) = self.home.save_config(&cfg) {
-            self.show_toast_tone(format!("保存托盘设置失败：{e}"), ToastTone::Error, cx);
+            self.show_toast_tone(t!("app.save_tray_failed", err = e), ToastTone::Error, cx);
             return;
         }
         self.snapshot.config = cfg;
@@ -3219,7 +3307,7 @@ impl MemoryRecallApp {
 
     pub fn resume_auto_organize(&mut self, cx: &mut Context<Self>) {
         self.save_auto_organize_config(|c| c.paused_reason = None, cx);
-        self.show_toast_tone("已恢复自动整理", ToastTone::Ok, cx);
+        self.show_toast_tone(t!("app.auto_org_resumed"), ToastTone::Ok, cx);
         self.schedule_auto_organize_check(5, cx);
     }
 
@@ -3325,22 +3413,19 @@ impl MemoryRecallApp {
     pub fn spawn_auto_organize_tick(&mut self, trial: bool, cx: &mut Context<Self>) {
         if self.auto_cancel.is_some() || self.organize_phase == OrganizeModalPhase::Running {
             if trial {
-                self.show_toast("已有整理任务在运行，请稍候", cx);
+                self.show_toast(t!("app.auto_org_busy"), cx);
             }
             return;
         }
         if self.is_demo_mode {
             if trial {
-                self.show_toast(
-                    "演示模式：不会调用真实 CLI Agent，下方记录为示例数据",
-                    cx,
-                );
+                self.show_toast(t!("app.auto_org_demo"), cx);
             }
             return;
         }
         if self.snapshot.config.privacy_paused {
             if trial {
-                self.show_toast_tone("隐私暂停中，已跳过后台整理", ToastTone::Warn, cx);
+                self.show_toast_tone(t!("app.auto_org_privacy_paused"), ToastTone::Warn, cx);
             }
             return;
         }
@@ -3356,7 +3441,7 @@ impl MemoryRecallApp {
             .iter()
             .find(|c| c.eligible)
             .map(|c| c.project.clone())
-            .unwrap_or_else(|| "待选项目".to_string());
+            .unwrap_or_else(|| t!("app.auto_org_pending_project").into_owned());
 
         let cancel = Arc::new(AtomicBool::new(false));
         self.auto_cancel = Some(cancel.clone());
@@ -3388,7 +3473,7 @@ impl MemoryRecallApp {
                 Ok(r) => Some(r),
                 Err(mpsc::TryRecvError::Empty) => None,
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    Some(Err("后台整理线程异常退出".to_string()))
+                    Some(Err(t!("app.auto_org_thread_exited").into_owned()))
                 }
             };
             if let Some(res) = msg {
@@ -3412,7 +3497,7 @@ impl MemoryRecallApp {
         self.auto_running_project = None;
         match res {
             Err(e) => {
-                self.show_toast_tone(format!("后台整理失败：{e}"), ToastTone::Warn, cx);
+                self.show_toast_tone(t!("app.auto_org_failed", err = e), ToastTone::Warn, cx);
             }
             Ok(report) => {
                 if let Some(ref reason) = report.quota_paused {
@@ -3426,7 +3511,11 @@ impl MemoryRecallApp {
                     match run.status.as_str() {
                         "ok" => {
                             self.show_toast_tone(
-                                format!("后台整理完成 · {name}：{}", organize_run_summary(run)),
+                                t!(
+                                    "app.auto_org_done_summary",
+                                    name = name,
+                                    summary = organize_run_summary(run)
+                                ),
                                 ToastTone::Ok,
                                 cx,
                             );
@@ -3438,17 +3527,17 @@ impl MemoryRecallApp {
                             }
                         }
                         "noop" => self.show_toast(
-                            format!("后台整理完成 · {name}：没有需要更新的内容"),
+                            t!("app.auto_org_done_noop", name = name),
                             cx,
                         ),
-                        "cancelled" => self.show_toast("已取消后台整理，现有记忆未被覆盖", cx),
+                        "cancelled" => self.show_toast(t!("app.auto_org_cancelled"), cx),
                         "quota_paused" => self.show_toast_tone(
-                            "额度或登录异常，已暂停自动整理，可在设置中恢复",
+                            t!("app.auto_org_quota_paused"),
                             ToastTone::Warn,
                             cx,
                         ),
                         _ => self.show_toast_tone(
-                            format!("后台整理未完成 · {name}"),
+                            t!("app.auto_org_incomplete", name = name),
                             ToastTone::Warn,
                             cx,
                         ),
@@ -3458,7 +3547,7 @@ impl MemoryRecallApp {
                         .skipped_reason
                         .as_deref()
                         .map(humanize_auto_skip_reason)
-                        .unwrap_or_else(|| "暂无需要整理的内容".to_string());
+                        .unwrap_or_else(|| t!("app.auto_org_nothing_to_do").into_owned());
                     self.show_toast(msg, cx);
                 }
             }
@@ -3470,7 +3559,7 @@ impl MemoryRecallApp {
     pub fn cancel_auto_organize(&mut self, cx: &mut Context<Self>) {
         if let Some(ref flag) = self.auto_cancel {
             flag.store(true, Ordering::SeqCst);
-            self.show_toast("正在取消后台整理…", cx);
+            self.show_toast(t!("app.auto_org_cancelling"), cx);
         }
     }
 
@@ -3498,10 +3587,10 @@ impl MemoryRecallApp {
                         app.pending_brief_text = Some(prev.unwrap_or_default());
                         app.brief_synced_project = app.active_project.clone();
                     }
-                    app.show_toast_tone("已撤回简报，恢复为整理前版本", ToastTone::Ok, cx);
+                    app.show_toast_tone(t!("app.rollback_done"), ToastTone::Ok, cx);
                     app.reload_snapshot(cx);
                 }
-                Err(e) => app.show_toast_tone(format!("撤回失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.rollback_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -3633,16 +3722,16 @@ impl MemoryRecallApp {
         let mut cfg = self.snapshot.config.clone();
         cfg.organize_engine = engine;
         if let Err(e) = self.home.save_config(&cfg) {
-            self.show_toast_tone(format!("保存整理引擎失败：{e}"), ToastTone::Error, cx);
+            self.show_toast_tone(t!("app.save_engine_failed", err = e), ToastTone::Error, cx);
             return;
         }
         self.snapshot.config = cfg;
         let label = match engine {
-            OrganizeEngine::Auto => "自动（优先内置 API，无配置时回退本机 CLI）",
-            OrganizeEngine::BuiltinApi => "内置模型 API",
-            OrganizeEngine::LocalCli => "本机 CLI Agent",
+            OrganizeEngine::Auto => t!("app.engine_desc_auto"),
+            OrganizeEngine::BuiltinApi => t!("app.engine_desc_builtin"),
+            OrganizeEngine::LocalCli => t!("app.engine_desc_cli"),
         };
-        self.show_toast_tone(format!("整理引擎已切换为：{label}"), ToastTone::Ok, cx);
+        self.show_toast_tone(t!("app.engine_switched", label = label), ToastTone::Ok, cx);
         cx.notify();
     }
 
@@ -3856,11 +3945,11 @@ impl MemoryRecallApp {
     pub fn save_ai_config_item(&mut self, cx: &mut Context<Self>) {
         let ai_cfg = self.build_ai_config_from_form(cx);
         if ai_cfg.endpoint.trim().is_empty() {
-            self.show_toast_tone("请填写 Endpoint URL", ToastTone::Error, cx);
+            self.show_toast_tone(t!("app.ai_endpoint_required"), ToastTone::Error, cx);
             return;
         }
         if ai_cfg.model.trim().is_empty() {
-            self.show_toast_tone("请填写默认模型 ID", ToastTone::Error, cx);
+            self.show_toast_tone(t!("app.ai_model_required"), ToastTone::Error, cx);
             return;
         }
         let raw_name = self.ai_form_name_input.read(cx).value().trim().to_string();
@@ -3877,7 +3966,7 @@ impl MemoryRecallApp {
         });
         if dup_name {
             self.show_toast_tone(
-                format!("已存在同名配置「{name}」，请换一个名称"),
+                t!("app.ai_duplicate_name", name = name),
                 ToastTone::Error,
                 cx,
             );
@@ -3909,14 +3998,14 @@ impl MemoryRecallApp {
         }
 
         if let Err(e) = self.home.save_config(&cfg) {
-            self.show_toast_tone(format!("保存模型配置失败：{e}"), ToastTone::Error, cx);
+            self.show_toast_tone(t!("app.ai_save_failed", err = e), ToastTone::Error, cx);
             return;
         }
         self.snapshot.config = cfg;
         self.ai_editor_open = false;
         self.ai_editing_id = None;
         self.ai_test_results.remove("__form__");
-        self.show_toast_tone(format!("已保存 AI 模型配置「{name}」"), ToastTone::Ok, cx);
+        self.show_toast_tone(t!("app.ai_saved", name = name), ToastTone::Ok, cx);
         cx.notify();
     }
 
@@ -3944,7 +4033,7 @@ impl MemoryRecallApp {
             cfg.auto_organize.ai_config_id = None;
         }
         if let Err(e) = self.home.save_config(&cfg) {
-            self.show_toast_tone(format!("删除配置失败：{e}"), ToastTone::Error, cx);
+            self.show_toast_tone(t!("app.ai_delete_failed", err = e), ToastTone::Error, cx);
             return;
         }
         self.snapshot.config = cfg;
@@ -3960,7 +4049,7 @@ impl MemoryRecallApp {
                 .default_ai_config()
                 .map(|c| c.id.clone());
         }
-        self.show_toast_tone("已删除 AI 模型配置", ToastTone::Ok, cx);
+        self.show_toast_tone(t!("app.ai_deleted"), ToastTone::Ok, cx);
         cx.notify();
     }
 
@@ -3979,15 +4068,15 @@ impl MemoryRecallApp {
         cfg.default_ai_config_id = Some(id.clone());
         let cleared_override = cfg.auto_organize.ai_config_id.take().is_some();
         if let Err(e) = self.home.save_config(&cfg) {
-            self.show_toast_tone(format!("设置默认模型失败：{e}"), ToastTone::Error, cx);
+            self.show_toast_tone(t!("app.ai_set_default_failed", err = e), ToastTone::Error, cx);
             return;
         }
         self.snapshot.config = cfg;
         self.organize_ai_config_id = Some(id);
         let msg = if cleared_override {
-            format!("已设「{target_name}」为默认模型，自动整理已同步跟随")
+            t!("app.ai_set_default_followed", name = target_name)
         } else {
-            format!("已设「{target_name}」为默认内置模型")
+            t!("app.ai_set_default_done", name = target_name)
         };
         self.show_toast_tone(msg, ToastTone::Ok, cx);
         cx.notify();
@@ -4038,9 +4127,9 @@ impl MemoryRecallApp {
                     Ok(tr) => {
                         let ok = tr.ok;
                         let msg = if ok {
-                            format!("连接成功（{}ms）", tr.latency_ms)
+                            t!("app.ai_conn_ok", ms = tr.latency_ms)
                         } else {
-                            format!("连接失败：{}", tr.message)
+                            t!("app.ai_conn_fail", msg = tr.message)
                         };
                         app.ai_test_results.insert(key, tr);
                         app.show_toast_tone(
@@ -4060,7 +4149,7 @@ impl MemoryRecallApp {
                                 model_used: String::new(),
                             },
                         );
-                        app.show_toast_tone(format!("连接检查错误：{err_msg}"), ToastTone::Error, cx);
+                        app.show_toast_tone(t!("app.ai_conn_check_err", err = err_msg), ToastTone::Error, cx);
                     }
                 }
                 cx.notify();
@@ -4094,10 +4183,10 @@ impl MemoryRecallApp {
                         let count = models.len();
                         app.ai_form_fetched_models = models;
                         if count == 0 {
-                            app.show_toast("接口返回了空模型列表，请手动填写模型 ID", cx);
+                            app.show_toast(t!("app.ai_models_empty"), cx);
                         } else {
                             app.show_toast_tone(
-                                format!("已拉取 {count} 个可用模型，点击下方标签即可填入"),
+                                t!("app.ai_models_fetched", count = count),
                                 ToastTone::Ok,
                                 cx,
                             );
@@ -4105,7 +4194,7 @@ impl MemoryRecallApp {
                     }
                     Err(e) => {
                         app.show_toast_tone(
-                            format!("拉取模型失败（可手动填写模型 ID）：{e}"),
+                            t!("app.ai_models_fetch_failed", err = e),
                             ToastTone::Error,
                             cx,
                         );
@@ -4136,16 +4225,13 @@ impl MemoryRecallApp {
             Ok(text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.show_toast_tone(
-                    format!(
-                        "已复制 {} 个模型配置 JSON 到剪贴板（已自动隐去 API Key）",
-                        sanitized.len()
-                    ),
+                    t!("app.ai_json_exported", count = sanitized.len()),
                     ToastTone::Ok,
                     cx,
                 );
             }
             Err(e) => {
-                self.show_toast_tone(format!("导出 JSON 失败：{e}"), ToastTone::Error, cx);
+                self.show_toast_tone(t!("app.ai_json_export_failed", err = e), ToastTone::Error, cx);
             }
         }
     }
@@ -4217,13 +4303,13 @@ impl MemoryRecallApp {
                         if report.configs.is_empty() {
                             app.ai_json_preview.clear();
                             if report.found_path.is_none() {
-                                app.ai_json_import_error = Some(format!(
-                                    "未在本机默认目录检测到 {source_label} 配置文件。"
-                                ));
+                                app.ai_json_import_error = Some(
+                                    t!("app.ai_import_not_found", source = source_label).into_owned(),
+                                );
                             } else {
-                                app.ai_json_import_error = Some(format!(
-                                    "已读取 {source_label} 配置，但未发现可导入的可用模型条目。"
-                                ));
+                                app.ai_json_import_error = Some(
+                                    t!("app.ai_import_no_entries", source = source_label).into_owned(),
+                                );
                             }
                         } else {
                             // When Magpie's unified local gateway is discovered and not yet imported,
@@ -4271,8 +4357,10 @@ impl MemoryRecallApp {
                     Err(e) => {
                         app.ai_json_preview.clear();
                         app.ai_json_selected.clear();
-                        app.ai_json_import_error =
-                            Some(format!("读取 {source_label} 配置失败：{e}"));
+                        app.ai_json_import_error = Some(
+                            t!("app.ai_import_read_failed", source = source_label, err = e)
+                                .into_owned(),
+                        );
                     }
                 }
                 cx.notify();
@@ -4323,9 +4411,8 @@ impl MemoryRecallApp {
                 self.ai_json_selected.clear();
                 if items.is_empty() {
                     self.ai_json_preview.clear();
-                    self.ai_json_import_error = Some(
-                        "未解析到可用的 HTTP/API 模型配置（CLI-only 配置已自动跳过）。".to_string(),
-                    );
+                    self.ai_json_import_error =
+                        Some(t!("app.ai_import_no_http").into_owned());
                 } else {
                     for idx in 0..items.len() {
                         self.ai_json_selected.insert(idx);
@@ -4336,7 +4423,8 @@ impl MemoryRecallApp {
             Err(e) => {
                 self.ai_json_preview.clear();
                 self.ai_json_selected.clear();
-                self.ai_json_import_error = Some(format!("JSON 解析失败：{e}"));
+                self.ai_json_import_error =
+                    Some(t!("app.ai_import_json_parse_failed", err = e).into_owned());
             }
         }
         cx.notify();
@@ -4400,7 +4488,7 @@ impl MemoryRecallApp {
             }
         }
         if let Err(e) = self.home.save_config(&cfg) {
-            self.show_toast_tone(format!("保存导入配置失败：{e}"), ToastTone::Error, cx);
+            self.show_toast_tone(t!("app.ai_import_save_failed", err = e), ToastTone::Error, cx);
             return;
         }
         self.snapshot.config = cfg;
@@ -4416,11 +4504,16 @@ impl MemoryRecallApp {
             .update(cx, |s, cx| s.set_value("", window, cx));
 
         let msg = if added == 0 {
-            "所选配置均已存在（已自动去重）".to_string()
+            t!("app.ai_import_all_dup").into_owned()
         } else if needs_key_count > 0 {
-            format!("已导入 {added} 个 AI 模型配置（其中 {needs_key_count} 个需补填 API Key）")
+            t!(
+                "app.ai_import_added_need_key",
+                added = added,
+                missing = needs_key_count
+            )
+            .into_owned()
         } else {
-            format!("已导入 {added} 个 AI 模型配置")
+            t!("app.ai_import_added", added = added).into_owned()
         };
         self.show_toast_tone(msg, ToastTone::Ok, cx);
         cx.notify();
@@ -4557,7 +4650,8 @@ impl MemoryRecallApp {
                         app.organize_error = None;
                     }
                     Err(e) => {
-                        app.organize_error = Some(format!("计算整理范围失败：{e}"));
+                        app.organize_error =
+                            Some(t!("app.org_preview_failed", err = e).into_owned());
                     }
                 }
                 cx.notify();
@@ -4580,7 +4674,7 @@ impl MemoryRecallApp {
             stage: OrganizeStage::Preparing,
             percent: 5,
             elapsed_ms: 0,
-            message: "正在准备脱敏会话摘要与原生记忆…".to_string(),
+            message: t!("app.org_preparing").into_owned(),
         });
         cx.notify();
 
@@ -4608,7 +4702,7 @@ impl MemoryRecallApp {
                 if use_builtin {
                     let Some(item) = builtin_item else {
                         return Err(memory_core::MemoryError::Config(
-                            "未找到可用的内置 AI 模型配置".into(),
+                            t!("app.org_no_builtin_ready").into_owned(),
                         ));
                     };
                     run_builtin_organize(&db, &req, &item, cancel_bg, move |prog| {
@@ -4658,12 +4752,14 @@ impl MemoryRecallApp {
                                         || msg.to_ascii_lowercase().contains("cancel")
                                     {
                                         app.show_toast_tone(
-                                            "已停止 AI 整理，现有记忆未被覆盖",
+                                            t!("app.org_stopped"),
                                             ToastTone::Info,
                                             cx,
                                         );
                                     } else {
-                                        app.organize_error = Some(format!("AI 整理失败：{msg}"));
+                                        app.organize_error = Some(
+                                            t!("app.org_failed", err = msg).into_owned(),
+                                        );
                                     }
                                 }
                             }
@@ -4686,7 +4782,7 @@ impl MemoryRecallApp {
             flag.store(true, Ordering::SeqCst);
         }
         if let Some(ref mut prog) = self.organize_progress {
-            prog.message = "正在停止 Agent 进程…".to_string();
+            prog.message = t!("app.org_stopping_agent").into_owned();
         }
         cx.notify();
     }
@@ -4710,11 +4806,11 @@ impl MemoryRecallApp {
                     }
                     app.pending_brief_text = Some(saved.body);
                     app.brief_synced_project = app.active_project.clone();
-                    app.show_toast_tone("已采纳为项目简报", ToastTone::Ok, cx);
+                    app.show_toast_tone(t!("app.org_brief_applied"), ToastTone::Ok, cx);
                     app.reload_snapshot(cx);
                     cx.notify();
                 }
-                Err(e) => app.show_toast_tone(format!("采纳简报失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.org_brief_apply_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -4740,16 +4836,16 @@ impl MemoryRecallApp {
                 Ok(_) => {
                     app.show_toast_tone(
                         if is_global {
-                            "已采纳为全局共享偏好"
+                            t!("app.native_adopted_global")
                         } else {
-                            "已采纳为项目共享记忆"
+                            t!("app.native_adopted_project")
                         },
                         ToastTone::Ok,
                         cx,
                     );
                     app.reload_snapshot(cx);
                 }
-                Err(e) => app.show_toast_tone(format!("采纳失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.native_adopt_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -4767,10 +4863,10 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| match res {
                 Ok(()) => {
-                    app.show_toast("已忽略该条原生记忆", cx);
+                    app.show_toast(t!("app.native_dismissed"), cx);
                     app.reload_snapshot(cx);
                 }
-                Err(e) => app.show_toast_tone(format!("忽略失败：{e}"), ToastTone::Error, cx),
+                Err(e) => app.show_toast_tone(t!("app.native_dismiss_failed", err = e), ToastTone::Error, cx),
             });
         })
         .detach();
@@ -4798,13 +4894,13 @@ impl MemoryRecallApp {
                     Ok(prompt) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(prompt));
                         app.show_toast_tone(
-                            "已复制跨 Agent 总结提示词，粘贴给任意 Agent 即可深度汇总并回写",
+                            t!("app.summary_prompt_copied"),
                             ToastTone::Ok,
                             cx,
                         );
                     }
                     Err(e) => {
-                        app.show_toast_tone(format!("生成提示词失败：{e}"), ToastTone::Error, cx);
+                        app.show_toast_tone(t!("app.summary_prompt_failed", err = e), ToastTone::Error, cx);
                     }
                 }
                 cx.notify();
@@ -4973,45 +5069,45 @@ impl Render for MemoryRecallApp {
         let compact = vp_w < 1120.0;
         let short = vp_h <= 680.0;
 
-        let busy_label: Option<&'static str> = if self.is_syncing || self.syncing_source.is_some() {
-            Some("同步中…")
+        let busy_label: Option<String> = if self.is_syncing || self.syncing_source.is_some() {
+            Some(t!("app.busy_syncing").into_owned())
         } else if self.is_distilling {
-            Some("提炼中…")
+            Some(t!("app.busy_distilling").into_owned())
         } else if self.is_migrating {
-            Some("迁移中…")
+            Some(t!("app.busy_migrating").into_owned())
         } else {
             None
         };
 
         let breadcrumb = match self.active_view {
-            ActiveView::Overview => "实时总览".to_string(),
+            ActiveView::Overview => t!("app.bc_overview").into_owned(),
             ActiveView::Conversations => {
-                let mut parts = vec!["会话与交接".to_string()];
+                let mut parts = vec![t!("app.bc_conversations").into_owned()];
                 if self.conv_starred_only {
-                    parts.push("收藏".to_string());
+                    parts.push(t!("app.bc_starred").into_owned());
                 }
                 if let Some(ref src) = self.conv_source_filter {
-                    parts.push(crate::theme::agent_short_name(src).to_string());
+                    parts.push(crate::theme::agent_short_name(src));
                 }
                 if let Some(ref proj) = self.conv_project_filter {
                     parts.push(proj.clone());
                 }
                 parts.join(" · ")
             }
-            ActiveView::Transfer => "跨 Agent 交接".to_string(),
+            ActiveView::Transfer => t!("app.bc_transfer").into_owned(),
             ActiveView::Project => {
                 let scope_label = match self.cache_scope {
-                    CacheScope::AllProjects => "记忆缓存 · 全部项目".to_string(),
+                    CacheScope::AllProjects => t!("app.bc_cache_all").into_owned(),
                     CacheScope::SingleProject => {
                         if self.active_project.is_empty() {
-                            "记忆缓存".to_string()
+                            t!("app.bc_cache").into_owned()
                         } else {
-                            format!("记忆缓存 · {}", self.active_project)
+                            t!("app.bc_cache_project", project = self.active_project).into_owned()
                         }
                     }
                 };
                 if self.project_tab == ProjectTab::Handoff {
-                    format!("{scope_label} · 交接记录")
+                    t!("app.bc_handoff_records", scope = scope_label).into_owned()
                 } else {
                     match self.cache_drill {
                         CacheDrillLevel::Overview => scope_label,
@@ -5021,8 +5117,8 @@ impl Render for MemoryRecallApp {
                     }
                 }
             }
-            ActiveView::Connect => "连接 Agent".to_string(),
-            ActiveView::Settings => "设置".to_string(),
+            ActiveView::Connect => t!("app.bc_connect").into_owned(),
+            ActiveView::Settings => t!("app.bc_settings").into_owned(),
         };
 
         let mut tb_right = h_flex()
@@ -5030,7 +5126,7 @@ impl Render for MemoryRecallApp {
             .items_center()
             .gap(px(SPACE_2))
             .pr(px(SPACE_3));
-        if let Some(stage) = busy_label {
+        if let Some(ref stage) = busy_label {
             tb_right = tb_right.child(
                 h_flex()
                     .items_center()
@@ -5045,7 +5141,7 @@ impl Render for MemoryRecallApp {
                     .text_size(px(FONT_CAPTION))
                     .font_weight(FontWeight::MEDIUM)
                     .child(Spinner::new().xsmall().color(Hsla::from(rgb(pal().indigo_active))))
-                    .child(stage),
+                    .child(stage.clone()),
             );
         }
         tb_right = tb_right.child(

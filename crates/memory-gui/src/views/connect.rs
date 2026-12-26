@@ -64,10 +64,15 @@ pub fn render_connect_view(
                         .text_size(px(FONT_PAGE_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink))
-                        .child("Agent 接入"),
+                        .child(t!("connect.title").into_owned()),
                 )
                 .child(pill(
-                    format!("已连 {connected}/{detected}"),
+                    t!(
+                        "connect.wired_badge",
+                        connected = connected,
+                        detected = detected
+                    )
+                    .into_owned(),
                     if all_connected {
                         PillTone::Ok
                     } else {
@@ -77,7 +82,7 @@ pub fn render_connect_view(
         )
         .child(action_btn(
             "cn-hdr-redetect",
-            "重新检测",
+            t!("connect.redetect").into_owned(),
             BtnKind::Ghost,
             Some(IconName::RefreshCw),
             true,
@@ -85,7 +90,7 @@ pub fn render_connect_view(
             cx.listener(|this, _, _, cx| {
                 this.reload_snapshot(cx);
                 this.refresh_connect_preview(cx);
-                this.show_toast("已刷新本机 Agent 状态", cx);
+                this.show_toast(t!("connect.refreshed_toast").into_owned(), cx);
             }),
         ));
 
@@ -131,22 +136,26 @@ pub fn render_connect_view(
         };
 
         let summary = if !ag.detected {
-            "未安装".to_string()
+            t!("connect.not_installed").into_owned()
         } else if is_capture_only {
-            "仅本地采集".to_string()
+            t!("connect.local_capture_only").into_owned()
         } else {
             let mut caps = Vec::new();
             if ag.mcp_configured {
-                caps.push("MCP");
+                caps.push("MCP".to_string());
             }
             if ag.skill_installed {
-                caps.push("Skill");
+                caps.push("Skill".to_string());
             }
             if ag.hook_enabled {
-                caps.push(if ag.agent == "trae_cn" { "采集Hook" } else { "Hooks" });
+                caps.push(if ag.agent == "trae_cn" {
+                    t!("connect.capture_hook_short").into_owned()
+                } else {
+                    "Hooks".to_string()
+                });
             }
             if caps.is_empty() {
-                "待配置".to_string()
+                t!("connect.needs_setup").into_owned()
             } else {
                 caps.join(" · ")
             }
@@ -270,8 +279,8 @@ fn render_connect_detail(
             .p(px(24.))
             .child(empty_state_card(
                 IconName::Plug,
-                "未发现 Agent 配置",
-                "点击右上角重新检测刷新本机状态。",
+                t!("connect.empty_title").into_owned(),
+                t!("connect.empty_desc").into_owned(),
                 None,
             ))
             .into_any_element();
@@ -287,19 +296,19 @@ fn render_connect_detail(
             .overflow_y_scrollbar()
             .child(empty_state_card(
                 IconName::Plug,
-                format!("未检测到 {}", ag.display_name),
+                t!("connect.agent_missing", name = ag.display_name.as_str()).into_owned(),
                 ag.config_path.clone(),
                 Some(
                     action_btn(
                         "cn-redetect",
-                        "重新检测",
+                        t!("connect.redetect").into_owned(),
                         BtnKind::Secondary,
                         Some(IconName::RefreshCw),
                         false,
                         false,
                         cx.listener(|this, _, _, cx| {
                             this.reload_snapshot(cx);
-                            this.show_toast("已刷新本机 Agent 状态", cx);
+                            this.show_toast(t!("connect.refreshed_toast").into_owned(), cx);
                         }),
                     )
                     .into_any_element(),
@@ -345,12 +354,21 @@ fn render_connect_detail(
     });
 
     let status_label = if mcp_supported {
-        if mcp_connected { "已连接" } else { "待接入" }
+        if mcp_connected {
+            t!("connect.status_connected")
+        } else {
+            t!("connect.status_pending")
+        }
     } else if is_trae {
-        if hook_enabled { "Hook 采集中" } else { "待开启采集" }
+        if hook_enabled {
+            t!("connect.status_hook_active")
+        } else {
+            t!("connect.status_hook_pending")
+        }
     } else {
-        "仅本地采集"
-    };
+        t!("connect.local_capture_only")
+    }
+    .into_owned();
     let status_dot_col = if mcp_supported {
         if mcp_connected { pal().ok_dot } else { pal().star_gold }
     } else if is_trae {
@@ -418,11 +436,11 @@ fn render_connect_detail(
                 .child(spinner_action_btn(
                     "btn-cn-apply-mcp",
                     if app.connect_applying {
-                        "写入中…"
+                        t!("connect.writing").into_owned()
                     } else if mcp_connected {
-                        "重新写入配置"
+                        t!("connect.rewrite_cfg").into_owned()
                     } else {
-                        "一键写入配置"
+                        t!("connect.write_cfg").into_owned()
                     },
                     BtnKind::Primary,
                     Some(if mcp_connected {
@@ -440,9 +458,9 @@ fn render_connect_detail(
                 .child(spinner_action_btn(
                     "btn-cn-test-mcp",
                     if app.connect_pinging {
-                        "检测中…"
+                        t!("connect.testing").into_owned()
                     } else {
-                        "测试连通"
+                        t!("connect.test_conn").into_owned()
                     },
                     BtnKind::Secondary,
                     Some(IconName::Activity),
@@ -456,13 +474,13 @@ fn render_connect_detail(
                 .when_some(ping_ok_pill, |el, p| el.child(p))
                 .child(icon_action_btn(
                     "btn-cn-copy-cfg",
-                    "复制配置",
+                    t!("connect.copy_cfg").into_owned(),
                     IconName::Copy,
                     BtnKind::Secondary,
                     copy_cfg.is_empty(),
                     cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy_cfg.clone()));
-                        this.show_toast("已复制配置片段", cx);
+                        this.show_toast(t!("connect.copied_cfg").into_owned(), cx);
                     }),
                 )),
         );
@@ -488,7 +506,7 @@ fn render_connect_detail(
                         diff_view = diff_view.child(
                             div()
                                 .text_color(rgb(pal().ink_muted))
-                                .child("无差异：当前配置已同步。"),
+                                .child(t!("connect.diff_none").into_owned()),
                         );
                     } else {
                         for line in cfg.unified_diff.lines() {
@@ -516,7 +534,7 @@ fn render_connect_detail(
                     diff_view = diff_view.child(
                         div()
                             .text_color(rgb(pal().diff_rem_fg))
-                            .child(format!("无法生成配置预览：{err}")),
+                            .child(t!("connect.diff_error", error = err.as_str()).into_owned()),
                     );
                 }
             },
@@ -562,7 +580,7 @@ fn render_connect_detail(
                                         .text_size(px(FONT_CARD_TITLE))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(pal().ink))
-                                        .child("MCP 服务"),
+                                        .child(t!("connect.mcp_title").into_owned()),
                                 )
                                 .child(
                                     div()
@@ -574,14 +592,14 @@ fn render_connect_detail(
                                         }))
                                         .child(if !mcp_supported {
                                             if is_trae {
-                                                "Hook 主动采集 · 不触碰受保护原库"
+                                                t!("connect.mcp_trae_note").into_owned()
                                             } else {
-                                                "仅本地采集 · 无需 MCP 写入"
+                                                t!("connect.mcp_capture_note").into_owned()
                                             }
                                         } else if mcp_connected {
-                                            "已写入"
+                                            t!("connect.mcp_written").into_owned()
                                         } else {
-                                            "未配置"
+                                            t!("connect.mcp_unconfigured").into_owned()
                                         }),
                                 ),
                         )
@@ -595,8 +613,8 @@ fn render_connect_detail(
                                         TabBar::new("connect-scope-tabs")
                                             .segmented()
                                             .selected_index(scope_idx)
-                                            .child(Tab::new().label("项目级"))
-                                            .child(Tab::new().label("全库"))
+                                            .child(Tab::new().label(t!("connect.scope_project").into_owned()))
+                                            .child(Tab::new().label(t!("connect.scope_all").into_owned()))
                                             .on_click(cx.listener(|this, idx: &usize, _, cx| {
                                                 this.connect_scope = if *idx == 0 {
                                                     ConnectScope::ProjectScoped
@@ -610,9 +628,9 @@ fn render_connect_detail(
                                     .child(action_btn(
                                         "btn-cn-toggle-diff",
                                         if app.connect_diff_open {
-                                            "收起差异"
+                                            t!("connect.hide_diff").into_owned()
                                         } else {
-                                            "查看配置差异"
+                                            t!("connect.show_diff").into_owned()
                                         },
                                         BtnKind::Ghost,
                                         Some(if app.connect_diff_open {
@@ -681,11 +699,19 @@ fn render_connect_detail(
                             div()
                                 .text_size(px(FONT_CAPTION))
                                 .text_color(rgb(if skill_installed { pal().ok } else { pal().ink_muted }))
-                                .child(if skill_installed { "已安装" } else { "未安装" }),
+                                .child(if skill_installed {
+                                    t!("connect.installed").into_owned()
+                                } else {
+                                    t!("connect.not_installed_skill").into_owned()
+                                }),
                         )
                         .child(action_btn(
                             "btn-cn-install-skill",
-                            if skill_installed { "更新" } else { "安装" },
+                            if skill_installed {
+                                t!("connect.update").into_owned()
+                            } else {
+                                t!("connect.install").into_owned()
+                            },
                             BtnKind::Secondary,
                             Some(if skill_installed {
                                 IconName::RefreshCw
@@ -703,7 +729,7 @@ fn render_connect_detail(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
-                        .child("暂不支持")
+                        .child(t!("connect.unsupported").into_owned())
                         .into_any_element()
                 }),
         )
@@ -720,14 +746,18 @@ fn render_connect_detail(
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(if hook_supported { pal().ink } else { pal().ink_disabled }))
-                        .child(if is_trae { "采集 Hooks" } else { "会话 Hooks" }),
+                        .child(if is_trae {
+                            t!("connect.capture_hooks").into_owned()
+                        } else {
+                            t!("connect.session_hooks").into_owned()
+                        }),
                 )
                 .child(if hook_supported {
                     Switch::new("sw-cn-hooks")
                         .checked(hook_enabled)
                         .disabled(false)
                         .color(Hsla::from(rgb(pal().ok_switch)))
-                        .accessibility_label("会话 Hooks")
+                        .accessibility_label(t!("connect.session_hooks").into_owned())
                         .on_change(cx.listener(move |this, val: &bool, _, cx| {
                             this.toggle_agent_hook(aid_hook.clone(), *val, cx);
                         }))
@@ -736,7 +766,7 @@ fn render_connect_detail(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
-                        .child("暂不支持")
+                        .child(t!("connect.unsupported").into_owned())
                         .into_any_element()
                 }),
         );
@@ -762,18 +792,20 @@ fn render_connect_detail(
                         .xsmall()
                         .text_color(rgb(pal().ink_muted)),
                 )
-                .child("写入前自动备份至 backups/"),
+                .child(t!("connect.backup_note").into_owned()),
         );
 
     if let Some(ref ping) = app.connect_ping {
         if !ping.ok {
+            let err_text = ping
+                .error
+                .as_deref()
+                .map(str::to_string)
+                .unwrap_or_else(|| t!("connect.ping_timeout").into_owned());
             content = content.child(notice_banner(
                 IconName::TriangleAlert,
                 PillTone::Ochre,
-                format!(
-                    "MCP 连通失败：{}",
-                    ping.error.as_deref().unwrap_or("未找到 mrecall 或超时")
-                ),
+                t!("connect.ping_failed", error = err_text.as_str()).into_owned(),
             ));
         }
     }
@@ -781,7 +813,7 @@ fn render_connect_detail(
         content = content.child(notice_banner(
             IconName::CircleX,
             PillTone::Rose,
-            format!("预览失败：{err}"),
+            t!("connect.preview_failed", error = err.as_str()).into_owned(),
         ));
     }
 

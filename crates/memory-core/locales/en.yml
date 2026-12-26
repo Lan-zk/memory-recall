@@ -1,0 +1,40 @@
+_version: 1
+
+updater:
+  source_cnb: "CNB Mirror"
+  read_response_failed: "%{label}: failed to read response: %{error}"
+  parse_response_failed: "%{label}: failed to parse response: %{error}"
+  check_failed: "Update check failed (%{errors})"
+  check_no_sources: "Update check failed: no update sources configured"
+  no_platform_asset: "No downloadable package is available for this platform"
+  invalid_asset_name: "Invalid update version or package filename"
+  download_failed: "Failed to download update: %{error}"
+  download_http_failed: "Failed to download update (HTTP %{status})"
+  download_cancelled: "Update download cancelled"
+  read_download_failed: "Failed to read update stream: %{error}"
+  download_checksums_failed: "Failed to download checksum file: %{error}"
+  download_checksums_http_failed: "Failed to download checksum file (HTTP %{status})"
+  read_checksums_failed: "Failed to read checksum file: %{error}"
+  checksum_mismatch: "Package SHA-256 mismatch (expected %{expected}, got %{actual})"
+  staged_missing: "Staged update package not found: %{path}"
+  locate_exe_failed: "Could not locate current executable: %{error}"
+  extract_failed_err: "Failed to extract update package: %{error}"
+  extract_failed: "Failed to extract update package"
+  invalid_app_bundle: "Invalid update archive: Memory Recall.app not found"
+  launch_script_failed: "Failed to start update script: %{error}"
+  installing_relaunch: "Installing v%{version} and relaunching…"
+  opened_dmg: "Opened %{name}. Drag it to Applications and relaunch."
+  launch_installer_failed: "Failed to launch installer: %{error}"
+  launched_installer: "Launched v%{version} setup wizard. Exiting current app…"
+  opened_win_dir: "Opened update folder. Extract %{name} over the existing install."
+  updating_relaunch_linux: "Updating to v%{version} and relaunching…"
+  opened_linux_dir: "Opened update folder (%{name}). Install manually."
+  invalid_url_scheme: "Only http/https URLs are supported"
+  invalid_url_chars: "URL contains invalid control characters"
+  open_browser_failed: "Failed to open browser: %{error}"
+
+ai_provider:
+  magpie_local_gateway: "Magpie Local Gateway (%{addr})"
+
+organizer:
+  truncated_recovered: "Model output was truncated; complete portion recovered automatically"

@@ -180,7 +180,11 @@ fn sub_nav_row(
     nav_row_styled(id, active, false, true, muted_label, leading, label, mono, trailing, on_click)
 }
 
-fn section_label(title: &'static str, right_text: String, accent_right: bool) -> impl IntoElement {
+fn section_label(
+    title: impl Into<SharedString>,
+    right_text: String,
+    accent_right: bool,
+) -> impl IntoElement {
     h_flex()
         .w_full()
         .items_center()
@@ -193,7 +197,7 @@ fn section_label(title: &'static str, right_text: String, accent_right: bool) ->
                 .text_size(px(FONT_CAPTION))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(pal().ink_muted))
-                .child(title),
+                .child(title.into()),
         )
         .child(
             div()
@@ -216,7 +220,7 @@ fn section_label(title: &'static str, right_text: String, accent_right: bool) ->
 
 fn collapsible_header(
     id: &'static str,
-    title: &'static str,
+    title: impl Into<SharedString>,
     open: bool,
     right_text: String,
     accent_right: bool,
@@ -254,7 +258,7 @@ fn collapsible_header(
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink_muted))
-                        .child(title),
+                        .child(title.into()),
                 ),
         )
         .child(
@@ -344,13 +348,17 @@ fn render_overview_sources_section(
     if sources.is_empty() {
         return v_flex()
             .gap(px(SPACE_1))
-            .child(section_label("本地来源", "0 活跃".to_string(), false))
+            .child(section_label(
+                t!("nav.local_sources").into_owned(),
+                t!("nav.active_count", count = 0).into_owned(),
+                false,
+            ))
             .child(nav_row(
                 "sb-src-empty",
                 false,
                 false,
                 status_dot(pal().dot_idle).into_any_element(),
-                "暂未检出本地来源",
+                t!("nav.no_local_sources").into_owned(),
                 false,
                 None,
                 cx.listener(|this, _, _, cx| {
@@ -370,7 +378,11 @@ fn render_overview_sources_section(
     if !wired.is_empty() {
         let mut group = v_flex()
             .gap(px(SPACE_1))
-            .child(section_label("已接入回流", wired.len().to_string(), false));
+            .child(section_label(
+                t!("nav.wired_in").into_owned(),
+                wired.len().to_string(),
+                false,
+            ));
         for (src_id, sess_cnt, _, _, _) in wired {
             let sid = src_id.to_string();
             group = group.child(sub_nav_row(
@@ -393,7 +405,11 @@ fn render_overview_sources_section(
         let dark = is_dark_mode();
         let mut group = v_flex()
             .gap(px(SPACE_1))
-            .child(section_label("仅旁路采集", unwired.len().to_string(), false));
+            .child(section_label(
+                t!("nav.capture_only").into_owned(),
+                unwired.len().to_string(),
+                false,
+            ));
         for (src_id, sess_cnt, _, connectable, _) in unwired {
             let sid = src_id.to_string();
             let trailing = if connectable {
@@ -410,7 +426,7 @@ fn render_overview_sources_section(
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(pal().ink_muted))
                     .flex_shrink_0()
-                    .child("待接入")
+                    .child(t!("nav.pending_connect").into_owned())
                     .into_any_element()
             } else {
                 quiet_count(sess_cnt.to_string(), sess_cnt == 0)
@@ -450,7 +466,7 @@ fn render_cache_projects_section(
 
     let header = collapsible_header(
         "sb-toggle-projects",
-        "项目档案",
+        t!("nav.projects").into_owned(),
         projects_open,
         format!("{}/{}", curated_pool.len(), total_projects),
         false,
@@ -482,7 +498,7 @@ fn render_cache_projects_section(
             Input::new(&app.sidebar_project_search_input)
                 .h(px(26.))
                 .cleanable(true)
-                .aria_label("筛选项目")
+                .aria_label(t!("nav.filter_projects_aria").into_owned())
                 .prefix(
                     Icon::new(IconName::Search)
                         .xsmall()
@@ -507,7 +523,7 @@ fn render_cache_projects_section(
                 }))
                 .flex_shrink_0()
                 .into_any_element(),
-            "全部项目",
+            t!("nav.all_projects").into_owned(),
             false,
             Some(quiet_count(total_projects.to_string(), total_projects == 0)),
             cx.listener(|this, _, _, cx| {
@@ -551,9 +567,9 @@ fn render_cache_projects_section(
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(pal().ink_muted))
                 .child(if query.is_empty() {
-                    "暂无常用项目"
+                    t!("nav.no_curated_projects").into_owned()
                 } else {
-                    "未找到匹配项目"
+                    t!("nav.no_matching_projects").into_owned()
                 }),
         );
     } else {
@@ -632,7 +648,7 @@ fn render_cache_projects_section(
             .text_color(rgb(pal().ink_muted))
             .flex_shrink_0()
             .into_any_element(),
-        format!("管理 / 全部 {total_projects} 个项目…"),
+        t!("nav.manage_all_projects", count = total_projects).into_owned(),
         false,
         None,
         cx.listener(|this, _, window, cx| {
@@ -656,13 +672,13 @@ fn render_conv_filters_section(
     let projects_open = app.sidebar_projects_open;
 
     let src_right = if app.conv_source_filter.is_some() {
-        "已选 1".to_string()
+        t!("nav.selected_one").into_owned()
     } else {
-        format!("{active_sources_cnt} 活跃")
+        t!("nav.active_count", count = active_sources_cnt).into_owned()
     };
     let sources_header = collapsible_header(
         "sb-toggle-sources",
-        "按来源筛选",
+        t!("nav.filter_by_source").into_owned(),
         sources_open,
         src_right,
         app.conv_source_filter.is_some(),
@@ -681,7 +697,7 @@ fn render_conv_filters_section(
                     .py(px(SPACE_1))
                     .text_size(px(FONT_CAPTION))
                     .text_color(rgb(pal().ink_muted))
-                    .child("暂未检出本地来源"),
+                    .child(t!("nav.no_local_sources").into_owned()),
             );
         } else {
             let mut shown: Vec<_> = if app.sidebar_sources_expanded {
@@ -816,9 +832,9 @@ fn render_conv_filters_section(
                             cx.notify();
                         }))
                         .child(if expanded {
-                            "收起".to_string()
+                            t!("common.collapse").into_owned()
                         } else {
-                            format!("展开全部 {} 个来源", sources.len())
+                            t!("nav.expand_all_sources", count = sources.len()).into_owned()
                         }),
                 );
             }
@@ -827,13 +843,13 @@ fn render_conv_filters_section(
     }
 
     let proj_right = if app.conv_project_filter.is_some() {
-        "已选 1".to_string()
+        t!("nav.selected_one").into_owned()
     } else {
         format!("{}/{}", curated_pool.len(), total_projects)
     };
     let projects_header = collapsible_header(
         "sb-toggle-projects",
-        "按项目筛选",
+        t!("nav.filter_by_project").into_owned(),
         projects_open,
         proj_right,
         app.conv_project_filter.is_some(),
@@ -862,7 +878,7 @@ fn render_conv_filters_section(
                     .py(px(SPACE_1))
                     .text_size(px(FONT_CAPTION))
                     .text_color(rgb(pal().ink_muted))
-                    .child("暂无常用项目"),
+                    .child(t!("nav.no_curated_projects").into_owned()),
             );
         } else {
             for proj in visible_projects {
@@ -916,7 +932,7 @@ fn render_conv_filters_section(
                 .text_color(rgb(pal().ink_muted))
                 .flex_shrink_0()
                 .into_any_element(),
-            format!("按全部 {total_projects} 个项目筛选…"),
+            t!("nav.filter_all_projects", count = total_projects).into_owned(),
             false,
             None,
             cx.listener(|this, _, window, cx| {
@@ -1000,11 +1016,12 @@ pub fn render_sidebar(
                         }))
                         .flex_shrink_0()
                         .into_any_element(),
-                    "实时总览",
+                    t!("nav.overview").into_owned(),
                     false,
                     if app.snapshot.cache_telemetry.total_hits_7d > 0 {
                         Some(quiet_count(
-                            format!("{} 命中", app.snapshot.cache_telemetry.total_hits_7d),
+                            t!("nav.hits_count", count = app.snapshot.cache_telemetry.total_hits_7d)
+                                .into_owned(),
                             false,
                         ))
                     } else {
@@ -1029,7 +1046,7 @@ pub fn render_sidebar(
                         }))
                         .flex_shrink_0()
                         .into_any_element(),
-                    "记忆缓存",
+                    t!("nav.memory_cache").into_owned(),
                     false,
                     None,
                     cx.listener(|this, _, _, cx| {
@@ -1050,7 +1067,7 @@ pub fn render_sidebar(
                         }))
                         .flex_shrink_0()
                         .into_any_element(),
-                    "会话与交接",
+                    t!("nav.conversations").into_owned(),
                     false,
                     Some(quiet_count(all_conv_cnt.to_string(), false)),
                     cx.listener(|this, _, _, cx| {
@@ -1101,7 +1118,7 @@ pub fn render_sidebar(
                         }))
                         .flex_shrink_0()
                         .into_any_element(),
-                    "连接 Agent",
+                    t!("nav.connect").into_owned(),
                     false,
                     Some(quiet_count(format!("{connected_cnt}/{detected_cnt}"), false)),
                     cx.listener(|this, _, _, cx| {
@@ -1123,7 +1140,7 @@ pub fn render_sidebar(
                         }))
                         .flex_shrink_0()
                         .into_any_element(),
-                    "设置",
+                    t!("nav.settings").into_owned(),
                     false,
                     None,
                     cx.listener(|this, _, _, cx| {
@@ -1152,19 +1169,19 @@ pub fn render_status_bar(
         .filter(|a| a.detected)
         .count();
     let status_text = if app.is_syncing || app.syncing_source.is_some() {
-        "正在增量同步本地来源…".to_string()
+        t!("statusbar.syncing_sources").into_owned()
     } else if app.is_distilling {
-        format!("正在从 {} 提炼项目记忆…", app.active_project)
+        t!("statusbar.distilling_project", project = app.active_project.as_str()).into_owned()
     } else if app.is_migrating {
-        "正在迁移会话…".to_string()
+        t!("statusbar.migrating_session").into_owned()
     } else if let Some(ref p) = auto_project {
-        format!("后台整理中 · {p}")
+        t!("statusbar.auto_organizing", project = p.as_str()).into_owned()
     } else if paused {
-        "已暂停采集".to_string()
+        t!("statusbar.capture_paused").into_owned()
     } else if app.snapshot.config.watch_enabled {
-        format!("本机在线 · {detected} 来源 · 实时监听")
+        t!("statusbar.online_watching", count = detected).into_owned()
     } else {
-        format!("本机在线 · {detected} 来源 · 自动脱敏")
+        t!("statusbar.online_redacting", count = detected).into_owned()
     };
     let last_sync = app
         .snapshot
@@ -1172,7 +1189,7 @@ pub fn render_status_bar(
         .last_sync_at
         .as_deref()
         .map(short_hhmm)
-        .unwrap_or_else(|| "尚未同步".to_string());
+        .unwrap_or_else(|| t!("statusbar.never_synced").into_owned());
 
     let dot_color = if is_busy {
         pal().indigo
@@ -1245,7 +1262,7 @@ pub fn render_status_bar(
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.cancel_auto_organize(cx);
                         }))
-                        .child("取消")
+                        .child(t!("common.cancel").into_owned())
                 })),
         )
         .child(
@@ -1283,7 +1300,7 @@ pub fn render_status_bar(
                                 this.set_view(ActiveView::Settings);
                                 cx.notify();
                             }))
-                            .child(format!("新版本 v{ver}"))
+                            .child(t!("statusbar.new_version", version = ver.as_str()).into_owned())
                     }),
                 )
                 .child(
@@ -1291,7 +1308,7 @@ pub fn render_status_bar(
                         .whitespace_nowrap()
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
-                        .child(format!("上次同步：{last_sync}")),
+                        .child(t!("statusbar.last_sync", time = last_sync.as_str()).into_owned()),
                 )
                 .child(
                     div()
@@ -1317,7 +1334,11 @@ pub fn render_status_bar(
                             this.run_sync_all(cx);
                         }))
                         .child(sync_icon)
-                        .child(if app.is_syncing { "同步中…" } else { "立即同步" }),
+                        .child(if app.is_syncing {
+                            t!("common.syncing").into_owned()
+                        } else {
+                            t!("common.sync_now").into_owned()
+                        }),
                 ),
         )
 }

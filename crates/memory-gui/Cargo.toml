@@ -18,6 +18,7 @@ chrono.workspace = true
 dirs.workspace = true
 gpui-kit = "1.1.0"
 memory-core.workspace = true
+rust-i18n.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tray-icon = { version = "0.21", default-features = false }

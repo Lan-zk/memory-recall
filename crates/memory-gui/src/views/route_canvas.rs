@@ -67,7 +67,7 @@ const ALL_ROUTE_AGENTS: [&str; 15] = [
 #[derive(Clone)]
 struct AgentNode {
     id: &'static str,
-    label: &'static str,
+    label: String,
     accent: u32,
     detected: bool,
     wired: bool,
@@ -95,7 +95,7 @@ struct L1Orb {
     phase_off: f32,
     /// Real memory metadata for the Focus Inspector Dock.
     title: String,
-    kind_label: &'static str,
+    kind_label: String,
     project: String,
     source_agent: String,
     agent_idx: Option<usize>,
@@ -192,28 +192,32 @@ pub fn render_route_canvas(
             let is_write = ev.operation == "write" || ev.operation == "sync";
             let arrow = if is_write { "→" } else { "←" };
             let tier_part = if is_write {
-                format!("写入 {}", cache_tier_label(&ev.tier))
+                t!("route.write_tier", tier = cache_tier_label(&ev.tier)).into_owned()
             } else if ev.hit {
-                format!("{} 命中", cache_tier_label(&ev.tier))
+                t!("route.hit_tier", tier = cache_tier_label(&ev.tier)).into_owned()
             } else {
-                format!("{} 未命中", cache_tier_label(&ev.tier))
+                t!("route.miss_tier", tier = cache_tier_label(&ev.tier)).into_owned()
             };
             format!("{}{ctx_part} {arrow} {tier_part}", agent_short_name(&ev.agent))
         }
-        None => format!(
-            "L0 {} 简报 · L1 {} 索引 · L2 {} 会话待命",
-            model.l0_count,
-            model.l1_total,
-            format_int_commas(model.l2_sessions)
-        ),
+        None => t!(
+            "route.idle_summary",
+            l0 = model.l0_count,
+            l1 = model.l1_total,
+            l2 = format_int_commas(model.l2_sessions)
+        )
+        .into_owned(),
     };
 
     let status_badge = if let Some((_, b)) = scrub_bucket {
-        pill(format!("回放 {}", b.hour_label), PillTone::Accent)
+        pill(
+            t!("route.badge_replay", hour = b.hour_label.as_str()).into_owned(),
+            PillTone::Accent,
+        )
     } else if active_ev.is_some() {
-        pill("实时监听", PillTone::Ok)
+        pill(t!("route.badge_live").into_owned(), PillTone::Ok)
     } else {
-        pill("待命监听", PillTone::Neutral)
+        pill(t!("route.badge_standby").into_owned(), PillTone::Neutral)
     };
 
     let header = h_flex()
@@ -233,7 +237,7 @@ pub fn render_route_canvas(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink_focal))
                         .flex_shrink_0()
-                        .child("实时记忆流转"),
+                        .child(t!("route.title").into_owned()),
                 )
                 .child(status_badge)
                 .when(!compact, |el| {
@@ -255,7 +259,7 @@ pub fn render_route_canvas(
                 .when(scrub_bucket.is_some(), |el| {
                     el.child(action_btn(
                         "rc-back-live-top",
-                        "回到实时",
+                        t!("route.back_live").into_owned(),
                         BtnKind::Secondary,
                         None,
                         true,
@@ -267,7 +271,7 @@ pub fn render_route_canvas(
                 })
                 .child(action_btn(
                     "rc-jump-cache",
-                    "打开记忆缓存",
+                    t!("route.open_cache").into_owned(),
                     BtnKind::Ghost,
                     Some(IconName::Layers),
                     true,
@@ -282,7 +286,7 @@ pub fn render_route_canvas(
                     |el, ev| {
                         el.child(action_btn(
                             "rc-open-session",
-                            "查看会话",
+                            t!("route.view_session").into_owned(),
                             BtnKind::Ghost,
                             Some(IconName::ArrowUpRight),
                             true,
@@ -296,9 +300,9 @@ pub fn render_route_canvas(
                 .child(action_btn(
                     "rc-toggle-anim",
                     if app.route_replay_enabled {
-                        "暂停动效"
+                        t!("route.pause_anim").into_owned()
                     } else {
-                        "播放动效"
+                        t!("route.play_anim").into_owned()
                     },
                     BtnKind::Ghost,
                     Some(if app.route_replay_enabled {
@@ -592,7 +596,7 @@ fn render_arch_agents_overlay(
                     })
                     .text_color(label_col)
                     .whitespace_nowrap()
-                    .child(ag.label),
+                    .child(ag.label.clone()),
             )
             .when(!compact && ag.calls_7d > 0, |el| {
                 el.child(
@@ -652,27 +656,38 @@ fn render_edge_tier_pills(
         ),
         None => (
             p.indigo,
-            format!("{} 简报 · {}", model.l0_count, format_short_tok(model.l0_tokens)),
+            t!(
+                "route.l0_readout",
+                count = model.l0_count,
+                tok = format_short_tok(model.l0_tokens)
+            )
+            .into_owned(),
             Hsla::from(rgb(p.border_soft)),
             p.ink_2,
         ),
     };
 
     let l1_right_text = if compact {
-        format!("{} 条索引", format_int_commas(model.l1_total as i64))
-    } else {
-        format!(
-            "{} 条 · 决策 {} · 避坑 {}",
-            format_int_commas(model.l1_total as i64),
-            model.l1_decisions,
-            model.l1_pitfalls
+        t!(
+            "route.l1_readout_compact",
+            count = format_int_commas(model.l1_total as i64)
         )
+        .into_owned()
+    } else {
+        t!(
+            "route.l1_readout",
+            count = format_int_commas(model.l1_total as i64),
+            decisions = model.l1_decisions,
+            pitfalls = model.l1_pitfalls
+        )
+        .into_owned()
     };
-    let l2_right_text = format!(
-        "{} 会话 · {} 事件",
-        format_int_commas(model.l2_sessions),
-        format_compact_count(model.l2_events)
-    );
+    let l2_right_text = t!(
+        "route.l2_readout",
+        sessions = format_int_commas(model.l2_sessions),
+        events = format_compact_count(model.l2_events)
+    )
+    .into_owned();
 
     let l1_hover_orb = model
         .signal
@@ -682,7 +697,7 @@ fn render_edge_tier_pills(
         .min(model.l1_orbs.len().saturating_sub(1));
 
     let make_left_pill = |id: &'static str,
-                          label: &'static str,
+                          label: String,
                           accent: u32,
                           wash: u32,
                           is_active: bool,
@@ -765,9 +780,9 @@ fn render_edge_tier_pills(
     };
 
     let l0_label = if compact {
-        "L0 · 热缓存"
+        t!("route.l0_pill_compact").into_owned()
     } else {
-        "L0 · 开场热缓存"
+        t!("route.l0_pill").into_owned()
     };
 
     div()
@@ -797,7 +812,7 @@ fn render_edge_tier_pills(
                 .top(px(layout.l1_y - 12.0))
                 .child(make_left_pill(
                     "rc-pill-l1",
-                    "L1 · 记忆索引",
+                    t!("route.l1_pill").into_owned(),
                     p.teal,
                     p.teal_soft,
                     active_tier == Some(1) || hover_l1,
@@ -813,7 +828,7 @@ fn render_edge_tier_pills(
                 .bottom(px(12.))
                 .child(make_left_pill(
                     "rc-pill-l2",
-                    "L2 · 会话归档",
+                    t!("route.l2_pill").into_owned(),
                     p.ochre,
                     p.ochre_soft,
                     active_tier == Some(2) || hover_l2,
@@ -889,11 +904,11 @@ fn render_stage_inspector_dock(
         Some(RouteCanvasTarget::Agent(idx)) => {
             if let Some(ag) = model.agents.get(idx) {
                 let status_text = if ag.wired {
-                    "已接入"
+                    t!("route.agent_wired").into_owned()
                 } else if ag.detected {
-                    "已检测 · 待接入"
+                    t!("route.agent_detected").into_owned()
                 } else {
-                    "未检测到"
+                    t!("route.agent_missing").into_owned()
                 };
                 let status_tone = if ag.wired {
                     PillTone::Ok
@@ -902,18 +917,25 @@ fn render_stage_inspector_dock(
                 } else {
                     PillTone::Neutral
                 };
-                let mut parts = vec![format!("{} 会话", format_int_commas(ag.sessions_count))];
+                let mut parts = vec![t!(
+                    "route.agent_sessions",
+                    count = format_int_commas(ag.sessions_count)
+                )
+                .into_owned()];
                 if ag.calls_7d > 0 {
-                    parts.push(format!("7d {} 读", ag.calls_7d));
+                    parts.push(t!("route.agent_reads_7d", count = ag.calls_7d).into_owned());
                 }
                 if ag.writes_7d > 0 {
-                    parts.push(format!("{} 写", ag.writes_7d));
+                    parts.push(t!("route.agent_writes_7d", count = ag.writes_7d).into_owned());
                 }
                 if !compact && !ag.latest_session_title.is_empty() {
-                    parts.push(format!(
-                        "最近《{}》",
-                        truncate_chars(&ag.latest_session_title, 20)
-                    ));
+                    parts.push(
+                        t!(
+                            "route.agent_latest",
+                            title = truncate_chars(&ag.latest_session_title, 20)
+                        )
+                        .into_owned(),
+                    );
                 }
 
                 left = left
@@ -924,7 +946,7 @@ fn render_stage_inspector_dock(
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.ink_focal))
                             .flex_shrink_0()
-                            .child(ag.label),
+                            .child(ag.label.clone()),
                     )
                     .child(pill(status_text, status_tone))
                     .child(
@@ -946,7 +968,7 @@ fn render_stage_inspector_dock(
                 if ag.detected || ag.sessions_count > 0 {
                     right = right.child(action_btn(
                         "rc-dock-agent-sess",
-                        format!("查看 {} 会话 →", ag.label),
+                        t!("route.agent_view_sessions", agent = ag.label).into_owned(),
                         BtnKind::Secondary,
                         None,
                         true,
@@ -959,7 +981,7 @@ fn render_stage_inspector_dock(
                 if !ag.wired {
                     right = right.child(action_btn(
                         "rc-dock-agent-connect",
-                        "配置接入 →",
+                        t!("route.agent_configure").into_owned(),
                         if ag.detected || ag.sessions_count > 0 {
                             BtnKind::Ghost
                         } else {
@@ -980,7 +1002,7 @@ fn render_stage_inspector_dock(
         Some(RouteCanvasTarget::Hub) => {
             left = left
                 .child(status_dot(p.indigo))
-                .child(pill("L0 · 开场热缓存", PillTone::Accent))
+                .child(pill(t!("route.l0_pill").into_owned(), PillTone::Accent))
                 .child(
                     div()
                         .min_w_0()
@@ -988,15 +1010,18 @@ fn render_stage_inspector_dock(
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_MONO_META))
                         .text_color(rgb(p.ink_muted))
-                        .child(format!(
-                            "{} 份简报 · {} · 每次新开会话自动注入",
-                            model.l0_count,
-                            format_short_tok(model.l0_tokens)
-                        )),
+                        .child(
+                            t!(
+                                "route.dock_l0_meta",
+                                count = model.l0_count,
+                                tok = format_short_tok(model.l0_tokens)
+                            )
+                            .into_owned(),
+                        ),
                 );
             right = right.child(action_btn(
                 "rc-dock-l0",
-                "进入 L0 热缓存 →",
+                t!("route.dock_l0_btn").into_owned(),
                 BtnKind::Secondary,
                 None,
                 true,
@@ -1018,7 +1043,7 @@ fn render_stage_inspector_dock(
                 }
                 left = left
                     .child(status_dot(orb.color))
-                    .child(pill(orb.kind_label, PillTone::Teal))
+                    .child(pill(orb.kind_label.clone(), PillTone::Teal))
                     .child(
                         div()
                             .min_w_0()
@@ -1040,7 +1065,7 @@ fn render_stage_inspector_dock(
                     });
                 right = right.child(action_btn(
                     "rc-dock-l1",
-                    "进入 L1 索引 →",
+                    t!("route.dock_l1_btn").into_owned(),
                     BtnKind::Secondary,
                     None,
                     true,
@@ -1056,7 +1081,7 @@ fn render_stage_inspector_dock(
         Some(RouteCanvasTarget::L2Band) => {
             left = left
                 .child(status_dot(p.ochre))
-                .child(pill("L2 · 会话归档", PillTone::Ochre))
+                .child(pill(t!("route.l2_pill").into_owned(), PillTone::Ochre))
                 .child(
                     div()
                         .min_w_0()
@@ -1064,15 +1089,18 @@ fn render_stage_inspector_dock(
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_MONO_META))
                         .text_color(rgb(p.ink_muted))
-                        .child(format!(
-                            "{} 段会话 · {} 条不可变事件 · FTS5 全文检索底座",
-                            format_int_commas(model.l2_sessions),
-                            format_int_commas(model.l2_events)
-                        )),
+                        .child(
+                            t!(
+                                "route.dock_l2_meta",
+                                sessions = format_int_commas(model.l2_sessions),
+                                events = format_int_commas(model.l2_events)
+                            )
+                            .into_owned(),
+                        ),
                 );
             right = right.child(action_btn(
                 "rc-dock-l2",
-                "进入 L2 归档 →",
+                t!("route.dock_l2_btn").into_owned(),
                 BtnKind::Secondary,
                 None,
                 true,
@@ -1104,7 +1132,7 @@ fn render_stage_inspector_dock(
                     .text_size(px(FONT_MONO_META))
                     .text_color(rgb(p.ink_muted))
                     .whitespace_nowrap()
-                    .child("悬停预览链路 · 点击节点锁定"),
+                    .child(t!("route.dock_hint").into_owned()),
             );
         }
     }
@@ -1112,7 +1140,7 @@ fn render_stage_inspector_dock(
     if is_pinned {
         right = right.child(action_btn(
             "rc-dock-unpin",
-            "取消锁定",
+            t!("route.dock_unpin").into_owned(),
             BtnKind::Ghost,
             None,
             true,
@@ -1291,13 +1319,13 @@ fn build_l1_orbs(
                     )
                 } else {
                     let (fb_title, fb_kind) = match i % 3 {
-                        0 => ("架构与方案决策索引", "决策"),
-                        1 => ("踩坑与避错经验索引", "避坑"),
-                        _ => ("规则与原生记忆索引", "索引"),
+                        0 => (t!("route.fb_title_decision"), t!("route.fb_kind_decision")),
+                        1 => (t!("route.fb_title_pitfall"), t!("route.fb_kind_pitfall")),
+                        _ => (t!("route.fb_title_rule"), t!("route.fb_kind_rule")),
                     };
                     (
-                        fb_title.to_string(),
-                        fb_kind,
+                        fb_title.into_owned(),
+                        fb_kind.into_owned(),
                         String::new(),
                         String::new(),
                         None,
@@ -1471,23 +1499,25 @@ fn build_flow_model(
         };
         let orb_idx = (ev.id.unsigned_abs() as usize + agent_idx * 2) % l1_orbs.len().max(1);
         let pill_text = if is_write {
-            format!(
-                "→ 写入 {} · +{}",
-                cache_tier_label(&ev.tier),
-                ev.items_returned.max(1)
+            t!(
+                "route.sig_write",
+                tier = cache_tier_label(&ev.tier),
+                count = ev.items_returned.max(1)
             )
+            .into_owned()
         } else if ev.hit {
             if ev.tokens_served > 0 {
-                format!("← 召回命中 · {} tok", format_int_commas(ev.tokens_served))
+                t!("route.sig_hit_tok", tok = format_int_commas(ev.tokens_served)).into_owned()
             } else {
-                format!(
-                    "← {} 命中 · {} 条",
-                    cache_tier_label(&ev.tier),
-                    ev.items_returned.max(1)
+                t!(
+                    "route.sig_hit_items",
+                    tier = cache_tier_label(&ev.tier),
+                    count = ev.items_returned.max(1)
                 )
+                .into_owned()
             }
         } else {
-            format!("← {} 未命中", cache_tier_label(&ev.tier))
+            t!("route.sig_miss", tier = cache_tier_label(&ev.tier)).into_owned()
         };
 
         ActiveSignal {
@@ -1564,24 +1594,24 @@ fn normalize_agent_id(agent: &str) -> &str {
     }
 }
 
-fn short_agent_terminal_label(agent: &str) -> &'static str {
+fn short_agent_terminal_label(agent: &str) -> String {
     match agent {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        "antigravity" => "AGY",
-        "opencode" => "OpenCode",
-        "dsh" => "DSH",
-        "zcode" => "ZCode",
-        "cursor" => "Cursor",
-        "gemini_cli" => "Gemini",
-        "workbuddy" => "WorkBuddy",
-        "hermes" => "Hermes",
-        "pi" => "Pi",
-        "omp" => "omp",
-        "qwen_work" => "千问办公",
-        "trae_cn" => "Trae",
-        "grok_bot" => "Grok",
-        _ => "Agent",
+        "claude" => "Claude".to_string(),
+        "codex" => "Codex".to_string(),
+        "antigravity" => "AGY".to_string(),
+        "opencode" => "OpenCode".to_string(),
+        "dsh" => "DSH".to_string(),
+        "zcode" => "ZCode".to_string(),
+        "cursor" => "Cursor".to_string(),
+        "gemini_cli" => "Gemini".to_string(),
+        "workbuddy" => "WorkBuddy".to_string(),
+        "hermes" => "Hermes".to_string(),
+        "pi" => "Pi".to_string(),
+        "omp" => "omp".to_string(),
+        "qwen_work" => t!("agent.qwen_work").into_owned(),
+        "trae_cn" => "Trae".to_string(),
+        "grok_bot" => "Grok".to_string(),
+        _ => "Agent".to_string(),
     }
 }
 
@@ -3050,20 +3080,29 @@ fn render_24h_scrubber(
 
     let summary_text = if let Some((_, b)) = scrub_bucket {
         if b.read_calls == 0 && b.writes == 0 {
-            format!("{} · 无读写事件", b.hour_label)
+            t!("route.timeline_bucket_empty", hour = b.hour_label.as_str()).into_owned()
         } else {
             let ag = if b.top_agent.is_empty() {
                 String::new()
             } else {
-                format!(" · 主力 {}", agent_short_name(&b.top_agent))
+                t!(
+                    "route.timeline_bucket_agent",
+                    agent = agent_short_name(&b.top_agent)
+                )
+                .into_owned()
             };
-            format!(
-                "{} · {} 读 / {} 命中 · {} 写{ag}",
-                b.hour_label, b.read_calls, b.hits, b.writes
+            t!(
+                "route.timeline_bucket_summary",
+                hour = b.hour_label.as_str(),
+                reads = b.read_calls,
+                hits = b.hits,
+                writes = b.writes,
+                agent = ag.as_str()
             )
+            .into_owned()
         }
     } else {
-        format!("近 24h 共 {total_24h_reads} 次读 · 点击时段回放")
+        t!("route.timeline_summary_all", reads = total_24h_reads).into_owned()
     };
 
     let mut bars = h_flex().w_full().h(px(34.)).items_end().gap(px(SPACE_1));
@@ -3140,7 +3179,7 @@ fn render_24h_scrubber(
         .child("-18h")
         .child("-12h")
         .child("-6h")
-        .child("现在");
+        .child(t!("route.timeline_now").into_owned());
 
     v_flex()
         .w_full()
@@ -3164,7 +3203,7 @@ fn render_24h_scrubber(
                                 .text_size(px(FONT_CAPTION))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(pal().ink_2))
-                                .child("24h 命中时间轴"),
+                                .child(t!("route.timeline_title").into_owned()),
                         )
                         .child(
                             div()
@@ -3181,7 +3220,7 @@ fn render_24h_scrubber(
                 .when(scrub_bucket.is_some(), |el| {
                     el.child(action_btn(
                         "rc-back-live-bar",
-                        "回到实时",
+                        t!("route.back_live").into_owned(),
                         BtnKind::Ghost,
                         None,
                         true,
@@ -3224,13 +3263,9 @@ fn render_recent_ticker(
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(pal().ink_muted))
                 .child(if let Some((_, b)) = scrub_bucket {
-                    format!(
-                        "{} 时段暂无缓存流转记录 — 点击其他柱状条或「回到实时」。",
-                        b.hour_label
-                    )
+                    t!("route.ticker_empty_bucket", hour = b.hour_label.as_str()).into_owned()
                 } else {
-                    "接通任一 Agent 后，此处实时呈现 Agent 与三级缓存之间的读写同步轨迹。"
-                        .to_string()
+                    t!("route.ticker_empty_live").into_owned()
                 }),
         );
     } else {
@@ -3240,9 +3275,9 @@ fn render_recent_ticker(
                 .text_color(rgb(pal().ink_muted))
                 .flex_shrink_0()
                 .child(if let Some((_, b)) = scrub_bucket {
-                    format!("{} 流转：", b.hour_label)
+                    t!("route.ticker_label_bucket", hour = b.hour_label.as_str()).into_owned()
                 } else {
-                    "最近流转：".to_string()
+                    t!("route.ticker_label_recent").into_owned()
                 }),
         );
         for ev in hop_items {

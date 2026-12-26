@@ -9,6 +9,9 @@ fn main() {
 
     let rc_path = Path::new("../../packaging/windows/app.rc");
     let icon_path = Path::new("../../packaging/assets/AppIcon.ico");
+    println!("cargo:rerun-if-changed=locales");
+    println!("cargo:rerun-if-changed=locales/zh-CN.yml");
+    println!("cargo:rerun-if-changed=locales/en.yml");
     println!("cargo:rerun-if-changed={}", rc_path.display());
     if icon_path.exists() {
         println!("cargo:rerun-if-changed={}", icon_path.display());
@@ -22,5 +25,8 @@ fn main() {
 
 #[cfg(not(target_os = "windows"))]
 fn main() {
+    println!("cargo:rerun-if-changed=locales");
+    println!("cargo:rerun-if-changed=locales/zh-CN.yml");
+    println!("cargo:rerun-if-changed=locales/en.yml");
     println!("cargo:rerun-if-changed=../../packaging/windows/app.rc");
 }

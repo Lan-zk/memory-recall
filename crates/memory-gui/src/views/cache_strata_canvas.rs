@@ -97,13 +97,23 @@ pub fn render_cache_strata_canvas(
         .into_any_element()
     };
 
-    let l0_caption = format!("{} 简报 · {}", data.l0_count, format_compact_tok(data.l0_tokens));
-    let l1_caption = format!("{} 条索引与原生", format_compact_count(data.l1_total as i64));
-    let l2_caption = format!(
-        "{} 会话 · {} 事件",
-        data.l2_sessions,
-        format_compact_count(data.l2_events)
-    );
+    let l0_caption = t!(
+        "strata.l0_caption",
+        count = data.l0_count,
+        tok = format_compact_tok(data.l0_tokens)
+    )
+    .into_owned();
+    let l1_caption = t!(
+        "strata.l1_caption",
+        count = format_compact_count(data.l1_total as i64)
+    )
+    .into_owned();
+    let l2_caption = t!(
+        "strata.l2_caption",
+        sessions = data.l2_sessions,
+        events = format_compact_count(data.l2_events)
+    )
+    .into_owned();
 
     let band_specs: [(&str, CacheDrillLevel, &str, String, u32, u32, u32); 3] = [
         (

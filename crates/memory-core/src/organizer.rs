@@ -1187,7 +1187,13 @@ pub fn parse_agent_organize_output(
         }
     };
     if recovered_truncated {
-        raw_warning = Some("模型输出被截断，已自动恢复完整部分".to_string());
+        raw_warning = Some(
+            rust_i18n::t!(
+                "organizer.truncated_recovered",
+                locale = crate::i18n::core_locale_code()
+            )
+            .into_owned(),
+        );
     }
 
     let brief = payload

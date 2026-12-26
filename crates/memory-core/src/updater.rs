@@ -419,14 +419,30 @@ pub fn check_for_update_from_candidates(
         let body = match resp.text() {
             Ok(t) => t,
             Err(e) => {
-                errors.push(format!("{label}: 读取响应失败：{e}"));
+                errors.push(
+                    rust_i18n::t!(
+                        "updater.read_response_failed",
+                        locale = crate::i18n::core_locale_code(),
+                        label = label,
+                        error = e.to_string()
+                    )
+                    .into_owned(),
+                );
                 continue;
             }
         };
         let val: Value = match serde_json::from_str(&body) {
             Ok(v) => v,
             Err(e) => {
-                errors.push(format!("{label}: 解析响应失败：{e}"));
+                errors.push(
+                    rust_i18n::t!(
+                        "updater.parse_response_failed",
+                        locale = crate::i18n::core_locale_code(),
+                        label = label,
+                        error = e.to_string()
+                    )
+                    .into_owned(),
+                );
                 continue;
             }
         };
@@ -440,10 +456,19 @@ pub fn check_for_update_from_candidates(
     }
 
     if !errors.is_empty() && !saw_404 {
-        return Err(MemoryError::Other(format!(
-            "检查更新失败（{}）",
-            errors.join("；")
-        )));
+        let sep = if crate::i18n::current_app_locale().is_zh() {
+            "；"
+        } else {
+            "; "
+        };
+        return Err(MemoryError::Other(
+            rust_i18n::t!(
+                "updater.check_failed",
+                locale = crate::i18n::core_locale_code(),
+                errors = errors.join(sep)
+            )
+            .into_owned(),
+        ));
     }
     if saw_404 {
         return Ok(UpdateCheckResult {
@@ -452,7 +477,13 @@ pub fn check_for_update_from_candidates(
             has_update: false,
         });
     }
-    Err(MemoryError::Other("检查更新失败：未配置更新源".into()))
+    Err(MemoryError::Other(
+        rust_i18n::t!(
+            "updater.check_no_sources",
+            locale = crate::i18n::core_locale_code()
+        )
+        .into_owned(),
+    ))
 }
 
 /// Check releases using the selected source policy (`Auto`: CNB mirror first, then GitHub).
@@ -467,13 +498,17 @@ pub fn check_for_update_with_source(source: UpdateSource) -> Result<UpdateCheckR
     let gh_base = format!("https://github.com/{UPDATE_GITHUB_REPO}/releases");
     let gh_api = format!("https://api.github.com/repos/{UPDATE_GITHUB_REPO}/releases/latest");
 
+    let cnb_label = rust_i18n::t!(
+        "updater.source_cnb",
+        locale = crate::i18n::core_locale_code()
+    );
     let candidates: Vec<(&str, Option<&str>, &str)> = match source {
         UpdateSource::Auto => vec![
-            (&cnb_manifest, Some(&cnb_base), "CNB 镜像"),
+            (&cnb_manifest, Some(&cnb_base), cnb_label.as_ref()),
             (&gh_manifest, Some(&gh_base), "GitHub"),
             (&gh_api, None, "GitHub"),
         ],
-        UpdateSource::Cnb => vec![(&cnb_manifest, Some(&cnb_base), "CNB 镜像")],
+        UpdateSource::Cnb => vec![(&cnb_manifest, Some(&cnb_base), cnb_label.as_ref())],
         UpdateSource::Github => vec![
             (&gh_manifest, Some(&gh_base), "GitHub"),
             (&gh_api, None, "GitHub"),
@@ -520,16 +555,19 @@ pub fn download_and_verify_update<F>(
 where
     F: FnMut(UpdateDownloadProgress),
 {
+    let loc = crate::i18n::core_locale_code();
     let Some(asset) = info.asset.as_ref() else {
         return Err(MemoryError::InvalidInput(
-            "该版本未提供当前平台的可下载安装包".into(),
+            rust_i18n::t!("updater.no_platform_asset", locale = loc).into_owned(),
         ));
     };
 
     let safe_ver = sanitize_path_segment(&info.version);
     let safe_name = sanitize_path_segment(&asset.name);
     if safe_ver.is_empty() || safe_name.is_empty() {
-        return Err(MemoryError::InvalidInput("更新包版本或文件名无效".into()));
+        return Err(MemoryError::InvalidInput(
+            rust_i18n::t!("updater.invalid_asset_name", locale = loc).into_owned(),
+        ));
     }
 
     let update_dir = home.root().join("updates").join(&safe_ver);
@@ -542,12 +580,21 @@ where
     let mut resp = client
         .get(&asset.download_url)
         .send()
-        .map_err(|e| MemoryError::Other(format!("下载更新包失败：{e}")))?;
+        .map_err(|e| {
+            MemoryError::Other(
+                rust_i18n::t!("updater.download_failed", locale = loc, error = e.to_string())
+                    .into_owned(),
+            )
+        })?;
     if !resp.status().is_success() {
-        return Err(MemoryError::Other(format!(
-            "下载更新包失败（HTTP {}）",
-            resp.status().as_u16()
-        )));
+        return Err(MemoryError::Other(
+            rust_i18n::t!(
+                "updater.download_http_failed",
+                locale = loc,
+                status = resp.status().as_u16()
+            )
+            .into_owned(),
+        ));
     }
     let total_bytes = resp.content_length().unwrap_or(asset.size);
 
@@ -561,11 +608,20 @@ where
         if cancel.load(Ordering::Relaxed) {
             drop(file);
             let _ = fs::remove_file(&part_path);
-            return Err(MemoryError::Other("已取消下载更新".into()));
+            return Err(MemoryError::Other(
+                rust_i18n::t!("updater.download_cancelled", locale = loc).into_owned(),
+            ));
         }
         let n = resp.read(&mut buf).map_err(|e| {
             let _ = fs::remove_file(&part_path);
-            MemoryError::Other(format!("读取更新数据失败：{e}"))
+            MemoryError::Other(
+                rust_i18n::t!(
+                    "updater.read_download_failed",
+                    locale = loc,
+                    error = e.to_string()
+                )
+                .into_owned(),
+            )
         })?;
         if n == 0 {
             break;
@@ -597,27 +653,51 @@ where
             .send()
             .map_err(|e| {
                 let _ = fs::remove_file(&part_path);
-                MemoryError::Other(format!("下载校验文件失败：{e}"))
+                MemoryError::Other(
+                    rust_i18n::t!(
+                        "updater.download_checksums_failed",
+                        locale = loc,
+                        error = e.to_string()
+                    )
+                    .into_owned(),
+                )
             })?;
         if !sums_resp.status().is_success() {
             let _ = fs::remove_file(&part_path);
-            return Err(MemoryError::Other(format!(
-                "下载校验文件失败（HTTP {}）",
-                sums_resp.status().as_u16()
-            )));
+            return Err(MemoryError::Other(
+                rust_i18n::t!(
+                    "updater.download_checksums_http_failed",
+                    locale = loc,
+                    status = sums_resp.status().as_u16()
+                )
+                .into_owned(),
+            ));
         }
         let sums_text = sums_resp
             .text()
             .map_err(|e| {
                 let _ = fs::remove_file(&part_path);
-                MemoryError::Other(format!("读取校验文件失败：{e}"))
+                MemoryError::Other(
+                    rust_i18n::t!(
+                        "updater.read_checksums_failed",
+                        locale = loc,
+                        error = e.to_string()
+                    )
+                    .into_owned(),
+                )
             })?;
         if let Some(expected) = parse_sha256sums(&sums_text, &asset.name) {
             if expected != actual_sha {
                 let _ = fs::remove_file(&part_path);
-                return Err(MemoryError::Other(format!(
-                    "安装包 SHA-256 校验不匹配（期望 {expected}，实际 {actual_sha}）"
-                )));
+                return Err(MemoryError::Other(
+                    rust_i18n::t!(
+                        "updater.checksum_mismatch",
+                        locale = loc,
+                        expected = expected,
+                        actual = actual_sha
+                    )
+                    .into_owned(),
+                ));
             }
             sha256_verified = true;
         }
@@ -659,17 +739,26 @@ pub fn apply_staged_update_and_relaunch(
     home: &MemoryHome,
     staged: &StagedUpdate,
 ) -> Result<UpdateApplyOutcome> {
+    let loc = crate::i18n::core_locale_code();
     if !staged.file_path.exists() {
-        return Err(MemoryError::NotFound(format!(
-            "更新安装包不存在：{}",
-            staged.file_path.display()
-        )));
+        return Err(MemoryError::NotFound(
+            rust_i18n::t!(
+                "updater.staged_missing",
+                locale = loc,
+                path = staged.file_path.display().to_string()
+            )
+            .into_owned(),
+        ));
     }
 
     #[cfg(target_os = "macos")]
     {
-        let exe = std::env::current_exe()
-            .map_err(|e| MemoryError::Other(format!("无法定位当前程序路径：{e}")))?;
+        let exe = std::env::current_exe().map_err(|e| {
+            MemoryError::Other(
+                rust_i18n::t!("updater.locate_exe_failed", locale = loc, error = e.to_string())
+                    .into_owned(),
+            )
+        })?;
         if let Some(app_bundle) = find_macos_app_bundle(&exe) {
             if staged.asset_name.ends_with(".tar.gz") {
                 let extract_dir = home
@@ -686,15 +775,26 @@ pub fn apply_staged_update_and_relaunch(
                     .arg("-C")
                     .arg(&extract_dir)
                     .status()
-                    .map_err(|e| MemoryError::Other(format!("解压更新包失败：{e}")))?;
+                    .map_err(|e| {
+                        MemoryError::Other(
+                            rust_i18n::t!(
+                                "updater.extract_failed_err",
+                                locale = loc,
+                                error = e.to_string()
+                            )
+                            .into_owned(),
+                        )
+                    })?;
                 if !status.success() {
-                    return Err(MemoryError::Other("解压更新包失败".into()));
+                    return Err(MemoryError::Other(
+                        rust_i18n::t!("updater.extract_failed", locale = loc).into_owned(),
+                    ));
                 }
 
                 let new_app = extract_dir.join("Memory Recall.app");
                 if !new_app.join("Contents/MacOS/memory-recall-app").is_file() {
                     return Err(MemoryError::Other(
-                        "更新包结构无效：未找到 Memory Recall.app".into(),
+                        rust_i18n::t!("updater.invalid_app_bundle", locale = loc).into_owned(),
                     ));
                 }
 
@@ -715,18 +815,33 @@ pub fn apply_staged_update_and_relaunch(
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .spawn()
-                    .map_err(|e| MemoryError::Other(format!("启动更新脚本失败：{e}")))?;
+                    .map_err(|e| {
+                        MemoryError::Other(
+                            rust_i18n::t!(
+                                "updater.launch_script_failed",
+                                locale = loc,
+                                error = e.to_string()
+                            )
+                            .into_owned(),
+                        )
+                    })?;
 
                 return Ok(UpdateApplyOutcome {
                     should_quit: true,
-                    message: format!("正在安装 v{} 并自动重启…", staged.version),
+                    message: rust_i18n::t!(
+                        "updater.installing_relaunch",
+                        locale = loc,
+                        version = staged.version
+                    )
+                    .into_owned(),
                 });
             }
         }
         let _ = Command::new("open").arg(&staged.file_path).spawn();
         return Ok(UpdateApplyOutcome {
             should_quit: false,
-            message: format!("已打开安装包 {}，请拖拽覆盖应用程序后重启。", staged.asset_name),
+            message: rust_i18n::t!("updater.opened_dmg", locale = loc, name = staged.asset_name)
+                .into_owned(),
         });
     }
 
@@ -742,10 +857,24 @@ pub fn apply_staged_update_and_relaunch(
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
-                .map_err(|e| MemoryError::Other(format!("启动安装程序失败：{e}")))?;
+                .map_err(|e| {
+                    MemoryError::Other(
+                        rust_i18n::t!(
+                            "updater.launch_installer_failed",
+                            locale = loc,
+                            error = e.to_string()
+                        )
+                        .into_owned(),
+                    )
+                })?;
             return Ok(UpdateApplyOutcome {
                 should_quit: true,
-                message: format!("已启动 v{} 安装向导，正在退出当前应用…", staged.version),
+                message: rust_i18n::t!(
+                    "updater.launched_installer",
+                    locale = loc,
+                    version = staged.version
+                )
+                .into_owned(),
             });
         }
         let parent = staged
@@ -755,14 +884,23 @@ pub fn apply_staged_update_and_relaunch(
         let _ = Command::new("explorer.exe").arg(parent).spawn();
         return Ok(UpdateApplyOutcome {
             should_quit: false,
-            message: format!("已打开更新包目录，请解压 {} 覆盖旧版。", staged.asset_name),
+            message: rust_i18n::t!(
+                "updater.opened_win_dir",
+                locale = loc,
+                name = staged.asset_name
+            )
+            .into_owned(),
         });
     }
 
     #[cfg(target_os = "linux")]
     {
-        let exe = std::env::current_exe()
-            .map_err(|e| MemoryError::Other(format!("无法定位当前程序路径：{e}")))?;
+        let exe = std::env::current_exe().map_err(|e| {
+            MemoryError::Other(
+                rust_i18n::t!("updater.locate_exe_failed", locale = loc, error = e.to_string())
+                    .into_owned(),
+            )
+        })?;
         let exe_dir = exe.parent().map(Path::to_path_buf);
         let dir_writable = exe_dir
             .as_ref()
@@ -783,7 +921,16 @@ pub fn apply_staged_update_and_relaunch(
                     .arg("-C")
                     .arg(&extract_dir)
                     .status()
-                    .map_err(|e| MemoryError::Other(format!("解压更新包失败：{e}")))?;
+                    .map_err(|e| {
+                        MemoryError::Other(
+                            rust_i18n::t!(
+                                "updater.extract_failed_err",
+                                locale = loc,
+                                error = e.to_string()
+                            )
+                            .into_owned(),
+                        )
+                    })?;
                 if status.success() {
                     let new_gui = extract_dir.join("Memory Recall/memory-recall-app");
                     let new_cli = extract_dir.join("Memory Recall/mrecall");
@@ -816,10 +963,24 @@ pub fn apply_staged_update_and_relaunch(
                             .stdout(Stdio::null())
                             .stderr(Stdio::null())
                             .spawn()
-                            .map_err(|e| MemoryError::Other(format!("启动更新脚本失败：{e}")))?;
+                            .map_err(|e| {
+                                MemoryError::Other(
+                                    rust_i18n::t!(
+                                        "updater.launch_script_failed",
+                                        locale = loc,
+                                        error = e.to_string()
+                                    )
+                                    .into_owned(),
+                                )
+                            })?;
                         return Ok(UpdateApplyOutcome {
                             should_quit: true,
-                            message: format!("正在更新到 v{} 并重启…", staged.version),
+                            message: rust_i18n::t!(
+                                "updater.updating_relaunch_linux",
+                                locale = loc,
+                                version = staged.version
+                            )
+                            .into_owned(),
                         });
                     }
                 }
@@ -832,26 +993,42 @@ pub fn apply_staged_update_and_relaunch(
         let _ = Command::new("xdg-open").arg(target).spawn();
         return Ok(UpdateApplyOutcome {
             should_quit: false,
-            message: format!("已打开更新包目录（{}），请手动安装。", staged.asset_name),
+            message: rust_i18n::t!(
+                "updater.opened_linux_dir",
+                locale = loc,
+                name = staged.asset_name
+            )
+            .into_owned(),
         });
     }
 }
 
 /// Safely open an `https://` URL in the OS default browser.
 pub fn open_url_in_browser(url: &str) -> Result<()> {
+    let loc = crate::i18n::core_locale_code();
     let trimmed = url.trim();
     if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
-        return Err(MemoryError::InvalidInput("仅支持打开 http/https 链接".into()));
+        return Err(MemoryError::InvalidInput(
+            rust_i18n::t!("updater.invalid_url_scheme", locale = loc).into_owned(),
+        ));
     }
     if trimmed.chars().any(|c| c.is_control()) {
-        return Err(MemoryError::InvalidInput("链接包含非法控制字符".into()));
+        return Err(MemoryError::InvalidInput(
+            rust_i18n::t!("updater.invalid_url_chars", locale = loc).into_owned(),
+        ));
     }
     #[cfg(target_os = "macos")]
     {
-        Command::new("open")
-            .arg(trimmed)
-            .spawn()
-            .map_err(|e| MemoryError::Other(format!("打开浏览器失败：{e}")))?;
+        Command::new("open").arg(trimmed).spawn().map_err(|e| {
+            MemoryError::Other(
+                rust_i18n::t!(
+                    "updater.open_browser_failed",
+                    locale = loc,
+                    error = e.to_string()
+                )
+                .into_owned(),
+            )
+        })?;
     }
     #[cfg(target_os = "windows")]
     {
@@ -859,15 +1036,29 @@ pub fn open_url_in_browser(url: &str) -> Result<()> {
         let mut cmd = Command::new("cmd");
         cmd.args(["/C", "start", "", trimmed]);
         configure_background_command(&mut cmd);
-        cmd.spawn()
-            .map_err(|e| MemoryError::Other(format!("打开浏览器失败：{e}")))?;
+        cmd.spawn().map_err(|e| {
+            MemoryError::Other(
+                rust_i18n::t!(
+                    "updater.open_browser_failed",
+                    locale = loc,
+                    error = e.to_string()
+                )
+                .into_owned(),
+            )
+        })?;
     }
     #[cfg(target_os = "linux")]
     {
-        Command::new("xdg-open")
-            .arg(trimmed)
-            .spawn()
-            .map_err(|e| MemoryError::Other(format!("打开浏览器失败：{e}")))?;
+        Command::new("xdg-open").arg(trimmed).spawn().map_err(|e| {
+            MemoryError::Other(
+                rust_i18n::t!(
+                    "updater.open_browser_failed",
+                    locale = loc,
+                    error = e.to_string()
+                )
+                .into_owned(),
+            )
+        })?;
     }
     Ok(())
 }

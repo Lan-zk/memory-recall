@@ -21,10 +21,12 @@ notify = "8"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "socks"] }
 rusqlite = { version = "0.44", features = ["bundled", "hooks", "backup"] }
+rust-i18n = "4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 similar = "2"
+sys-locale = "0.3"
 tempfile = "3"
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }

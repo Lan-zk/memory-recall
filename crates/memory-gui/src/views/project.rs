@@ -111,7 +111,7 @@ pub fn render_project_view(
                 } else {
                     pal().ink_muted
                 }))
-                .child(format!("全部项目 ({total_projects})")),
+                .child(t!("project.all_projects_count", count = total_projects).into_owned()),
         );
 
     let single_proj_seg = div()
@@ -182,7 +182,7 @@ pub fn render_project_view(
                     pal().ink_2
                 }))
                 .child(if app.active_project.is_empty() {
-                    "选择单项目".to_string()
+                    t!("project.pick_single_project").into_owned()
                 } else {
                     app.active_project.clone()
                 }),
@@ -232,7 +232,7 @@ pub fn render_project_view(
         .gap(px(SPACE_2))
         .child(action_btn(
             "cache-hdr-handoff",
-            "交接记录",
+            t!("project.handoff_records").into_owned(),
             if is_handoff {
                 BtnKind::Secondary
             } else {
@@ -252,7 +252,7 @@ pub fn render_project_view(
         ))
         .child(action_btn(
             "cache-hdr-remember",
-            "记一条",
+            t!("project.remember_one").into_owned(),
             BtnKind::Secondary,
             Some(IconName::Plus),
             true,
@@ -272,7 +272,7 @@ pub fn render_project_view(
         ))
         .child(action_btn(
             "cache-hdr-organize",
-            "AI 整理",
+            t!("project.ai_organize").into_owned(),
             BtnKind::Primary,
             Some(IconName::Sparkles),
             true,
@@ -397,7 +397,7 @@ fn render_ambient_auto_banner(
     if can_rollback {
         actions = actions.child(action_btn(
             "pj-auto-rollback",
-            "撤回简报",
+            t!("project.undo_brief").into_owned(),
             BtnKind::Secondary,
             None,
             true,
@@ -409,7 +409,7 @@ fn render_ambient_auto_banner(
     }
     actions = actions.child(action_btn(
         "pj-auto-dismiss",
-        "知道了",
+        t!("project.got_it").into_owned(),
         BtnKind::Ghost,
         None,
         true,
@@ -596,15 +596,16 @@ fn render_strata_landing(
         "strata-card-l0",
         CacheDrillLevel::L0,
         "L0",
-        "热缓存 · 开场直载",
-        format!("{} 份简报", l0_recs.len()),
+        t!("project.tier_l0_sub").into_owned(),
+        t!("project.tier_l0_headline", count = l0_recs.len()).into_owned(),
         l0_visual,
-        format!(
-            "开场占用 ~{} / {} tok",
-            format_commas(l0_tokens as i64),
-            format_commas(budget as i64)
-        ),
-        format!("7d {l0_hits} 命中"),
+        t!(
+            "project.tier_l0_foot_left",
+            used = format_commas(l0_tokens as i64),
+            budget = format_commas(budget as i64)
+        )
+        .into_owned(),
+        t!("project.tier_hits_7d", count = l0_hits).into_owned(),
         palette.indigo,
         palette.indigo_wash,
         palette.indigo_border,
@@ -616,11 +617,18 @@ fn render_strata_landing(
         "strata-card-l1",
         CacheDrillLevel::L1,
         "L1",
-        "记忆索引 · 按需召回",
-        format!("{l1_total} 条记忆"),
+        t!("project.tier_l1_sub").into_owned(),
+        t!("project.tier_l1_headline", count = l1_total).into_owned(),
         l1_visual,
-        format!("决策 {dec_cnt} · 避坑 {pit_cnt} · 规则 {rule_cnt} · 原生 {native_cnt}"),
-        format!("7d {l1_hits} 命中"),
+        t!(
+            "project.tier_l1_foot_left",
+            dec = dec_cnt,
+            pit = pit_cnt,
+            rule = rule_cnt,
+            native = native_cnt
+        )
+        .into_owned(),
+        t!("project.tier_hits_7d", count = l1_hits).into_owned(),
         palette.teal,
         palette.teal_soft,
         palette.teal_border,
@@ -632,11 +640,11 @@ fn render_strata_landing(
         "strata-card-l2",
         CacheDrillLevel::L2,
         "L2",
-        "会话归档 · 不可变事件",
-        format!("{l2_sessions} 段会话"),
+        t!("project.tier_l2_sub").into_owned(),
+        t!("project.tier_l2_headline", count = l2_sessions).into_owned(),
         l2_visual,
-        format!("{} 条事件 · SQLite FTS5", format_commas(l2_events)),
-        format!("7d {l2_hits} 命中"),
+        t!("project.tier_l2_foot_left", count = format_commas(l2_events)).into_owned(),
+        t!("project.tier_hits_7d", count = l2_hits).into_owned(),
         palette.ochre,
         palette.ochre_soft,
         palette.ochre_border,
@@ -679,9 +687,14 @@ fn render_strata_landing(
         None
     };
     let l1_funnel_label = if let Some(r) = compression_ratio {
-        format!("L1 {} 记忆 ({r}:1)", format_commas(l1_total as i64))
+        t!(
+            "project.funnel_l1_ratio",
+            count = format_commas(l1_total as i64),
+            ratio = r
+        )
+        .into_owned()
     } else {
-        format!("L1 {} 记忆", format_commas(l1_total as i64))
+        t!("project.funnel_l1", count = format_commas(l1_total as i64)).into_owned()
     };
     let funnel_search_bar = card_surface()
         .w_full()
@@ -702,7 +715,7 @@ fn render_strata_landing(
                         .child(render_funnel_pill(
                             "funnel-jump-l2",
                             palette.ochre,
-                            format!("L2 {} 事件", format_commas(l2_events)),
+                            t!("project.funnel_l2", count = format_commas(l2_events)).into_owned(),
                             CacheDrillLevel::L2,
                             cx,
                         ))
@@ -728,7 +741,12 @@ fn render_strata_landing(
                         .child(render_funnel_pill(
                             "funnel-jump-l0",
                             palette.indigo,
-                            format!("L0 {} 简报 ({})", l0_recs.len(), format_short_tok(l0_tokens)),
+                            t!(
+                                "project.funnel_l0",
+                                count = l0_recs.len(),
+                                tok = format_short_tok(l0_tokens)
+                            )
+                            .into_owned(),
                             CacheDrillLevel::L0,
                             cx,
                         )),
@@ -743,7 +761,7 @@ fn render_strata_landing(
                                 Input::new(&app.cache_search_input)
                                     .h(px(28.))
                                     .cleanable(true)
-                                    .aria_label("跨层检索记忆或原始对话...")
+                                    .aria_label(t!("project.search_aria").into_owned())
                                     .prefix(
                                         Icon::new(IconName::Search)
                                             .xsmall()
@@ -753,7 +771,7 @@ fn render_strata_landing(
                         )
                         .child(action_btn(
                             "cache-quick-search-l1",
-                            "搜 L1",
+                            t!("project.search_l1").into_owned(),
                             BtnKind::Teal,
                             None,
                             true,
@@ -765,7 +783,7 @@ fn render_strata_landing(
                         ))
                         .child(action_btn(
                             "cache-quick-search-l2",
-                            "搜 L2",
+                            t!("project.search_l2").into_owned(),
                             BtnKind::Ochre,
                             None,
                             true,
@@ -783,17 +801,24 @@ fn render_strata_landing(
         &app.snapshot.config,
         &app.active_project,
     )
-    .map(|c| pill(format!("有 {} 条新对话待整理", c.new_events), PillTone::Accent));
+    .map(|c| {
+        pill(
+            t!("project.remind_pending", count = c.new_events).into_owned(),
+            PillTone::Accent,
+        )
+    });
 
     let scope_note = match app.cache_scope {
-        CacheScope::AllProjects => format!(
-            "全景架构 · 覆盖 {} 个本地项目 · 悬停联动高亮，点击任意层级下钻管理",
-            app.snapshot.projects.len()
-        ),
-        CacheScope::SingleProject => format!(
-            "单项目档案 · {} · 悬停联动高亮，点击任意层级下钻管理",
-            app.active_project
-        ),
+        CacheScope::AllProjects => t!(
+            "project.scope_all_note",
+            count = app.snapshot.projects.len()
+        )
+        .into_owned(),
+        CacheScope::SingleProject => t!(
+            "project.scope_single_note",
+            project = app.active_project.as_str()
+        )
+        .into_owned(),
     };
 
     let mut root = v_flex()
@@ -891,7 +916,7 @@ fn render_cache_snapshot_deck(
                                         .text_size(px(FONT_CARD_TITLE))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(p.ink_focal))
-                                        .child("L0 开场直载预览"),
+                                        .child(t!("project.deck_l0_title").into_owned()),
                                 )
                                 .child(mono_pill(format!(
                                     "{} · {l0_short_health}",
@@ -900,7 +925,7 @@ fn render_cache_snapshot_deck(
                         )
                         .child(action_btn(
                             "deck-l0-open",
-                            "完整查看 / 编辑 →",
+                            t!("project.deck_l0_open").into_owned(),
                             BtnKind::Ghost,
                             None,
                             true,
@@ -934,7 +959,7 @@ fn render_cache_snapshot_deck(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(p.ink_muted))
-                        .child("每次新开 Agent 会话自动注入 · 含 0-hop 硬事实与构建红线"),
+                        .child(t!("project.deck_l0_hint").into_owned()),
                 );
             } else {
                 card = card.child(
@@ -951,11 +976,11 @@ fn render_cache_snapshot_deck(
                             div()
                                 .text_size(px(FONT_UI_SM))
                                 .text_color(rgb(p.ink_muted))
-                                .child("当前项目尚未生成 L0 简报，开场暂不自动注入项目背景。"),
+                                .child(t!("project.deck_l0_empty").into_owned()),
                         )
                         .child(action_btn(
                             "deck-l0-gen",
-                            "AI 生成项目简报",
+                            t!("project.deck_l0_gen").into_owned(),
                             BtnKind::Secondary,
                             Some(IconName::Sparkles),
                             true,
@@ -1019,7 +1044,7 @@ fn render_cache_snapshot_deck(
                             div()
                                 .text_size(px(FONT_UI_SM))
                                 .text_color(rgb(p.ink_muted))
-                                .child("同步任一 Agent 会话后，将在此展示各项目缓存覆盖情况。"),
+                                .child(t!("project.deck_proj_empty").into_owned()),
                         ),
                 );
             } else {
@@ -1030,7 +1055,7 @@ fn render_cache_snapshot_deck(
                     let l0_badge = if l0_t > 0 {
                         pill(format_short_tok(l0_t), PillTone::Accent)
                     } else {
-                        pill("未生成", PillTone::Neutral)
+                        pill(t!("project.deck_proj_unbuilt").into_owned(), PillTone::Neutral)
                     };
                     list = list.child(
                         div()
@@ -1076,7 +1101,14 @@ fn render_cache_snapshot_deck(
                                     .font_family(MONO_FONT)
                                     .text_size(px(FONT_MONO_META))
                                     .text_color(rgb(p.ink_muted))
-                                    .child(format!("L1 {l1_c} · {sess_cnt} 会话")),
+                                    .child(
+                                        t!(
+                                            "project.deck_proj_meta",
+                                            l1 = l1_c,
+                                            sessions = sess_cnt
+                                        )
+                                        .into_owned(),
+                                    ),
                             ),
                     );
                 }
@@ -1104,12 +1136,12 @@ fn render_cache_snapshot_deck(
                                         .text_size(px(FONT_CARD_TITLE))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(p.ink_focal))
-                                        .child("项目缓存覆盖排行"),
+                                        .child(t!("project.deck_proj_title").into_owned()),
                                 ),
                         )
                         .child(action_btn(
                             "deck-proj-manage",
-                            "管理项目 →",
+                            t!("project.deck_proj_manage").into_owned(),
                             BtnKind::Ghost,
                             None,
                             true,
@@ -1247,11 +1279,11 @@ fn render_cache_snapshot_deck(
                     div()
                         .text_size(px(FONT_UI_SM))
                         .text_color(rgb(p.ink_muted))
-                        .child("暂无已沉淀的 L1 记忆卡片，可通过 AI 整理快速提炼决策与避坑经验。"),
+                        .child(t!("project.deck_l1_empty").into_owned()),
                 )
                 .child(action_btn(
                     "deck-l1-organize",
-                    "AI 整理记忆",
+                    t!("project.deck_l1_gen").into_owned(),
                     BtnKind::Secondary,
                     Some(IconName::Sparkles),
                     true,
@@ -1285,13 +1317,13 @@ fn render_cache_snapshot_deck(
                                 .text_size(px(FONT_CARD_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.ink_focal))
-                                .child("最新沉淀记忆"),
+                                .child(t!("project.deck_l1_title").into_owned()),
                         )
-                        .child(mono_pill(format!("共 {l1_total} 条"))),
+                        .child(mono_pill(t!("project.deck_l1_total", count = l1_total).into_owned())),
                 )
                 .child(action_btn(
                     "deck-l1-open",
-                    "进入 L1 →",
+                    t!("project.deck_l1_open").into_owned(),
                     BtnKind::Ghost,
                     None,
                     true,
@@ -1453,7 +1485,7 @@ fn render_tier_metric_card(
     id: &'static str,
     tier: CacheDrillLevel,
     badge: &'static str,
-    role: &'static str,
+    role: String,
     primary_metric: String,
     visual_bar: AnyElement,
     breakdown_line: String,
@@ -1616,7 +1648,7 @@ fn render_tier_metric_card(
                         } else {
                             pal().ink_muted
                         }))
-                        .child("进入层级 →"),
+                        .child(t!("project.enter_tier").into_owned()),
                 ),
         )
 }
@@ -1648,7 +1680,7 @@ fn render_drill_breadcrumb(
                 .gap(px(8.))
                 .child(action_btn(
                     "cache-back-overview",
-                    "← 返回三层全景",
+                    t!("project.back_overview").into_owned(),
                     BtnKind::Secondary,
                     None,
                     true,
@@ -1661,9 +1693,9 @@ fn render_drill_breadcrumb(
                     TabBar::new("cache-tier-switcher")
                         .segmented()
                         .selected_index(seg_idx)
-                        .child(Tab::new().label("L0 热缓存"))
-                        .child(Tab::new().label("L1 记忆索引"))
-                        .child(Tab::new().label("L2 原始归档"))
+                        .child(Tab::new().label(t!("project.tab_l0").into_owned()))
+                        .child(Tab::new().label(t!("project.tab_l1").into_owned()))
+                        .child(Tab::new().label(t!("project.tab_l2").into_owned()))
                         .on_click(cx.listener(|this, idx: &usize, _, cx| {
                             let next = match *idx {
                                 0 => CacheDrillLevel::L0,
@@ -1755,14 +1787,18 @@ fn render_l0_drill_view(
     let (l0_short_health, _, _) = l0_budget_health(total_tok, budget);
     let breadcrumb = render_drill_breadcrumb(
         app,
-        format!(
-            "当前项目：{} · 开场占用 ~{total_tok} / {budget} tok · {l0_short_health}",
-            if app.active_project.is_empty() {
-                "未选择"
+        t!(
+            "project.l0_summary",
+            project = if app.active_project.is_empty() {
+                t!("project.unselected").into_owned()
             } else {
-                app.active_project.as_str()
-            }
-        ),
+                app.active_project.clone()
+            },
+            used = total_tok,
+            budget = budget,
+            health = l0_short_health.as_str()
+        )
+        .into_owned(),
         cx,
     );
 
@@ -1785,7 +1821,7 @@ fn render_l0_drill_view(
                                 .text_size(px(FONT_CARD_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(pal().ink_focal))
-                                .child("开场上下文占用"),
+                                .child(t!("project.l0_footprint_title").into_owned()),
                         )
                         .child(mono_pill(format!("~{total_tok} / {budget} tok · {l0_short_health}"))),
                 )
@@ -1795,7 +1831,7 @@ fn render_l0_drill_view(
                         .gap(px(SPACE_2))
                         .child(action_btn(
                             "l0-preview-ctx",
-                            "预览注入上下文",
+                            t!("project.l0_preview_ctx").into_owned(),
                             BtnKind::Ghost,
                             Some(IconName::Eye),
                             true,
@@ -1806,7 +1842,7 @@ fn render_l0_drill_view(
                         ))
                         .child(action_btn(
                             "l0-sync-md",
-                            "同步 .ai-memory/",
+                            t!("project.l0_sync_md").into_owned(),
                             BtnKind::Secondary,
                             Some(IconName::FolderOpen),
                             true,
@@ -1839,10 +1875,17 @@ fn render_l0_drill_view(
                 .font_family(MONO_FONT)
                 .text_size(px(FONT_MONO_META))
                 .text_color(rgb(quota_text_color))
-                .child(format!(
-                    "开场占用越轻越省上下文 · 上限 {budget} tok（简报 ~{brief_tok} · 自载卡片 {} 条 ~{card_tok} · 全局偏好 ~{global_tok}）",
-                    loaded_cards.len()
-                )),
+                .child(
+                    t!(
+                        "project.l0_meter_hint",
+                        budget = budget,
+                        brief = brief_tok,
+                        cards = loaded_cards.len(),
+                        card_tok = card_tok,
+                        global_tok = global_tok
+                    )
+                    .into_owned(),
+                ),
         );
 
     // Quick project L0 selector chips when viewing AllProjects
@@ -1853,7 +1896,7 @@ fn render_l0_drill_view(
                 div()
                     .text_size(px(FONT_CAPTION))
                     .text_color(rgb(pal().ink_muted))
-                    .child("快速切换已建 L0 简报项目："),
+                    .child(t!("project.l0_switch_chips").into_owned()),
             );
             for (idx, pname) in all_l0_projects.iter().take(12).enumerate() {
                 let is_cur = pname == &app.active_project;
@@ -1914,7 +1957,7 @@ fn render_l0_drill_view(
                             .text_size(px(FONT_CARD_TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(pal().ink_focal))
-                            .child("编辑项目简报"),
+                            .child(t!("project.l0_edit_title").into_owned()),
                     )
                     .child(
                         h_flex()
@@ -1922,7 +1965,7 @@ fn render_l0_drill_view(
                             .gap(px(SPACE_2))
                             .child(action_btn(
                                 "pj-cancel-brief",
-                                "取消",
+                                t!("common.cancel").into_owned(),
                                 BtnKind::Ghost,
                                 None,
                                 true,
@@ -1933,7 +1976,7 @@ fn render_l0_drill_view(
                             ))
                             .child(action_btn(
                                 "pj-save-brief",
-                                "保存",
+                                t!("common.save").into_owned(),
                                 BtnKind::Primary,
                                 Some(IconName::Check),
                                 true,
@@ -1949,7 +1992,7 @@ fn render_l0_drill_view(
                 div()
                     .text_size(px(FONT_CAPTION))
                     .text_color(rgb(pal().ink_muted))
-                    .child("支持多行要点（技术栈、构建命令与当前推进），保存时自动脱敏常见密钥。"),
+                    .child(t!("project.l0_edit_hint").into_owned()),
             )
     } else if let Some(text) = brief_body {
         let mut lines_col = v_flex().w_full().gap(px(SPACE_1));
@@ -1988,7 +2031,7 @@ fn render_l0_drill_view(
                                     .text_size(px(FONT_CARD_TITLE))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(pal().ink_focal))
-                                    .child("项目简报 (L0)"),
+                                    .child(t!("project.l0_brief_title").into_owned()),
                             )
                             .child(
                                 div()
@@ -2006,9 +2049,9 @@ fn render_l0_drill_view(
                             .child(spinner_action_btn(
                                 "pj-brief-agent-update",
                                 if app.is_copying_prompt {
-                                    "生成中…"
+                                    t!("project.l0_generating").into_owned()
                                 } else {
-                                    "复制 Prompt"
+                                    t!("project.l0_copy_prompt").into_owned()
                                 },
                                 BtnKind::Ghost,
                                 Some(IconName::Copy),
@@ -2021,7 +2064,7 @@ fn render_l0_drill_view(
                             ))
                             .child(action_btn(
                                 "pj-clear-brief",
-                                "清空",
+                                t!("project.l0_clear").into_owned(),
                                 BtnKind::Ghost,
                                 Some(IconName::Trash),
                                 true,
@@ -2032,7 +2075,7 @@ fn render_l0_drill_view(
                             ))
                             .child(action_btn(
                                 "pj-edit-brief",
-                                "编辑",
+                                t!("project.l0_edit").into_owned(),
                                 BtnKind::Secondary,
                                 Some(IconName::Pencil),
                                 true,
@@ -2043,7 +2086,7 @@ fn render_l0_drill_view(
                             ))
                             .child(action_btn(
                                 "pj-brief-ai-update",
-                                "AI 刷新",
+                                t!("project.l0_ai_refresh").into_owned(),
                                 BtnKind::Secondary,
                                 Some(IconName::Sparkles),
                                 true,
@@ -2085,13 +2128,13 @@ fn render_l0_drill_view(
                                     .text_size(px(FONT_CARD_TITLE))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(pal().ink_focal))
-                                    .child("项目简报 (L0)"),
+                                    .child(t!("project.l0_brief_title").into_owned()),
                             )
                             .child(
                                 div()
                                     .text_size(px(FONT_UI_SM))
                                     .text_color(rgb(pal().ink_muted))
-                                    .child("高频硬事实 · 开场直载（构建前提、联调入口与项目红线）。"),
+                                    .child(t!("project.l0_brief_empty_hint").into_owned()),
                             ),
                     )
                     .child(
@@ -2102,9 +2145,9 @@ fn render_l0_drill_view(
                             .child(spinner_action_btn(
                                 "pj-brief-copy-prompt",
                                 if app.is_copying_prompt {
-                                    "生成中…"
+                                    t!("project.l0_generating").into_owned()
                                 } else {
-                                    "复制 Prompt"
+                                    t!("project.l0_copy_prompt").into_owned()
                                 },
                                 BtnKind::Ghost,
                                 Some(IconName::Copy),
@@ -2117,7 +2160,7 @@ fn render_l0_drill_view(
                             ))
                             .child(action_btn(
                                 "pj-brief-write",
-                                "手动编写",
+                                t!("project.l0_write_manual").into_owned(),
                                 BtnKind::Secondary,
                                 Some(IconName::Pencil),
                                 true,
@@ -2128,7 +2171,7 @@ fn render_l0_drill_view(
                             ))
                             .child(action_btn(
                                 "pj-brief-gen",
-                                "AI 生成简报",
+                                t!("project.l0_ai_gen").into_owned(),
                                 BtnKind::Primary,
                                 Some(IconName::Sparkles),
                                 true,
@@ -2196,22 +2239,23 @@ fn render_l1_drill_view(
 
     let breadcrumb = render_drill_breadcrumb(
         app,
-        format!(
-            "L1 索引 {} 条（显示 {}）· 原生记忆 {} 条",
-            all_l1.len(),
-            filtered.len(),
-            app.snapshot.project_native_memories.len()
-        ),
+        t!(
+            "project.l1_summary",
+            total = all_l1.len(),
+            shown = filtered.len(),
+            native = app.snapshot.project_native_memories.len()
+        )
+        .into_owned(),
         cx,
     );
 
-    let cats: [(&str, &str); 6] = [
-        ("all", "全部"),
-        ("decision", "已决定"),
-        ("pitfall", "避坑"),
-        ("rule", "经验规则"),
-        ("native", "原生记忆"),
-        ("handoff", "交接记录"),
+    let cats: [(&str, String); 6] = [
+        ("all", t!("common.all").into_owned()),
+        ("decision", t!("memory_kind.decision").into_owned()),
+        ("pitfall", t!("memory_kind.pitfall").into_owned()),
+        ("rule", t!("memory_kind.rule").into_owned()),
+        ("native", t!("project.l1_cat_native").into_owned()),
+        ("handoff", t!("project.handoff_records").into_owned()),
     ];
     let mut cat_row = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
     for (key, label) in cats {
@@ -2265,7 +2309,7 @@ fn render_l1_drill_view(
                 Input::new(&app.cache_search_input)
                     .h(px(30.))
                     .cleanable(true)
-                    .aria_label("搜索 L1 记忆标题或内容")
+                    .aria_label(t!("project.l1_search_aria").into_owned())
                     .prefix(
                         Icon::new(IconName::Search)
                             .xsmall()
@@ -2279,8 +2323,8 @@ fn render_l1_drill_view(
         if filtered.is_empty() {
             cards_list = cards_list.child(empty_state_card(
                 IconName::Sparkles,
-                "当前筛选下暂无 L1 记忆卡片",
-                "点右上角「+ 记一条」手动沉淀，或点「AI 整理」从最近会话自动提炼决策与避坑。",
+                t!("project.l1_empty_title").into_owned(),
+                t!("project.l1_empty_desc").into_owned(),
                 None,
             ));
         } else {
@@ -2327,14 +2371,14 @@ fn render_l1_drill_view(
                     .child(
                         Switch::new(SharedString::from(format!("l1-auto-{mid}")))
                             .checked(rec.auto_load)
-                            .label("开场自载")
+                            .label(t!("project.l1_autoload").into_owned())
                             .on_click(cx.listener(move |this, val: &bool, _, cx| {
                                 this.toggle_memory_autoload(rec_for_toggle.clone(), *val, cx);
                             })),
                     )
                     .child(action_btn(
                         SharedString::from(format!("l1-trace-{mid}")),
-                        "溯源 L2 原文 ↗",
+                        t!("project.l1_trace_l2").into_owned(),
                         BtnKind::Ghost,
                         None,
                         true,
@@ -2345,7 +2389,7 @@ fn render_l1_drill_view(
                     ))
                     .child(action_btn(
                         SharedString::from(format!("l1-arch-{mid}")),
-                        "归档",
+                        t!("project.l1_archive").into_owned(),
                         BtnKind::Ghost,
                         Some(IconName::Trash),
                         true,
@@ -2402,7 +2446,7 @@ fn render_l1_drill_view(
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_memory_expanded(mid_more.clone(), cx);
                             }))
-                            .child("展开全文"),
+                            .child(t!("project.l1_expand").into_owned()),
                     );
                 }
 
@@ -2467,18 +2511,18 @@ fn render_l2_drill_view(
 
     let breadcrumb = render_drill_breadcrumb(
         app,
-        format!("L2 原始归档 · 匹配 {} 段会话", sessions.len()),
+        t!("project.l2_summary", count = sessions.len()).into_owned(),
         cx,
     );
 
-    let agents: [(&str, &str); 7] = [
-        ("all", "全部"),
-        ("claude", "Claude"),
-        ("codex", "Codex"),
-        ("dsh", "DSH"),
-        ("antigravity", "Antigravity"),
-        ("opencode", "OpenCode"),
-        ("zcode", "ZCode"),
+    let agents: [(&str, String); 7] = [
+        ("all", t!("common.all").into_owned()),
+        ("claude", "Claude".to_string()),
+        ("codex", "Codex".to_string()),
+        ("dsh", "DSH".to_string()),
+        ("antigravity", "Antigravity".to_string()),
+        ("opencode", "OpenCode".to_string()),
+        ("zcode", "ZCode".to_string()),
     ];
     let mut ag_row = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
     for (key, label) in agents {
@@ -2532,7 +2576,7 @@ fn render_l2_drill_view(
                 Input::new(&app.cache_search_input)
                     .h(px(30.))
                     .cleanable(true)
-                    .aria_label("FTS5 搜索会话标题、摘要或项目")
+                    .aria_label(t!("project.l2_search_aria").into_owned())
                     .prefix(
                         Icon::new(IconName::Search)
                             .xsmall()
@@ -2549,13 +2593,15 @@ fn render_l2_drill_view(
             .iter()
             .find(|(_, ev)| ev.id == ev_id);
         let desc = if let Some((sess, ev)) = matched {
-            format!(
-                "溯源命中事件 #{ev_id} · {} · {}",
-                sess.title,
-                truncate_chars(&ev.content, 110)
+            t!(
+                "project.l2_trace_hit",
+                id = ev_id,
+                title = sess.title.as_str(),
+                snippet = truncate_chars(&ev.content, 110)
             )
+            .into_owned()
         } else {
-            format!("正在溯源原始事件 #{ev_id}（可按 Agent 或关键词进一步定位）")
+            t!("project.l2_trace_loading", id = ev_id).into_owned()
         };
         h_flex()
             .w_full()
@@ -2578,7 +2624,7 @@ fn render_l2_drill_view(
             )
             .child(action_btn(
                 "l2-clear-trace",
-                "清除溯源",
+                t!("project.l2_clear_trace").into_owned(),
                 BtnKind::Ghost,
                 None,
                 true,
@@ -2595,8 +2641,8 @@ fn render_l2_drill_view(
     if sessions.is_empty() {
         list = list.child(empty_state_card(
             IconName::Database,
-            "暂无匹配的 L2 原始归档会话",
-            "调整 Agent 筛选或搜索关键词，或回「实时总览」执行一次立即同步。",
+            t!("project.l2_empty_title").into_owned(),
+            t!("project.l2_empty_desc").into_owned(),
             None,
         ));
     } else {
@@ -2637,10 +2683,14 @@ fn render_l2_drill_view(
                                             .font_family(MONO_FONT)
                                             .text_size(px(FONT_MONO_META))
                                             .text_color(rgb(pal().ink_muted))
-                                            .child(format!(
-                                                "{} 轮 · {} 事件",
-                                                s.turn_count, s.event_count
-                                            )),
+                                            .child(
+                                                t!(
+                                                    "project.l2_sess_meta",
+                                                    turns = s.turn_count,
+                                                    events = s.event_count
+                                                )
+                                                .into_owned(),
+                                            ),
                                     ),
                             )
                             .child(
@@ -2650,7 +2700,7 @@ fn render_l2_drill_view(
                                     .flex_shrink_0()
                                     .child(action_btn(
                                         SharedString::from(format!("l2-open-{idx}")),
-                                        "查看原文",
+                                        t!("project.l2_view_raw").into_owned(),
                                         BtnKind::Ghost,
                                         Some(IconName::ArrowUpRight),
                                         true,
@@ -2661,7 +2711,7 @@ fn render_l2_drill_view(
                                     ))
                                     .child(action_btn(
                                         SharedString::from(format!("l2-promote-{idx}")),
-                                        "升格到 L1",
+                                        t!("project.l2_promote").into_owned(),
                                         BtnKind::Secondary,
                                         Some(IconName::Sparkles),
                                         true,
@@ -2680,7 +2730,7 @@ fn render_l2_drill_view(
                                     ))
                                     .child(action_btn(
                                         SharedString::from(format!("l2-handoff-{idx}")),
-                                        "交接续聊",
+                                        t!("project.l2_handoff").into_owned(),
                                         BtnKind::Primary,
                                         Some(IconName::ArrowRightLeft),
                                         true,
@@ -2697,7 +2747,7 @@ fn render_l2_drill_view(
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(pal().ink_focal))
                             .child(if s.title.trim().is_empty() {
-                                "（无标题会话）".to_string()
+                                t!("project.l2_untitled").into_owned()
                             } else {
                                 s.title.clone()
                             }),
@@ -2782,7 +2832,7 @@ fn render_native_memories_section(
                         .text_size(px(15.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(pal().ink_focal))
-                        .child(format!("各 Agent 原生记忆 ({total_cnt})")),
+                        .child(t!("project.native_title", count = total_cnt).into_owned()),
                 ),
         )
         .child(
@@ -2791,7 +2841,7 @@ fn render_native_memories_section(
                 .gap(px(SPACE_2))
                 .child(action_btn(
                     "pj-native-fuse",
-                    "AI 融合整合",
+                    t!("project.native_fuse").into_owned(),
                     BtnKind::Secondary,
                     Some(IconName::Sparkles),
                     true,
@@ -2820,9 +2870,14 @@ fn render_native_memories_section(
                     div()
                         .text_size(px(FONT_UI_SM))
                         .text_color(rgb(pal().ink_2))
-                        .child(format!(
-                            "当前项目暂无原生记忆；全库已发现 {all_total} 条（{breakdown}）"
-                        )),
+                        .child(
+                            t!(
+                                "project.native_empty_elsewhere",
+                                total = all_total,
+                                breakdown = breakdown.as_str()
+                            )
+                            .into_owned(),
+                        ),
                 );
             let top_projects: Vec<_> = app
                 .snapshot
@@ -2851,7 +2906,7 @@ fn render_native_memories_section(
                 if global_cnt > 0 {
                     actions_row = actions_row.child(action_btn(
                         "nm-expand-global",
-                        format!("查看全局记忆与指令 ({global_cnt})"),
+                        t!("project.native_view_global", count = global_cnt).into_owned(),
                         BtnKind::Ghost,
                         Some(IconName::ChevronDown),
                         true,
@@ -2873,7 +2928,7 @@ fn render_native_memories_section(
                     div()
                         .text_size(px(FONT_UI_SM))
                         .text_color(rgb(pal().ink_muted))
-                        .child("暂未在本项目发现 Claude Code / ZCode / Codex 等 Agent 的原生记忆文件。"),
+                        .child(t!("project.native_empty_none").into_owned()),
                 )
                 .into_any_element()
         };
@@ -2886,7 +2941,7 @@ fn render_native_memories_section(
     let mut filter_bar = h_flex().items_center().gap(px(SPACE_2)).flex_wrap().child(
         native_filter_pill(
             "nm-flt-all",
-            "全部",
+            t!("common.all").into_owned(),
             all_active,
             cx.listener(|this, _, _, cx| {
                 this.native_agent_filter = None;
@@ -2982,11 +3037,16 @@ fn render_native_memories_section(
         }
 
         let left_action: AnyElement = if is_adopted {
-            pill_with_icon(IconName::Check, "已整合", PillTone::Ok).into_any_element()
+            pill_with_icon(
+                IconName::Check,
+                t!("project.native_adopted").into_owned(),
+                PillTone::Ok,
+            )
+            .into_any_element()
         } else {
             action_btn(
                 SharedString::from(format!("nm-adopt-{nid_adopt}")),
-                "采纳为共享记忆",
+                t!("project.native_adopt_shared").into_owned(),
                 BtnKind::Secondary,
                 Some(IconName::Plus),
                 true,
@@ -3014,7 +3074,7 @@ fn render_native_memories_section(
                     .child(left_action)
                     .child(action_btn(
                         SharedString::from(format!("nm-dismiss-{nid_dismiss}")),
-                        "忽略",
+                        t!("project.native_dismiss").into_owned(),
                         BtnKind::Ghost,
                         None,
                         true,
@@ -3045,7 +3105,7 @@ fn render_globals_card(
             div()
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(pal().ink_muted))
-                .child("暂无全局个人偏好"),
+                .child(t!("project.global_prefs_empty").into_owned()),
         );
     } else {
         for g in &app.snapshot.global_prefs {
@@ -3076,12 +3136,12 @@ fn render_globals_card(
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink))
-                        .child("全局共享个人偏好"),
+                        .child(t!("project.global_prefs_title").into_owned()),
                 )
                 .child(
                     Checkbox::new("pj-recv-prefs")
                         .checked(app.receive_shared_prefs)
-                        .label("本项目接收共享个人偏好")
+                        .label(t!("project.global_prefs_receive").into_owned())
                         .on_change(cx.listener(|this, val: &bool, _, cx| {
                             this.receive_shared_prefs = *val;
                             cx.notify();
@@ -3137,7 +3197,7 @@ fn render_globals_card(
                             .text_size(px(FONT_UI_SM))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(pal().ink_2))
-                            .child(format!("各 Agent 全局记忆与指令 ({gn_cnt})")),
+                            .child(t!("project.global_native_title", count = gn_cnt).into_owned()),
                     ),
             )
             .child(chips);
@@ -3153,11 +3213,16 @@ fn render_globals_card(
                 let adopted = gn.adopted_memory_id.is_some();
 
                 let right_el: AnyElement = if adopted {
-                    pill_with_icon(IconName::Check, "已整合", PillTone::Ok).into_any_element()
+                    pill_with_icon(
+                        IconName::Check,
+                        t!("project.native_adopted").into_owned(),
+                        PillTone::Ok,
+                    )
+                    .into_any_element()
                 } else {
                     action_btn(
                         SharedString::from(format!("gn-adopt-{gid_adopt}")),
-                        "采纳为全局偏好",
+                        t!("project.native_adopt_global").into_owned(),
                         BtnKind::Secondary,
                         Some(IconName::Plus),
                         true,
@@ -3217,7 +3282,7 @@ fn render_globals_card(
                                 .child(right_el)
                                 .child(action_btn(
                                     SharedString::from(format!("gn-dismiss-{gid_dismiss}")),
-                                    "忽略",
+                                    t!("project.native_dismiss").into_owned(),
                                     BtnKind::Ghost,
                                     None,
                                     true,
@@ -3302,7 +3367,7 @@ fn render_handoff_tab(
                         .gap(px(SPACE_2))
                         .child(action_btn(
                             "handoff-back-overview",
-                            "← 返回三层全景",
+                            t!("project.back_overview").into_owned(),
                             BtnKind::Secondary,
                             None,
                             true,
@@ -3317,13 +3382,15 @@ fn render_handoff_tab(
                                 .text_size(px(FONT_CARD_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(p.ink_focal))
-                                .child("交接记录"),
+                                .child(t!("project.handoff_records").into_owned()),
                         )
-                        .child(mono_pill(format!("{} 条", scoped_handoffs.len()))),
+                        .child(mono_pill(
+                            t!("project.handoff_count", count = scoped_handoffs.len()).into_owned(),
+                        )),
                 )
                 .child(action_btn(
                     "handoff-new-from-conv",
-                    "发起新交接 →",
+                    t!("project.handoff_start_new").into_owned(),
                     BtnKind::Primary,
                     Some(IconName::ArrowRightLeft),
                     true,
@@ -3339,7 +3406,7 @@ fn render_handoff_tab(
             div()
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(p.ink_muted))
-                .child("自动归档每次跨 Agent 原生会话迁移与交接提示词，支持一键拉起终端继续或复制复用；要发起新的交接，请从「会话与交接」选择任意会话。"),
+                .child(t!("project.handoff_subtitle").into_owned()),
         );
 
     let mut root = v_flex()
@@ -3352,12 +3419,12 @@ fn render_handoff_tab(
     if scoped_handoffs.is_empty() {
         root = root.child(empty_state_card(
             IconName::ArrowRightLeft,
-            "暂无跨 Agent 交接记录",
-            "在「会话与交接」选中任意对话并点击「带到其他 Agent 继续」，无论是原生创建目标会话还是生成交接提示词，都会自动记录在这里方便随时复用。",
+            t!("project.handoff_empty_title").into_owned(),
+            t!("project.handoff_empty_desc").into_owned(),
             Some(
                 action_btn(
                     "handoff-empty-go",
-                    "前往会话与交接",
+                    t!("project.handoff_empty_go").into_owned(),
                     BtnKind::Primary,
                     Some(IconName::ArrowRightLeft),
                     false,
@@ -3378,9 +3445,9 @@ fn render_handoff_tab(
     for (idx, h) in scoped_handoffs.into_iter().enumerate() {
         let is_native = h.mode == "native_migration";
         let mode_pill = if is_native {
-            pill("原生会话迁移", PillTone::Ok)
+            pill(t!("project.handoff_mode_native").into_owned(), PillTone::Ok)
         } else {
-            pill("交接提示词", PillTone::Accent)
+            pill(t!("project.handoff_mode_draft").into_owned(), PillTone::Accent)
         };
         let ts_label = format!("{} {}", short_date(&h.created_at), short_hhmm(&h.created_at));
 
@@ -3393,7 +3460,7 @@ fn render_handoff_tab(
         if h.is_active_next {
             top_left = top_left.child(pill_with_icon(
                 IconName::BookmarkCheck,
-                "下次启动自动注入",
+                t!("project.handoff_auto_next").into_owned(),
                 PillTone::Ochre,
             ));
         }
@@ -3414,7 +3481,7 @@ fn render_handoff_tab(
                         .text_size(px(FONT_MONO_META))
                         .text_color(rgb(p.ink_muted))
                         .truncate()
-                        .child(format!("覆盖前已备份至 {bak}")),
+                        .child(t!("project.handoff_backup_path", path = bak).into_owned()),
                 );
             }
             box_el.into_any_element()
@@ -3456,7 +3523,7 @@ fn render_handoff_tab(
             footer_left = footer_left
                 .child(action_btn(
                     SharedString::from(format!("hf-launch-{idx}")),
-                    "在终端中打开继续",
+                    t!("project.handoff_open_terminal").into_owned(),
                     BtnKind::Primary,
                     Some(IconName::ArrowUpRight),
                     true,
@@ -3467,20 +3534,20 @@ fn render_handoff_tab(
                 ))
                 .child(action_btn(
                     SharedString::from(format!("hf-copy-cmd-{idx}")),
-                    "复制恢复命令",
+                    t!("project.handoff_copy_cmd").into_owned(),
                     BtnKind::Secondary,
                     Some(IconName::Copy),
                     true,
                     !has_cmd,
                     cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(cmd_copy.clone()));
-                        this.show_toast("已复制恢复命令", cx);
+                        this.show_toast(t!("project.handoff_copied_cmd").into_owned(), cx);
                     }),
                 ));
             if let Some(src_sid) = h.source_session_ids.first().cloned() {
                 footer_left = footer_left.child(action_btn(
                     SharedString::from(format!("hf-src-{idx}")),
-                    "查看原会话",
+                    t!("project.handoff_view_source").into_owned(),
                     BtnKind::Ghost,
                     Some(IconName::ExternalLink),
                     true,
@@ -3497,22 +3564,22 @@ fn render_handoff_tab(
             footer_left = footer_left
                 .child(action_btn(
                     SharedString::from(format!("hf-copy-md-{idx}")),
-                    "复制交接稿",
+                    t!("project.handoff_copy_draft").into_owned(),
                     BtnKind::Primary,
                     Some(IconName::Copy),
                     true,
                     false,
                     cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(md_copy.clone()));
-                        this.show_toast("已复制交接稿", cx);
+                        this.show_toast(t!("project.handoff_copied_draft").into_owned(), cx);
                     }),
                 ))
                 .child(action_btn(
                     SharedString::from(format!("hf-auto-{idx}")),
                     if h.is_active_next {
-                        "取消自动注入"
+                        t!("project.handoff_unset_auto").into_owned()
                     } else {
-                        "设为下次启动自动注入"
+                        t!("project.handoff_set_auto").into_owned()
                     },
                     if h.is_active_next {
                         BtnKind::Secondary
@@ -3571,7 +3638,7 @@ fn render_handoff_tab(
                     .child(footer_left)
                     .child(action_btn(
                         SharedString::from(format!("hf-del-{idx}")),
-                        "删除",
+                        t!("common.delete").into_owned(),
                         BtnKind::Ghost,
                         Some(IconName::Trash),
                         true,
@@ -3638,7 +3705,7 @@ fn render_review_tab(
                 this.review_scope = ReviewScope::CurrentProject;
                 cx.notify();
             }))
-            .child(format!("当前项目（{cur_proj_cnt}）")),
+            .child(t!("project.review_cur_proj", count = cur_proj_cnt).into_owned()),
     )
     .child(
         div()
@@ -3671,7 +3738,7 @@ fn render_review_tab(
                 this.review_scope = ReviewScope::AllProjects;
                 cx.notify();
             }))
-            .child(format!("全部项目（{}）", all_items.len())),
+            .child(t!("project.review_all_proj", count = all_items.len()).into_owned()),
     );
 
     let mut wrap = v_flex().gap(px(SPACE_SECTION)).child(scope_bar);
@@ -3679,11 +3746,11 @@ fn render_review_tab(
     if filtered.is_empty() {
         wrap = wrap.child(empty_state_card(
             IconName::CircleCheck,
-            "所有待审提议与冲突已处理完毕",
+            t!("project.review_empty_title").into_owned(),
             if app.review_scope == ReviewScope::CurrentProject && all_items.len() > cur_proj_cnt {
-                "当前项目已清空，点击上方「全部项目」查看其他项目的待审项。"
+                t!("project.review_empty_cur").into_owned()
             } else {
-                "新的 Agent 记忆提议或冲突结论出现时会汇总在此处。"
+                t!("project.review_empty_all").into_owned()
             },
             None,
         ));
@@ -3701,11 +3768,23 @@ fn render_review_tab(
             .and_then(|oid| app.snapshot.all_memories.iter().find(|m| m.id == oid));
 
         let badge = if is_conflict {
-            pill_with_icon(IconName::TriangleAlert, "冲突待裁决", PillTone::Rose)
+            pill_with_icon(
+                IconName::TriangleAlert,
+                t!("project.review_badge_conflict").into_owned(),
+                PillTone::Rose,
+            )
         } else if is_stale {
-            pill_with_icon(IconName::Clock, "过期待复核", PillTone::Ochre)
+            pill_with_icon(
+                IconName::Clock,
+                t!("project.review_badge_stale").into_owned(),
+                PillTone::Ochre,
+            )
         } else {
-            pill_with_icon(IconName::Inbox, "Agent 新提议", PillTone::Ochre)
+            pill_with_icon(
+                IconName::Inbox,
+                t!("project.review_badge_pending").into_owned(),
+                PillTone::Ochre,
+            )
         };
 
         let mut card = card_surface()
@@ -3740,7 +3819,7 @@ fn render_review_tab(
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink_muted))
-                        .child(format!("旧记忆：{}", old.title)),
+                        .child(t!("project.review_old_mem", title = old.title.as_str()).into_owned()),
                 )
                 .child(
                     div()
@@ -3761,7 +3840,7 @@ fn render_review_tab(
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().diff_add_fg))
-                        .child(format!("新结论：{}", item.title)),
+                        .child(t!("project.review_new_mem", title = item.title.as_str()).into_owned()),
                 )
                 .child(
                     div()
@@ -3794,7 +3873,7 @@ fn render_review_tab(
             actions = actions
                 .child(action_btn(
                     SharedString::from(format!("rv-rep-{mid}")),
-                    "采纳新结论并替代旧记忆",
+                    t!("project.review_replace").into_owned(),
                     BtnKind::Ok,
                     Some(IconName::Check),
                     true,
@@ -3805,7 +3884,7 @@ fn render_review_tab(
                 ))
                 .child(action_btn(
                     SharedString::from(format!("rv-merge-{mid}")),
-                    "合并保留两者",
+                    t!("project.review_merge").into_owned(),
                     BtnKind::Secondary,
                     Some(IconName::Layers),
                     true,
@@ -3816,7 +3895,7 @@ fn render_review_tab(
                 ))
                 .child(action_btn(
                     SharedString::from(format!("rv-keep-{mid}")),
-                    "保留旧记忆",
+                    t!("project.review_keep_old").into_owned(),
                     BtnKind::Ghost,
                     None,
                     true,
@@ -3836,9 +3915,9 @@ fn render_review_tab(
                 .child(action_btn(
                     SharedString::from(format!("rv-ok-{mid}")),
                     if is_stale {
-                        "确认仍有效（续期）"
+                        t!("project.review_renew").into_owned()
                     } else {
-                        "确认记住"
+                        t!("project.review_approve").into_owned()
                     },
                     BtnKind::Ok,
                     Some(IconName::Check),
@@ -3850,7 +3929,7 @@ fn render_review_tab(
                 ))
                 .child(action_btn(
                     SharedString::from(format!("rv-drop-{mid}")),
-                    "忽略",
+                    t!("project.native_dismiss").into_owned(),
                     BtnKind::Ghost,
                     Some(IconName::Trash),
                     true,
@@ -3865,7 +3944,7 @@ fn render_review_tab(
             let eid = item.source_event_id;
             actions = actions.child(action_btn(
                 SharedString::from(format!("rv-jump-{mid}")),
-                "核对原话出处",
+                t!("project.review_check_source").into_owned(),
                 BtnKind::Secondary,
                 Some(IconName::ArrowUpRight),
                 true,

@@ -1254,7 +1254,12 @@ pub fn discover_magpie_configs(home_override: Option<&Path>) -> Result<ExternalA
 
                         let item = AiConfigItem {
                             id: MAGPIE_GATEWAY_IMPORT_ID.to_string(),
-                            name: format!("Magpie 本地网关 ({display_addr})"),
+                            name: rust_i18n::t!(
+                                "ai_provider.magpie_local_gateway",
+                                locale = crate::i18n::core_locale_code(),
+                                addr = display_addr
+                            )
+                            .into_owned(),
                             is_default: false,
                             config: cfg,
                         };

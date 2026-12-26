@@ -30,8 +30,8 @@ use crate::theme::{
 };
 use crate::views::ai_settings::render_ai_models_card;
 use memory_core::{
-    AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeScope, OrganizeEngine, UpdateSource,
-    CURRENT_APP_VERSION,
+    parse_language_preference, AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeScope,
+    LanguagePreference, OrganizeEngine, UpdateSource, CURRENT_APP_VERSION,
 };
 
 fn settings_tab_index(tab: SettingsTab) -> usize {
@@ -75,14 +75,14 @@ pub fn render_settings_view(
                 .text_size(px(FONT_PAGE_TITLE))
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(pal().ink_focal))
-                .child("设置"),
+                .child(t!("settings_ui.title").into_owned()),
         )
         .child(spinner_action_btn(
             "st-sync-all",
             if app.is_syncing {
-                "同步中…"
+                t!("common.syncing").into_owned()
             } else {
-                "增量同步全部"
+                t!("settings_ui.sync_all").into_owned()
             },
             BtnKind::Primary,
             Some(IconName::RefreshCw),
@@ -110,10 +110,10 @@ pub fn render_settings_view(
             TabBar::new("st-category-tabs")
                 .segmented()
                 .selected_index(settings_tab_index(app.settings_tab))
-                .child(Tab::new().label("通用与外观"))
-                .child(Tab::new().label("AI 与自动整理"))
-                .child(Tab::new().label("来源与同步"))
-                .child(Tab::new().label("隐私、备份与卸载"))
+                .child(Tab::new().label(t!("settings_ui.tab_general").into_owned()))
+                .child(Tab::new().label(t!("settings_ui.tab_ai_auto").into_owned()))
+                .child(Tab::new().label(t!("settings_ui.tab_sources").into_owned()))
+                .child(Tab::new().label(t!("settings_ui.tab_privacy").into_owned()))
                 .on_click(cx.listener(|this, idx: &usize, _, cx| {
                     this.settings_tab = settings_tab_from_index(*idx);
                     this.settings_scroll_handle.scroll_to_top_of_item(0);
@@ -185,6 +185,7 @@ fn render_appearance_card(
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let pref = parse_theme_preference(&app.snapshot.config.ui.theme);
+    let lang_pref = parse_language_preference(&app.snapshot.config.ui.language);
     let minimize_to_tray = app.snapshot.config.ui.minimize_to_tray;
 
     card_surface()
@@ -201,16 +202,16 @@ fn render_appearance_card(
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink_focal))
-                        .child("外观与托盘"),
+                        .child(t!("settings_ui.appearance_title").into_owned()),
                 )
                 .child(
                     TabBar::new("st-theme-mode-tabs")
                         .segmented()
                         .selected_index(pref.index())
                         .flex_shrink_0()
-                        .child(Tab::new().label("跟随系统"))
-                        .child(Tab::new().label("浅色"))
-                        .child(Tab::new().label("深色"))
+                        .child(Tab::new().label(t!("settings_ui.theme_system").into_owned()))
+                        .child(Tab::new().label(t!("settings_ui.theme_light").into_owned()))
+                        .child(Tab::new().label(t!("settings_ui.theme_dark").into_owned()))
                         .on_click(cx.listener(|this, idx: &usize, window, cx| {
                             this.set_theme_preference(ThemePreference::from_index(*idx), window, cx);
                         })),
@@ -230,13 +231,46 @@ fn render_appearance_card(
                         .text_size(px(FONT_UI_SM))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(pal().ink))
-                        .child("关闭窗口时驻留托盘"),
+                        .child(t!("settings.appearance.lang_label").into_owned()),
+                )
+                .child(
+                    TabBar::new("st-language-mode-tabs")
+                        .segmented()
+                        .selected_index(lang_pref.index())
+                        .flex_shrink_0()
+                        .child(Tab::new().label(t!("settings.appearance.lang_system").into_owned()))
+                        .child(Tab::new().label("简体中文"))
+                        .child(Tab::new().label("English"))
+                        .on_click(cx.listener(|this, idx: &usize, window, cx| {
+                            this.set_language_preference(
+                                LanguagePreference::from_index(*idx),
+                                window,
+                                cx,
+                            );
+                        })),
+                ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(SPACE_3))
+                .pt(px(SPACE_WELL))
+                .border_t_1()
+                .border_color(rgb(pal().border_soft))
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SM))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(pal().ink))
+                        .child(t!("settings_ui.minimize_to_tray").into_owned()),
                 )
                 .child(
                     Switch::new("st-minimize-to-tray")
                         .checked(minimize_to_tray)
                         .color(Hsla::from(rgb(pal().ok_switch)))
-                        .accessibility_label("关闭窗口时驻留托盘")
+                        .accessibility_label(t!("settings_ui.minimize_to_tray").into_owned())
                         .on_change(cx.listener(|this, checked: &bool, _, cx| {
                             this.set_minimize_to_tray(*checked, cx);
                         })),
@@ -254,12 +288,21 @@ fn render_updates_card(
 
     let (badge_label, badge_tone) = match &app.update_state {
         UpdateUiState::Idle => (format!("v{CURRENT_APP_VERSION}"), PillTone::Neutral),
-        UpdateUiState::Checking => ("检查中…".to_string(), PillTone::Accent),
-        UpdateUiState::UpToDate => ("已是最新".to_string(), PillTone::Ok),
-        UpdateUiState::Available(info) => (format!("发现 v{}", info.version), PillTone::Ochre),
-        UpdateUiState::Downloading { info, .. } => (format!("下载 v{}…", info.version), PillTone::Accent),
-        UpdateUiState::ReadyToInstall { info, .. } => (format!("v{} 已就绪", info.version), PillTone::Ok),
-        UpdateUiState::Error(_) => ("检查失败".to_string(), PillTone::Rose),
+        UpdateUiState::Checking => (t!("settings_ui.upd_checking").into_owned(), PillTone::Accent),
+        UpdateUiState::UpToDate => (t!("settings_ui.upd_up_to_date").into_owned(), PillTone::Ok),
+        UpdateUiState::Available(info) => (
+            t!("settings_ui.upd_available", version = info.version.as_str()).into_owned(),
+            PillTone::Ochre,
+        ),
+        UpdateUiState::Downloading { info, .. } => (
+            t!("settings_ui.upd_downloading", version = info.version.as_str()).into_owned(),
+            PillTone::Accent,
+        ),
+        UpdateUiState::ReadyToInstall { info, .. } => (
+            t!("settings_ui.upd_ready", version = info.version.as_str()).into_owned(),
+            PillTone::Ok,
+        ),
+        UpdateUiState::Error(_) => (t!("settings_ui.upd_error").into_owned(), PillTone::Rose),
     };
 
     let mut card = card_surface()
@@ -284,7 +327,7 @@ fn render_updates_card(
                                         .text_size(px(FONT_CARD_TITLE))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(p.ink_focal))
-                                        .child("应用版本与更新"),
+                                        .child(t!("settings_ui.upd_title").into_owned()),
                                 )
                                 .child(pill(badge_label, badge_tone)),
                         )
@@ -297,7 +340,11 @@ fn render_updates_card(
                 )
                 .child(spinner_action_btn(
                     "st-update-check",
-                    if is_checking { "检查中…" } else { "检查更新" },
+                    if is_checking {
+                        t!("settings_ui.upd_checking").into_owned()
+                    } else {
+                        t!("settings_ui.upd_check_btn").into_owned()
+                    },
                     BtnKind::Secondary,
                     Some(IconName::RefreshCw),
                     true,
@@ -322,7 +369,7 @@ fn render_updates_card(
                         .text_size(px(FONT_UI_SM))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.ink))
-                        .child("更新源"),
+                        .child(t!("settings_ui.upd_source_label").into_owned()),
                 )
                 .child(
                     TabBar::new("st-update-source-tabs")
@@ -333,8 +380,8 @@ fn render_updates_card(
                             UpdateSource::Github => 2,
                         })
                         .flex_shrink_0()
-                        .child(Tab::new().label("自动（CNB 优先）"))
-                        .child(Tab::new().label("CNB 镜像"))
+                        .child(Tab::new().label(t!("settings_ui.upd_source_auto").into_owned()))
+                        .child(Tab::new().label(t!("settings_ui.upd_source_cnb").into_owned()))
                         .child(Tab::new().label("GitHub"))
                         .on_click(cx.listener(|this, idx: &usize, _, cx| {
                             let src = match *idx {
@@ -360,13 +407,13 @@ fn render_updates_card(
                         .text_size(px(FONT_UI_SM))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(p.ink))
-                        .child("启动时自动检查新版本"),
+                        .child(t!("settings_ui.upd_auto_check").into_owned()),
                 )
                 .child(
                     Switch::new("st-auto-check-updates")
                         .checked(auto_check)
                         .color(Hsla::from(rgb(p.ok_switch)))
-                        .accessibility_label("启动时自动检查新版本")
+                        .accessibility_label(t!("settings_ui.upd_auto_check").into_owned())
                         .on_change(cx.listener(|this, checked: &bool, _, cx| {
                             this.set_auto_check_updates(*checked, cx);
                         })),
@@ -376,7 +423,7 @@ fn render_updates_card(
     match &app.update_state {
         UpdateUiState::Available(info) => {
             let notes_preview = if info.notes.trim().is_empty() {
-                "暂无更新说明".to_string()
+                t!("settings_ui.upd_no_notes").into_owned()
             } else {
                 memory_core::truncate_chars(info.notes.trim(), 320)
             };
@@ -409,7 +456,13 @@ fn render_updates_card(
                                             .text_size(px(FONT_UI_SM))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(p.ink_focal))
-                                            .child(format!("发现新版本：{}", info.title)),
+                                            .child(
+                                                t!(
+                                                    "settings_ui.upd_found_title",
+                                                    title = info.title.as_str()
+                                                )
+                                                .into_owned(),
+                                            ),
                                     )
                                     .when(!info.source_label.is_empty(), |el| {
                                         el.child(pill(info.source_label.clone(), PillTone::Accent))
@@ -450,9 +503,9 @@ fn render_updates_card(
                                     .child(action_btn(
                                         "st-update-download",
                                         if has_asset {
-                                            "下载并校验更新"
+                                            t!("settings_ui.upd_download_btn").into_owned()
                                         } else {
-                                            "当前平台暂无安装包"
+                                            t!("settings_ui.upd_no_asset").into_owned()
                                         },
                                         BtnKind::Primary,
                                         Some(IconName::Download),
@@ -465,7 +518,7 @@ fn render_updates_card(
                                     .when(!url_open.is_empty(), |el| {
                                         el.child(action_btn(
                                             "st-update-open-gh",
-                                            "查看 Release",
+                                            t!("settings_ui.upd_view_release").into_owned(),
                                             BtnKind::Ghost,
                                             Some(IconName::ExternalLink),
                                             true,
@@ -478,7 +531,7 @@ fn render_updates_card(
                             )
                             .child(action_btn(
                                 "st-update-skip",
-                                "跳过此版本",
+                                t!("settings_ui.upd_skip_version").into_owned(),
                                 BtnKind::Ghost,
                                 None,
                                 true,
@@ -503,7 +556,7 @@ fn render_updates_card(
                         .round() as u32
                 )
             } else {
-                "下载中".to_string()
+                t!("settings_ui.upd_dl_in_progress").into_owned()
             };
             card = card.child(
                 v_flex()
@@ -523,16 +576,20 @@ fn render_updates_card(
                                     .text_size(px(FONT_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(p.ink))
-                                    .child(format!(
-                                        "正在下载 v{} · {} / {} ({pct})",
-                                        info.version,
-                                        format_bytes(progress.downloaded_bytes),
-                                        format_bytes(progress.total_bytes)
-                                    )),
+                                    .child(
+                                        t!(
+                                            "settings_ui.upd_dl_progress",
+                                            version = info.version.as_str(),
+                                            done = format_bytes(progress.downloaded_bytes),
+                                            total = format_bytes(progress.total_bytes),
+                                            pct = pct.as_str()
+                                        )
+                                        .into_owned(),
+                                    ),
                             )
                             .child(action_btn(
                                 "st-update-cancel-dl",
-                                "取消",
+                                t!("common.cancel").into_owned(),
                                 BtnKind::Ghost,
                                 None,
                                 true,
@@ -562,9 +619,9 @@ fn render_updates_card(
         UpdateUiState::ReadyToInstall { info, staged } => {
             let staged_apply = staged.clone();
             let sha_note = if staged.sha256_verified {
-                "SHA-256 校验已通过"
+                t!("settings_ui.upd_sha_ok")
             } else {
-                "已下载，待安装"
+                t!("settings_ui.upd_dl_done")
             };
             card = card.child(
                 h_flex()
@@ -583,11 +640,18 @@ fn render_updates_card(
                             .text_size(px(FONT_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.ok))
-                            .child(format!("v{} 已准备就绪 · {sha_note}", info.version)),
+                            .child(
+                                t!(
+                                    "settings_ui.upd_ready_line",
+                                    version = info.version.as_str(),
+                                    note = sha_note.as_ref()
+                                )
+                                .into_owned(),
+                            ),
                     )
                     .child(action_btn(
                         "st-update-install",
-                        "安装并重启",
+                        t!("settings_ui.upd_install_restart").into_owned(),
                         BtnKind::Ok,
                         Some(IconName::Check),
                         true,
@@ -665,7 +729,7 @@ fn auto_chip(
         .child(label.into())
 }
 
-fn auto_row_label(text: &'static str) -> Div {
+fn auto_row_label(text: impl Into<SharedString>) -> Div {
     div()
         .w(px(62.))
         .h(px(26.))
@@ -675,7 +739,7 @@ fn auto_row_label(text: &'static str) -> Div {
         .text_size(px(FONT_CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(pal().ink_2))
-        .child(text)
+        .child(text.into())
 }
 
 fn step_btn(
@@ -705,7 +769,7 @@ fn step_btn(
 #[allow(clippy::too_many_arguments)]
 fn cfg_stepper(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     value_text: String,
     cur: usize,
     min: usize,
@@ -729,7 +793,7 @@ fn cfg_stepper(
                 .truncate()
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(pal().ink_2))
-                .child(label),
+                .child(label.into()),
         )
         .child(
             h_flex()
@@ -807,20 +871,30 @@ fn render_auto_organize_card(
 
     let (routing_label, routing_tone) = if use_builtin_ui {
         if let Some(item) = resolved_builtin {
-            (format!("当前生效：内置 API · {}", item.name), PillTone::Ok)
+            (
+                t!("settings_ui.auto_routing_builtin_ok", name = item.name.as_str()).into_owned(),
+                PillTone::Ok,
+            )
         } else {
             (
-                "当前生效：内置 API（尚未就绪，请先配置模型）".to_string(),
+                t!("settings_ui.auto_routing_builtin_unready").into_owned(),
                 PillTone::Ochre,
             )
         }
     } else if let Some(ag) = preset_agent {
         (
-            format!("当前生效：本机 CLI · {}", agent_short_name(&ag.id)),
+            t!(
+                "settings_ui.auto_routing_cli_ok",
+                agent = agent_short_name(&ag.id)
+            )
+            .into_owned(),
             PillTone::Accent,
         )
     } else {
-        ("当前生效：本机 CLI（未检测到可用 Agent）".to_string(), PillTone::Ochre)
+        (
+            t!("settings_ui.auto_routing_cli_missing").into_owned(),
+            PillTone::Ochre,
+        )
     };
 
     // ---- Header: title + live routing pill + 3-way mode segmented control -------------
@@ -840,7 +914,7 @@ fn render_auto_organize_card(
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink_focal))
-                        .child("自动整理记忆"),
+                        .child(t!("settings_ui.auto_title").into_owned()),
                 )
                 .child(pill(routing_label, routing_tone)),
         )
@@ -849,9 +923,9 @@ fn render_auto_organize_card(
                 .segmented()
                 .selected_index(auto_mode_index(mode))
                 .flex_shrink_0()
-                .child(Tab::new().label("自动整理并生效"))
-                .child(Tab::new().label("仅提醒"))
-                .child(Tab::new().label("关闭"))
+                .child(Tab::new().label(t!("settings_ui.auto_mode_auto").into_owned()))
+                .child(Tab::new().label(t!("settings_ui.auto_mode_remind").into_owned()))
+                .child(Tab::new().label(t!("settings_ui.auto_mode_off").into_owned()))
                 .on_click(cx.listener(|this, idx: &usize, _, cx| {
                     this.set_auto_organize_mode(auto_mode_from_index(*idx), cx);
                 })),
@@ -875,17 +949,18 @@ fn render_auto_organize_card(
                     notice_banner(
                         IconName::TriangleAlert,
                         PillTone::Ochre,
-                        format!(
-                            "已暂停自动整理：{}",
-                            memory_core::truncate_chars(reason, 56)
-                        ),
+                        t!(
+                            "settings_ui.auto_paused",
+                            reason = memory_core::truncate_chars(reason, 56)
+                        )
+                        .into_owned(),
                     )
                     .flex_1()
                     .min_w_0(),
                 )
                 .child(action_btn(
                     "st-auto-resume",
-                    "恢复自动整理",
+                    t!("settings_ui.auto_resume").into_owned(),
                     BtnKind::Ochre,
                     None,
                     false,
@@ -902,13 +977,13 @@ fn render_auto_organize_card(
     let scope_control = h_flex()
         .items_center()
         .gap(px(8.))
-        .child(auto_row_label("范围"))
+        .child(auto_row_label(t!("settings_ui.auto_scope_label").into_owned()))
         .child(
             TabBar::new("st-auto-scope-tabs")
                 .segmented()
                 .selected_index(scope_idx)
-                .child(Tab::new().label("常用项目"))
-                .child(Tab::new().label("仅置顶项目"))
+                .child(Tab::new().label(t!("settings_ui.auto_scope_curated").into_owned()))
+                .child(Tab::new().label(t!("settings_ui.auto_scope_pinned").into_owned()))
                 .on_click(cx.listener(|this, idx: &usize, _, cx| {
                     let scope = if *idx == 1 {
                         AutoOrganizeScope::PinnedOnly
@@ -934,14 +1009,14 @@ fn render_auto_organize_card(
                         notice_banner(
                             IconName::Info,
                             PillTone::Ochre,
-                            "尚未配置就绪的内置模型",
+                            t!("settings_ui.auto_no_builtin").into_owned(),
                         )
                         .flex_1()
                         .min_w(px(220.)),
                     )
                     .child(action_btn(
                         "st-auto-goto-ai",
-                        "前往上方配置模型",
+                        t!("settings_ui.auto_goto_ai").into_owned(),
                         BtnKind::Primary,
                         Some(IconName::Plus),
                         true,
@@ -958,15 +1033,19 @@ fn render_auto_organize_card(
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             let default_label = match ready_default {
-                Some(def) => format!("跟随默认（{}）", def.name),
-                None => "跟随默认".to_string(),
+                Some(def) => t!(
+                    "settings_ui.auto_follow_default_name",
+                    name = def.name.as_str()
+                )
+                .into_owned(),
+                None => t!("settings_ui.auto_follow_default").into_owned(),
             };
             if let Some(pin_id) = selected_ai_id {
                 if ready_default.map(|d| d.id.as_str()) != Some(pin_id) {
                     if let Some(pinned_item) = app_cfg.resolve_ai_config(Some(pin_id)) {
                         let def_name = ready_default
-                            .map(|d| d.name.as_str())
-                            .unwrap_or("默认配置");
+                            .map(|d| d.name.clone())
+                            .unwrap_or_else(|| t!("settings_ui.auto_default_cfg").into_owned());
                         controls = controls.child(
                             h_flex()
                                 .w_full()
@@ -978,17 +1057,19 @@ fn render_auto_organize_card(
                                     notice_banner(
                                         IconName::Info,
                                         PillTone::Ochre,
-                                        format!(
-                                            "当前独立指定了「{}」，未跟随默认模型「{}」",
-                                            pinned_item.name, def_name
-                                        ),
+                                        t!(
+                                            "settings_ui.auto_pinned_warn",
+                                            pinned = pinned_item.name.as_str(),
+                                            default = def_name.as_str()
+                                        )
+                                        .into_owned(),
                                     )
                                     .flex_1()
                                     .min_w(px(220.)),
                                 )
                                 .child(action_btn(
                                     "st-auto-follow-default",
-                                    "改回跟随默认",
+                                    t!("settings_ui.auto_reset_default").into_owned(),
                                     BtnKind::Ochre,
                                     None,
                                     true,
@@ -1104,7 +1185,7 @@ fn render_auto_organize_card(
                     .w_full()
                     .items_start()
                     .gap(px(SPACE_2))
-                    .child(auto_row_label("内置模型"))
+                    .child(auto_row_label(t!("settings_ui.auto_builtin_model").into_owned()))
                     .child(profile_row),
             );
         }
@@ -1113,7 +1194,7 @@ fn render_auto_organize_card(
         let mut agent_row = h_flex().flex_1().min_w_0().items_center().gap(px(SPACE_2)).flex_wrap();
         agent_row = agent_row.child(auto_chip(
             "st-auto-agent-auto",
-            "自动选可用",
+            t!("settings_ui.auto_agent_auto").into_owned(),
             cur_agent.is_none(),
             false,
             cx.listener(|this, _, _, cx| {
@@ -1141,7 +1222,7 @@ fn render_auto_organize_card(
         let mut model_row = h_flex().flex_1().min_w_0().items_center().gap(px(SPACE_2)).flex_wrap();
         model_row = model_row.child(auto_chip(
             "st-auto-model-default",
-            "默认高质量",
+            t!("settings_ui.auto_model_default").into_owned(),
             cur_model.is_none(),
             false,
             cx.listener(|this, _, window, cx| {
@@ -1167,7 +1248,7 @@ fn render_auto_organize_card(
                 Input::new(&app.auto_model_input)
                     .h(px(26.))
                     .cleanable(true)
-                    .aria_label("自定义模型名称"),
+                    .aria_label(t!("settings_ui.auto_custom_model_aria").into_owned()),
             ),
         );
 
@@ -1186,14 +1267,14 @@ fn render_auto_organize_card(
                 h_flex()
                     .items_center()
                     .gap(px(SPACE_2))
-                    .child(auto_row_label("思考强度"))
+                    .child(auto_row_label(t!("settings_ui.auto_effort_label").into_owned()))
                     .child(
                         TabBar::new("st-auto-effort-tabs")
                             .segmented()
                             .selected_index(effort_idx)
-                            .child(Tab::new().label("低"))
-                            .child(Tab::new().label("中"))
-                            .child(Tab::new().label("高"))
+                            .child(Tab::new().label(t!("effort.low").into_owned()))
+                            .child(Tab::new().label(t!("effort.medium").into_owned()))
+                            .child(Tab::new().label(t!("effort.high").into_owned()))
                             .on_click(cx.listener(|this, idx: &usize, _, cx| {
                                 let e = match *idx {
                                     0 => "low",
@@ -1212,7 +1293,7 @@ fn render_auto_organize_card(
                     .w_full()
                     .items_start()
                     .gap(px(SPACE_2))
-                    .child(auto_row_label("后台 Agent"))
+                    .child(auto_row_label(t!("settings_ui.auto_bg_agent").into_owned()))
                     .child(agent_row),
             )
             .child(
@@ -1220,7 +1301,7 @@ fn render_auto_organize_card(
                     .w_full()
                     .items_start()
                     .gap(px(SPACE_2))
-                    .child(auto_row_label("模型"))
+                    .child(auto_row_label(t!("settings_ui.auto_model_label").into_owned()))
                     .child(model_row),
             )
             .child(effort_scope_row);
@@ -1269,7 +1350,7 @@ fn render_auto_organize_card(
                         .text_size(px(FONT_UI_SM))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(pal().ink_2))
-                        .child("触发阈值与每日上限"),
+                        .child(t!("settings_ui.auto_adv_toggle").into_owned()),
                 ),
         )
         .child(
@@ -1293,7 +1374,7 @@ fn render_auto_organize_card(
                 .flex_wrap()
                 .child(cfg_stepper(
                     "st-auto-ev",
-                    "新对话条数 ≥",
+                    t!("settings_ui.auto_ev_label").into_owned(),
                     cfg.min_new_events.to_string(),
                     cfg.min_new_events,
                     1,
@@ -1304,7 +1385,7 @@ fn render_auto_organize_card(
                 ))
                 .child(cfg_stepper(
                     "st-auto-ss",
-                    "会话数 ≥",
+                    t!("settings_ui.auto_ss_label").into_owned(),
                     cfg.min_new_sessions.to_string(),
                     cfg.min_new_sessions,
                     1,
@@ -1315,7 +1396,7 @@ fn render_auto_organize_card(
                 ))
                 .child(cfg_stepper(
                     "st-auto-nm",
-                    "原生记忆 ≥",
+                    t!("settings_ui.auto_nm_label").into_owned(),
                     cfg.min_new_native_memories.to_string(),
                     cfg.min_new_native_memories,
                     1,
@@ -1326,7 +1407,7 @@ fn render_auto_organize_card(
                 ))
                 .child(cfg_stepper(
                     "st-auto-idle",
-                    "空闲（分钟）",
+                    t!("settings_ui.auto_idle_label").into_owned(),
                     cfg.idle_minutes.to_string(),
                     cfg.idle_minutes as usize,
                     1,
@@ -1337,7 +1418,7 @@ fn render_auto_organize_card(
                 ))
                 .child(cfg_stepper(
                     "st-auto-cd",
-                    "冷却（小时）",
+                    t!("settings_ui.auto_cd_label").into_owned(),
                     cfg.cooldown_hours.to_string(),
                     cfg.cooldown_hours as usize,
                     1,
@@ -1348,7 +1429,7 @@ fn render_auto_organize_card(
                 ))
                 .child(cfg_stepper(
                     "st-auto-runs",
-                    "每日次数",
+                    t!("settings_ui.auto_runs_label").into_owned(),
                     cfg.max_runs_per_day.to_string(),
                     cfg.max_runs_per_day,
                     1,
@@ -1359,7 +1440,7 @@ fn render_auto_organize_card(
                 ))
                 .child(cfg_stepper(
                     "st-auto-tok",
-                    "每日 token",
+                    t!("settings_ui.auto_tok_label").into_owned(),
                     format_tokens_k(cfg.max_daily_input_tokens as i64),
                     cfg.max_daily_input_tokens,
                     10_000,
@@ -1380,7 +1461,7 @@ fn render_auto_organize_card(
                             div()
                                 .text_size(px(FONT_CAPTION))
                                 .text_color(rgb(pal().ink_2))
-                                .child("今日用量"),
+                                .child(t!("settings_ui.auto_today_usage").into_owned()),
                         )
                         .child(
                             div()
@@ -1428,7 +1509,7 @@ fn render_auto_organize_card(
                     .text_size(px(FONT_UI_SM))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(pal().ink_2))
-                    .child("最近自动整理记录"),
+                    .child(t!("settings_ui.auto_recent_title").into_owned()),
             )
             .child(
                 div()
@@ -1447,7 +1528,7 @@ fn render_auto_organize_card(
                 .bg(rgb(pal().bg_soft))
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(pal().ink_muted))
-                .child("暂无整理记录"),
+                .child(t!("settings_ui.auto_recent_empty").into_owned()),
         );
     }
     for run in runs {
@@ -1464,12 +1545,16 @@ fn render_auto_organize_card(
         } else {
             organize_run_summary(run)
         };
-        let trigger_prefix = if run.trigger == "auto" { "" } else { "手动 · " };
+        let trigger_prefix = if run.trigger == "auto" {
+            String::new()
+        } else {
+            t!("settings_ui.auto_manual_prefix").into_owned()
+        };
 
         let action_slot: AnyElement = if can_rollback {
             action_btn(
                 SharedString::from(format!("st-auto-rb-{rid}")),
-                "撤回简报",
+                t!("settings_ui.auto_undo_brief").into_owned(),
                 BtnKind::Secondary,
                 None,
                 true,
@@ -1482,7 +1567,7 @@ fn render_auto_organize_card(
         } else if is_retryable {
             action_btn(
                 SharedString::from(format!("st-auto-retry-{rid}")),
-                "重试",
+                t!("common.retry").into_owned(),
                 BtnKind::Secondary,
                 Some(IconName::RefreshCw),
                 true,
@@ -1493,7 +1578,7 @@ fn render_auto_organize_card(
             )
             .into_any_element()
         } else if rolled_back {
-            pill("已撤回", PillTone::Neutral).into_any_element()
+            pill(t!("settings_ui.auto_undone").into_owned(), PillTone::Neutral).into_any_element()
         } else {
             div().into_any_element()
         };
@@ -1586,17 +1671,17 @@ fn render_auto_organize_card(
         .filter(|c| c.eligible)
         .count();
     let status_text = if app.is_demo_mode {
-        "演示模式".to_string()
+        t!("settings_ui.auto_status_demo").into_owned()
     } else if running {
-        "整理进行中…".to_string()
+        t!("settings_ui.auto_status_running").into_owned()
     } else {
         match mode {
-            AutoOrganizeMode::Off => "已关闭".to_string(),
-            AutoOrganizeMode::Remind => "仅提醒".to_string(),
+            AutoOrganizeMode::Off => t!("settings_ui.auto_status_off").into_owned(),
+            AutoOrganizeMode::Remind => t!("settings_ui.auto_status_remind").into_owned(),
             AutoOrganizeMode::Auto if eligible_cnt > 0 => {
-                format!("{eligible_cnt} 个项目待整理")
+                t!("settings_ui.auto_status_eligible", count = eligible_cnt).into_owned()
             }
-            AutoOrganizeMode::Auto => "自动待命".to_string(),
+            AutoOrganizeMode::Auto => t!("settings_ui.auto_status_standby").into_owned(),
         }
     };
     card = card.child(
@@ -1615,7 +1700,11 @@ fn render_auto_organize_card(
             )
             .child(spinner_action_btn(
                 "st-auto-trial",
-                if running { "整理中…" } else { "立即试跑" },
+                if running {
+                    t!("settings_ui.auto_btn_running").into_owned()
+                } else {
+                    t!("settings_ui.auto_btn_trial").into_owned()
+                },
                 BtnKind::Secondary,
                 Some(IconName::Sparkles),
                 true,
@@ -1661,7 +1750,7 @@ fn render_adapters_card(
                 .p(px(SPACE_2))
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(pal().ink_muted))
-                .child("暂未检测到本机已安装的 Agent 会话目录。"),
+                .child(t!("settings_ui.src_none_detected").into_owned()),
         );
     } else {
         let mut row = h_flex().w_full().gap(px(SPACE_WELL));
@@ -1701,15 +1790,22 @@ fn render_adapters_card(
                                         .font_family(MONO_FONT)
                                         .text_size(px(FONT_MONO_META))
                                         .text_color(rgb(pal().ink_muted))
-                                        .child(format!("{sess_cnt} 会话 / {ev_cnt} 条")),
+                                        .child(
+                                            t!(
+                                                "settings_ui.src_count_meta",
+                                                sessions = sess_cnt,
+                                                events = ev_cnt
+                                            )
+                                            .into_owned(),
+                                        ),
                                 ),
                         )
                         .child(spinner_action_btn(
                             SharedString::from(format!("st-rescan-{src_id}")),
                             if app.syncing_source.as_deref() == Some(src_id.as_str()) {
-                                "扫描中…"
+                                t!("settings_ui.src_scanning").into_owned()
                             } else {
-                                "重扫"
+                                t!("settings_ui.src_rescan").into_owned()
                             },
                             BtnKind::Secondary,
                             None,
@@ -1766,7 +1862,10 @@ fn render_adapters_card(
                 div()
                     .text_size(px(FONT_CAPTION))
                     .text_color(rgb(pal().ink_muted))
-                    .child(format!("未检出来源（{}）", missing_agents.len())),
+                    .child(
+                        t!("settings_ui.src_missing_toggle", count = missing_agents.len())
+                            .into_owned(),
+                    ),
             );
         Collapsible::new()
             .w_full()
@@ -1798,7 +1897,7 @@ fn render_adapters_card(
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink))
-                        .child("本地来源"),
+                        .child(t!("settings_ui.src_local_title").into_owned()),
                 )
                 .child(
                     h_flex()
@@ -1808,7 +1907,7 @@ fn render_adapters_card(
                             Switch::new("st-watch-switch")
                                 .checked(app.snapshot.config.watch_enabled)
                                 .color(Hsla::from(rgb(pal().ok_switch)))
-                                .accessibility_label("文件监听")
+                                .accessibility_label(t!("settings_ui.src_watch_label").into_owned())
                                 .on_change(cx.listener(|this, val: &bool, _, cx| {
                                     this.set_watch_enabled(*val, cx);
                                 })),
@@ -1817,7 +1916,7 @@ fn render_adapters_card(
                             div()
                                 .text_size(px(FONT_UI_SM))
                                 .text_color(rgb(pal().ink_2))
-                                .child("文件监听"),
+                                .child(t!("settings_ui.src_watch_label").into_owned()),
                         ),
                 ),
         )
@@ -1868,11 +1967,14 @@ fn render_custom_source_card(
                                 .font_family(MONO_FONT)
                                 .text_size(px(FONT_MONO_META))
                                 .text_color(rgb(pal().ink_muted))
-                                .child(format!("{} 条", rs.event_count)),
+                                .child(
+                                    t!("settings_ui.src_custom_events", count = rs.event_count)
+                                        .into_owned(),
+                                ),
                         )
                         .child(action_btn(
                             SharedString::from(format!("rs-del-{rid}")),
-                            "移除",
+                            t!("settings_ui.src_remove").into_owned(),
                             BtnKind::Ghost,
                             Some(IconName::Trash),
                             true,
@@ -1892,7 +1994,7 @@ fn render_custom_source_card(
                 .text_size(px(FONT_CARD_TITLE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(pal().ink))
-                .child("导入自定义对话来源"),
+                .child(t!("settings_ui.src_custom_title").into_owned()),
         )
         .child(
             h_flex()
@@ -1903,7 +2005,7 @@ fn render_custom_source_card(
                     div().w(px(196.)).child(
                         Input::new(&app.custom_source_name_input)
                             .h(px(30.))
-                            .aria_label("来源名称"),
+                            .aria_label(t!("settings_ui.src_custom_name_aria").into_owned()),
                     ),
                 )
                 .child(
@@ -1911,12 +2013,12 @@ fn render_custom_source_card(
                         Input::new(&app.custom_source_path_input)
                             .h(px(30.))
                             .cleanable(true)
-                            .aria_label("文件或目录路径"),
+                            .aria_label(t!("settings_ui.src_custom_path_aria").into_owned()),
                     ),
                 )
                 .child(action_btn(
                     "st-import-custom",
-                    "登记并导入",
+                    t!("settings_ui.src_custom_import_btn").into_owned(),
                     BtnKind::Secondary,
                     Some(IconName::Upload),
                     false,
@@ -1942,7 +2044,7 @@ fn render_privacy_card(
                 .text_size(px(FONT_CARD_TITLE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(pal().ink))
-                .child("采集与隐私"),
+                .child(t!("settings_ui.priv_title").into_owned()),
         )
         .child(
             h_flex()
@@ -1957,20 +2059,20 @@ fn render_privacy_card(
                             div()
                                 .text_size(px(FONT_UI_SM))
                                 .text_color(rgb(pal().ink_2))
-                                .child("暂停采集"),
+                                .child(t!("settings_ui.priv_pause_label").into_owned()),
                         )
                         .child(
                             div()
                                 .text_size(px(FONT_CAPTION))
                                 .text_color(rgb(pal().ink_muted))
-                                .child("暂停文件监听、增量同步与后台整理"),
+                                .child(t!("settings_ui.priv_pause_desc").into_owned()),
                         ),
                 )
                 .child(
                     Switch::new("st-privacy-pause")
                         .checked(app.snapshot.config.privacy_paused)
                         .color(Hsla::from(rgb(pal().ok_switch)))
-                        .accessibility_label("暂停采集")
+                        .accessibility_label(t!("settings_ui.priv_pause_label").into_owned())
                         .on_change(cx.listener(|this, val: &bool, _, cx| {
                             this.set_privacy_paused(*val, cx);
                         })),
@@ -1988,9 +2090,9 @@ fn render_privacy_card(
                     div()
                         .text_size(px(FONT_UI_SM))
                         .text_color(rgb(pal().ink_2))
-                        .child("密钥自动脱敏"),
+                        .child(t!("settings_ui.priv_redact_label").into_owned()),
                 )
-                .child(pill("已开启", PillTone::Ok)),
+                .child(pill(t!("settings_ui.priv_redact_on").into_owned(), PillTone::Ok)),
         )
 }
 
@@ -2010,14 +2112,14 @@ fn render_backup_card(
                 .text_size(px(FONT_CARD_TITLE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(pal().ink))
-                .child("本地数据与备份"),
+                .child(t!("settings_ui.bak_title").into_owned()),
         )
         .child(
             div()
                 .text_size(px(FONT_CAPTION))
                 .line_height(px(17.))
                 .text_color(rgb(pal().ink_muted))
-                .child(format!("本地存储 · {db_size}")),
+                .child(t!("settings_ui.bak_storage_meta", size = db_size.as_str()).into_owned()),
         )
         .child(
             div()
@@ -2037,7 +2139,7 @@ fn render_backup_card(
                 .flex_wrap()
                 .child(action_btn(
                     "st-backup-db",
-                    "创建快照备份",
+                    t!("settings_ui.bak_create").into_owned(),
                     BtnKind::Secondary,
                     Some(IconName::ShieldCheck),
                     true,
@@ -2048,7 +2150,7 @@ fn render_backup_card(
                 ))
                 .child(action_btn(
                     "st-export-json",
-                    "导出 JSON 快照",
+                    t!("settings_ui.bak_export_json").into_owned(),
                     BtnKind::Secondary,
                     Some(IconName::Download),
                     true,
@@ -2103,7 +2205,7 @@ fn render_uninstall_section(
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink_focal))
-                        .child("卸载 Memory Recall"),
+                        .child(t!("settings_ui.uninst_title").into_owned()),
                 )
                 .child(
                     div()
@@ -2173,7 +2275,10 @@ fn render_uninstall_section(
                                 .text_size(px(FONT_UI_SM))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(pal().ink))
-                                .child(format!("{agent_cnt} 个 Agent 的接入项")),
+                                .child(
+                                    t!("settings_ui.uninst_agents_row", count = agent_cnt)
+                                        .into_owned(),
+                                ),
                         ),
                 )
                 .child(agent_chips),
@@ -2276,14 +2381,14 @@ fn render_uninstall_section(
                             div()
                                 .text_size(px(FONT_UI_SM))
                                 .text_color(rgb(pal().ink))
-                                .child("Agent 接入项（MCP / Skill / Hooks）"),
+                                .child(t!("settings_ui.uninst_agents_empty").into_owned()),
                         ),
                 )
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
-                        .child("未检测到"),
+                        .child(t!("settings_ui.uninst_not_detected").into_owned()),
                 ),
         );
     }
@@ -2294,7 +2399,7 @@ fn render_uninstall_section(
             .text_size(px(FONT_CAPTION))
             .text_color(rgb(pal().ink_muted))
             .flex_shrink_0()
-            .child("未检测到")
+            .child(t!("settings_ui.uninst_not_detected").into_owned())
             .into_any_element()
     } else {
         let mut col = v_flex().flex_1().min_w_0().items_end().gap(px(SPACE_1));
@@ -2332,7 +2437,7 @@ fn render_uninstall_section(
                     div()
                         .text_size(px(FONT_UI_SM))
                         .text_color(rgb(pal().ink))
-                        .child("PATH 中的 mrecall 命令行工具"),
+                        .child(t!("settings_ui.uninst_cli_row").into_owned()),
                 ),
         )
         .child(cli_right);
@@ -2357,7 +2462,7 @@ fn render_uninstall_section(
                     div()
                         .text_size(px(FONT_UI_SM))
                         .text_color(rgb(pal().ink))
-                        .child("后台实时监听（Watch）"),
+                        .child(t!("settings_ui.uninst_watch_row").into_owned()),
                 ),
         )
         .child(
@@ -2366,9 +2471,9 @@ fn render_uninstall_section(
                 .text_color(rgb(if watch_active { pal().ink_2 } else { pal().ink_muted }))
                 .flex_shrink_0()
                 .child(if watch_active {
-                    "实时监听将会停止"
+                    t!("settings_ui.uninst_watch_will_stop").into_owned()
                 } else {
-                    "未开启"
+                    t!("settings_ui.uninst_watch_off").into_owned()
                 }),
         );
 
@@ -2386,7 +2491,7 @@ fn render_uninstall_section(
         .child(
             Checkbox::new("uninst-purge-chk")
                 .checked(app.uninstall_purge_data)
-                .label("同时删除本地数据目录（~/.memory-recall）")
+                .label(t!("settings_ui.uninst_purge_label").into_owned())
                 .on_change(cx.listener(|this, val: &bool, _, cx| {
                     this.uninstall_purge_data = *val;
                     cx.notify();
@@ -2402,18 +2507,18 @@ fn render_uninstall_section(
                     pal().ink_muted
                 }))
                 .child(if data_size > 0 {
-                    format!("数据库 {}", format_bytes(data_size))
+                    t!("settings_ui.uninst_db_size", size = format_bytes(data_size)).into_owned()
                 } else {
-                    "默认保留".to_string()
+                    t!("settings_ui.uninst_keep_default").into_owned()
                 }),
         );
 
     let reassurance = if app.uninstall_purge_data {
-        "将永久删除本地数据库、配置与备份，无法撤销；各 Agent 原始历史不受影响。"
+        t!("settings_ui.uninst_warn_purge").into_owned()
     } else if watch_active {
-        "本地数据与各 Agent 原始历史默认保留；实时监听将会停止。"
+        t!("settings_ui.uninst_warn_stop").into_owned()
     } else {
-        "本地数据与各 Agent 原始历史默认保留。"
+        t!("settings_ui.uninst_warn_keep").into_owned()
     };
 
     let footer = h_flex()
@@ -2441,7 +2546,11 @@ fn render_uninstall_section(
         )
         .child(spinner_action_btn(
             "uninst-cta",
-            if app.is_uninstalling { "卸载中…" } else { "卸载" },
+            if app.is_uninstalling {
+                t!("settings_ui.uninst_busy").into_owned()
+            } else {
+                t!("settings_ui.uninst_btn").into_owned()
+            },
             BtnKind::DangerSolid,
             Some(IconName::Trash),
             false,

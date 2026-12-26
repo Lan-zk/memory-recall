@@ -72,10 +72,10 @@ pub fn load_tray_snapshot(home: &MemoryHome) -> TrayStateSnapshot {
 
     let Ok(db) = MemoryDb::open_home(home) else {
         return TrayStateSnapshot {
-            ready_label: "等待本地库".to_string(),
+            ready_label: t!("tray.waiting_db").into_owned(),
             wired_cnt,
             detected_cnt,
-            latest_event_line: "无法打开本地 memory.db".to_string(),
+            latest_event_line: t!("tray.open_db_failed").into_owned(),
             ..Default::default()
         };
     };
@@ -118,9 +118,14 @@ pub fn load_tray_snapshot(home: &MemoryHome) -> TrayStateSnapshot {
         }
     } else if telemetry.total_calls_7d > 0 {
         let rate_str = hit_rate.map(|r| format!(" ({r}%)")).unwrap_or_default();
-        format!("7 日 {} 命中{rate_str}", telemetry.total_hits_7d)
+        t!(
+            "tray.hits_7d_rate",
+            hits = telemetry.total_hits_7d,
+            rate = rate_str.as_str()
+        )
+        .into_owned()
     } else {
-        "等待首次缓存读取".to_string()
+        t!("tray.waiting_first_read").into_owned()
     };
 
     let sessions = db
@@ -135,13 +140,13 @@ pub fn load_tray_snapshot(home: &MemoryHome) -> TrayStateSnapshot {
         .map(|s| TraySessionSummary {
             id: s.session_id,
             title: if s.title.trim().is_empty() {
-                "未命名会话".to_string()
+                t!("tray.untitled_session").into_owned()
             } else {
                 s.title
             },
             agent: s.source,
             project: if s.project.trim().is_empty() {
-                "全局".to_string()
+                t!("common.global").into_owned()
             } else {
                 s.project
             },
@@ -151,7 +156,7 @@ pub fn load_tray_snapshot(home: &MemoryHome) -> TrayStateSnapshot {
         .collect();
 
     TrayStateSnapshot {
-        ready_label: ready_label.to_string(),
+        ready_label,
         ready_ok: has_connected && has_populated,
         hits_7d: telemetry.total_hits_7d,
         hit_rate_pct: hit_rate,
@@ -167,7 +172,7 @@ pub fn build_tray_handoff_pack(home: &MemoryHome, session_id: &str) -> anyhow::R
     let db = MemoryDb::open_home(home)?;
     let detail = db
         .get_session_detail(session_id, 40)?
-        .ok_or_else(|| anyhow::anyhow!("未找到会话记录"))?;
+        .ok_or_else(|| anyhow::anyhow!("{}", t!("tray.session_not_found")))?;
     let recent_event_ids: Vec<i64> = detail
         .events
         .iter()
@@ -193,7 +198,7 @@ pub fn build_tray_handoff_pack(home: &MemoryHome, session_id: &str) -> anyhow::R
             session_ids: vec![session_id.to_string()],
             event_ids: recent_event_ids,
             memory_ids: Vec::new(),
-            next_steps: Some("请基于以上项目热缓存与最近上下文继续推进。".to_string()),
+            next_steps: Some(t!("tray.default_next_steps").into_owned()),
             include_open_questions: true,
         },
     )?;
@@ -216,6 +221,10 @@ fn should_disable_os_tray(is_demo_mode: bool) -> bool {
 struct OsTrayState {
     tray_icon: tray_icon::TrayIcon,
     status_item: tray_icon::menu::MenuItem,
+    open_capsule_item: tray_icon::menu::MenuItem,
+    show_main_item: tray_icon::menu::MenuItem,
+    sync_item: tray_icon::menu::MenuItem,
+    quit_item: tray_icon::menu::MenuItem,
     id_open_capsule: tray_icon::menu::MenuId,
     id_show_main: tray_icon::menu::MenuId,
     id_sync: tray_icon::menu::MenuId,
@@ -271,10 +280,10 @@ impl TrayAppController {
         let menu = tray_icon::menu::Menu::new();
         let status_label = format_status_line(&snap);
         let status_item = tray_icon::menu::MenuItem::new(status_label, false, None);
-        let open_capsule = tray_icon::menu::MenuItem::new("打开实时微胶囊", true, None);
-        let show_main = tray_icon::menu::MenuItem::new("显示主窗口", true, None);
-        let sync_now = tray_icon::menu::MenuItem::new("立即同步所有来源", true, None);
-        let quit_item = tray_icon::menu::MenuItem::new("退出 Memory Recall", true, None);
+        let open_capsule = tray_icon::menu::MenuItem::new(t!("tray.menu_open_capsule").as_ref(), true, None);
+        let show_main = tray_icon::menu::MenuItem::new(t!("tray.menu_show_main").as_ref(), true, None);
+        let sync_now = tray_icon::menu::MenuItem::new(t!("tray.menu_sync_now").as_ref(), true, None);
+        let quit_item = tray_icon::menu::MenuItem::new(t!("tray.menu_quit").as_ref(), true, None);
 
         let _ = menu.append(&status_item);
         let _ = menu.append(&tray_icon::menu::PredefinedMenuItem::separator());
@@ -322,9 +331,26 @@ impl TrayAppController {
                 id_show_main: show_main.id().clone(),
                 id_sync: sync_now.id().clone(),
                 id_quit: quit_item.id().clone(),
+                open_capsule_item: open_capsule,
+                show_main_item: show_main,
+                sync_item: sync_now,
+                quit_item,
                 session_menu_ids,
             });
         }
+    }
+
+    pub fn refresh_locale(&self) {
+        let snap = load_tray_snapshot(&self.home);
+        if let Some(ref os) = *self.os_tray.borrow() {
+            os.open_capsule_item
+                .set_text(t!("tray.menu_open_capsule").as_ref());
+            os.show_main_item
+                .set_text(t!("tray.menu_show_main").as_ref());
+            os.sync_item.set_text(t!("tray.menu_sync_now").as_ref());
+            os.quit_item.set_text(t!("tray.menu_quit").as_ref());
+        }
+        self.apply_snapshot_to_os_tray(snap);
     }
 
     pub fn apply_snapshot_to_os_tray(&self, snap: TrayStateSnapshot) {
@@ -354,10 +380,15 @@ fn format_status_line(snap: &TrayStateSnapshot) -> String {
         .hit_rate_pct
         .map(|r| format!(" ({r}%)"))
         .unwrap_or_default();
-    format!(
-        "{} · {} 命中{rate} · 已接 {}/{}",
-        snap.ready_label, snap.hits_7d, snap.wired_cnt, snap.detected_cnt
+    t!(
+        "tray.status_line",
+        ready = snap.ready_label.as_str(),
+        hits = snap.hits_7d,
+        rate = rate.as_str(),
+        wired = snap.wired_cnt,
+        detected = snap.detected_cnt
     )
+    .into_owned()
 }
 
 fn format_tooltip(snap: &TrayStateSnapshot) -> String {
@@ -420,7 +451,7 @@ pub fn trigger_tray_sync(cx: &mut App) {
     if let Some(ent) = cap_ent_start {
         let _ = ent.update(cx, |v, cx| {
             v.snap.is_syncing = true;
-            v.feedback = Some("正在同步本地来源…".to_string());
+            v.feedback = Some(t!("tray.syncing_feedback").into_owned());
             cx.notify();
         });
     }
@@ -448,9 +479,9 @@ pub fn trigger_tray_sync(cx: &mut App) {
             .await;
         let _ = cx.update(|cx| {
             let msg = match res {
-                Ok(n) if n > 0 => format!("已同步 +{n} 条新事件"),
-                Ok(_) => "同步完成，暂无新事件".to_string(),
-                Err(e) => format!("同步失败：{}", truncate_chars(&e.to_string(), 24)),
+                Ok(n) if n > 0 => t!("tray.synced_inserted", count = n).into_owned(),
+                Ok(_) => t!("tray.synced_none").into_owned(),
+                Err(e) => t!("tray.sync_failed", error = truncate_chars(&e.to_string(), 24)).into_owned(),
             };
             let (cap_ent, main_ent) = if let Some(ctrl) = cx.try_global::<TrayAppController>() {
                 ctrl.apply_snapshot_to_os_tray(snap.clone());
@@ -852,10 +883,13 @@ impl TrayCapsuleView {
             Ok(md) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(md));
                 self.copied_sid = Some(sid);
-                self.feedback = Some("已复制交接包（含 L0 + 最近 6 轮）".to_string());
+                self.feedback = Some(t!("tray.copied_handoff").into_owned());
             }
             Err(e) => {
-                self.feedback = Some(format!("生成交接包失败：{}", truncate_chars(&e.to_string(), 24)));
+                self.feedback = Some(
+                    t!("tray.handoff_failed", error = truncate_chars(&e.to_string(), 24))
+                        .into_owned(),
+                );
             }
         }
         cx.notify();
@@ -889,7 +923,12 @@ impl Render for TrayCapsuleView {
                             .child("Memory Recall"),
                     )
                     .child(pill(
-                        format!("已接 {}/{}", self.snap.wired_cnt, self.snap.detected_cnt),
+                        t!(
+                            "tray.wired_badge",
+                            wired = self.snap.wired_cnt,
+                            detected = self.snap.detected_cnt
+                        )
+                        .into_owned(),
                         ready_tone,
                     )),
             )
@@ -900,7 +939,7 @@ impl Render for TrayCapsuleView {
                     .flex_shrink_0()
                     .child(action_btn(
                         "cap-open-main",
-                        "展开主窗",
+                        t!("tray.open_main").into_owned(),
                         BtnKind::Secondary,
                         Some(IconName::ArrowUpRight),
                         true,
@@ -913,7 +952,7 @@ impl Render for TrayCapsuleView {
                     .child(
                         div()
                             .id("cap-close")
-                            .aria_label("收起微胶囊")
+                            .aria_label(t!("tray.close_capsule").into_owned())
                             .size(px(26.))
                             .rounded(px(6.))
                             .flex()
@@ -971,14 +1010,19 @@ impl Render for TrayCapsuleView {
                                     .text_size(px(FONT_MONO_META))
                                     .text_color(rgb(p.ink_muted))
                                     .child(match self.snap.hit_rate_pct {
-                                        Some(r) => format!(
-                                            "{} · 7 日 {} 命中 ({r}%)",
-                                            self.snap.ready_label, self.snap.hits_7d
-                                        ),
-                                        None => format!(
-                                            "{} · 7 日 {} 命中",
-                                            self.snap.ready_label, self.snap.hits_7d
-                                        ),
+                                        Some(r) => t!(
+                                            "tray.pulse_meta_rate",
+                                            ready = self.snap.ready_label.as_str(),
+                                            hits = self.snap.hits_7d,
+                                            rate = r
+                                        )
+                                        .into_owned(),
+                                        None => t!(
+                                            "tray.pulse_meta",
+                                            ready = self.snap.ready_label.as_str(),
+                                            hits = self.snap.hits_7d
+                                        )
+                                        .into_owned(),
                                     }),
                             ),
                     ),
@@ -986,9 +1030,9 @@ impl Render for TrayCapsuleView {
             .child(action_btn(
                 "cap-sync-now",
                 if self.snap.is_syncing {
-                    "同步中…"
+                    t!("common.syncing").into_owned()
                 } else {
-                    "同步"
+                    t!("tray.sync_short").into_owned()
                 },
                 BtnKind::Ghost,
                 Some(IconName::RefreshCw),
@@ -1013,7 +1057,7 @@ impl Render for TrayCapsuleView {
                         div()
                             .text_size(px(FONT_CAPTION))
                             .text_color(rgb(p.ink_muted))
-                            .child("暂无本地会话记录"),
+                            .child(t!("tray.no_sessions").into_owned()),
                     ),
             );
         } else {
@@ -1023,8 +1067,8 @@ impl Render for TrayCapsuleView {
                 let sid_open = s.id.clone();
                 let copied = self.copied_sid.as_deref() == Some(s.id.as_str());
                 let priority_badge = match s.handoff_state.trim() {
-                    "active" => Some(("进行中", PillTone::Ok)),
-                    "interrupted" => Some(("待交接", PillTone::Ochre)),
+                    "active" => Some((t!("handoff_state.active").into_owned(), PillTone::Ok)),
+                    "interrupted" => Some((t!("handoff_state.pending").into_owned(), PillTone::Ochre)),
                     _ => None,
                 };
                 let mut title_row = h_flex()
@@ -1103,7 +1147,7 @@ impl Render for TrayCapsuleView {
                                 .gap(px(SPACE_1))
                                 .child(action_btn(
                                     SharedString::from(format!("cap-transfer-{}", s.id)),
-                                    "交接",
+                                    t!("tray.handoff_btn").into_owned(),
                                     BtnKind::Secondary,
                                     None,
                                     true,
@@ -1120,7 +1164,11 @@ impl Render for TrayCapsuleView {
                                 ))
                                 .child(action_btn(
                                     SharedString::from(format!("cap-copy-{}", s.id)),
-                                    if copied { "已复制" } else { "复制稿" },
+                                    if copied {
+                                        t!("common.copied").into_owned()
+                                    } else {
+                                        t!("tray.copy_draft").into_owned()
+                                    },
                                     if copied { BtnKind::Ok } else { BtnKind::Ghost },
                                     Some(IconName::Copy),
                                     true,
@@ -1131,7 +1179,7 @@ impl Render for TrayCapsuleView {
                                 ))
                                 .child(action_btn(
                                     SharedString::from(format!("cap-open-{}", s.id)),
-                                    "打开",
+                                    t!("common.open").into_owned(),
                                     BtnKind::Ghost,
                                     None,
                                     true,
@@ -1161,7 +1209,7 @@ impl Render for TrayCapsuleView {
             .gap(px(SPACE_1))
             .child(action_btn(
                 "cap-nav-ov",
-                "总览",
+                t!("tray.nav_overview").into_owned(),
                 BtnKind::Ghost,
                 None,
                 true,
@@ -1173,7 +1221,7 @@ impl Render for TrayCapsuleView {
             ))
             .child(action_btn(
                 "cap-nav-mem",
-                "记忆缓存",
+                t!("tray.nav_memory").into_owned(),
                 BtnKind::Ghost,
                 None,
                 true,
@@ -1185,7 +1233,7 @@ impl Render for TrayCapsuleView {
             ))
             .child(action_btn(
                 "cap-nav-conv",
-                "会话",
+                t!("tray.nav_sessions").into_owned(),
                 BtnKind::Ghost,
                 None,
                 true,
@@ -1197,7 +1245,7 @@ impl Render for TrayCapsuleView {
             ))
             .child(action_btn(
                 "cap-nav-conn",
-                "连接",
+                t!("tray.nav_connect").into_owned(),
                 BtnKind::Ghost,
                 None,
                 true,
@@ -1209,7 +1257,7 @@ impl Render for TrayCapsuleView {
             ))
             .child(action_btn(
                 "cap-nav-settings",
-                "设置",
+                t!("tray.nav_settings").into_owned(),
                 BtnKind::Ghost,
                 None,
                 true,

@@ -41,7 +41,7 @@ cargo build --release -p memory-gui -p memory-cli
 
 # Isolated GUI QA (set MEMORY_RECALL_HOME to a disposable temp directory first;
 # demo mode freezes animations and skips real OS tray / CLI agents)
-cargo run --release --bin memory-recall-app -- --seed-demo --view <overview|project|conversations|transfer|connect|settings|tray-capsule> --theme <light|dark>
+cargo run --release --bin memory-recall-app -- --seed-demo --view <overview|project|conversations|transfer|connect|settings|tray-capsule> --theme <light|dark> --lang <zh|en|system>
 ```
 
 Before handing back UI work, capture or inspect both `--theme light` and `--theme dark` when touching colors, chrome contrast, or canvases.

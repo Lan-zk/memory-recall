@@ -197,7 +197,7 @@ pub struct TransferReceipt {
 pub struct PaletteItem {
     pub label: String,
     pub subtitle: String,
-    pub group: &'static str,
+    pub group: String,
     pub action: PaletteAction,
 }
 
@@ -544,7 +544,7 @@ pub fn short_hhmm(ts: &str) -> String {
     if ts.len() >= 16 {
         return ts[11..16].to_string();
     }
-    "刚刚".to_string()
+    t!("time.just_now").into_owned()
 }
 
 #[allow(dead_code)]
@@ -570,21 +570,29 @@ pub fn compose_selective_draft(
     next_question: &str,
 ) -> String {
     let mut lines = Vec::new();
-    lines.push(format!(
-        "请接续我在 {} 中的讨论（{}）。",
-        crate::theme::agent_short_name(&session.source),
-        session.title
-    ));
+    lines.push(
+        t!(
+            "draft.continue_intro",
+            agent = crate::theme::agent_short_name(&session.source),
+            title = session.title.as_str()
+        )
+        .into_owned(),
+    );
     if include_path && !session.project_path.is_empty() {
-        lines.push(format!("项目目录：{}", session.project_path));
+        lines.push(t!("draft.project_dir", path = session.project_path.as_str()).into_owned());
     }
     lines.push(String::new());
 
     if include_memories && !project_memories.is_empty() {
-        lines.push("【已确认项目记忆】".to_string());
+        lines.push(t!("draft.confirmed_memories").into_owned());
         for m in project_memories {
             if m.status == "active" && m.auto_load && m.tier == "l1" {
-                lines.push(format!("- [{}] {}：{}", crate::theme::memory_kind_label(&m.kind), m.title, m.summary));
+                lines.push(format!(
+                    "- [{}] {}: {}",
+                    crate::theme::memory_kind_label(&m.kind),
+                    m.title,
+                    m.summary
+                ));
             }
         }
         lines.push(String::new());
@@ -594,25 +602,34 @@ pub fn compose_selective_draft(
         if !picked_ids.contains(&ev.id) || ev.content.trim().is_empty() {
             continue;
         }
-        let who = if ev.role == "user" { "我" } else { "助手" };
+        let who = if ev.role == "user" {
+            t!("draft.role_user")
+        } else {
+            t!("draft.role_assistant")
+        };
         let clean = memory_core::redact_secrets(ev.content.trim());
         if include_citations {
-            lines.push(format!(
-                "[{} · 第 {} 条] {}：{}",
-                crate::theme::agent_short_name(&session.source),
-                idx + 1,
-                who,
-                clean
-            ));
+            lines.push(
+                t!(
+                    "draft.citation_turn",
+                    agent = crate::theme::agent_short_name(&session.source),
+                    index = idx + 1,
+                    who = who.as_ref(),
+                    text = clean.as_str()
+                )
+                .into_owned(),
+            );
         } else {
-            lines.push(format!("{who}：{clean}"));
+            lines.push(
+                t!("draft.plain_turn", who = who.as_ref(), text = clean.as_str()).into_owned(),
+            );
         }
     }
 
     let q = next_question.trim();
     if !q.is_empty() {
         lines.push(String::new());
-        lines.push(format!("接下来请帮我：{q}"));
+        lines.push(t!("draft.next_question", question = q).into_owned());
     }
 
     lines.join("\n")
@@ -629,19 +646,21 @@ pub fn compose_relay_draft(
     include_citations: bool,
 ) -> String {
     let mut lines = Vec::new();
-    lines.push(format!("项目接力 · {project}"));
+    lines.push(t!("draft.relay_title", project = project).into_owned());
     let g = goal.trim();
-    lines.push(format!(
-        "目标：{}",
-        if g.is_empty() { "（请在上方输入下一步目标）" } else { g }
-    ));
+    let goal_text = if g.is_empty() {
+        t!("draft.relay_goal_empty").into_owned()
+    } else {
+        g.to_string()
+    };
+    lines.push(t!("draft.relay_goal", goal = goal_text.as_str()).into_owned());
     lines.push(String::new());
 
     let buckets = [
-        ("decision", "已决定"),
-        ("verify", "待验证"),
-        ("pitfall", "避坑"),
-        ("rule", "经验规则"),
+        ("decision", t!("memory_kind.decision")),
+        ("verify", t!("memory_kind.verify")),
+        ("pitfall", t!("memory_kind.pitfall")),
+        ("rule", t!("memory_kind.rule")),
     ];
     for (bucket_key, label) in buckets {
         let matched: Vec<_> = items
@@ -655,15 +674,18 @@ pub fn compose_relay_draft(
         if matched.is_empty() {
             continue;
         }
-        lines.push(format!("【{label}】"));
+        lines.push(t!("draft.relay_bucket", label = label.as_ref()).into_owned());
         for (sess, ev) in matched {
             if include_citations {
-                lines.push(format!(
-                    "[{} · {} · 第 {} 条]",
-                    crate::theme::agent_short_name(&sess.source),
-                    short_date(&ev.ts),
-                    ev.id
-                ));
+                lines.push(
+                    t!(
+                        "draft.relay_citation",
+                        agent = crate::theme::agent_short_name(&sess.source),
+                        date = short_date(&ev.ts),
+                        id = ev.id
+                    )
+                    .into_owned(),
+                );
             }
             let clean = memory_core::redact_secrets(ev.content.trim());
             lines.push(format!("> {}", memory_core::truncate_chars(&clean, 280)));
@@ -684,12 +706,12 @@ pub fn next_relay_kind(cur: &str) -> &'static str {
 }
 
 #[allow(dead_code)]
-pub fn relay_kind_label(cur: &str) -> &'static str {
+pub fn relay_kind_label(cur: &str) -> String {
     match cur {
-        "verify" => "待验证",
-        "pitfall" => "避坑",
-        "rule" => "经验规则",
-        _ => "已决定",
+        "verify" => t!("memory_kind.verify").into_owned(),
+        "pitfall" => t!("memory_kind.pitfall").into_owned(),
+        "rule" => t!("memory_kind.rule").into_owned(),
+        _ => t!("memory_kind.decision").into_owned(),
     }
 }
 
@@ -698,41 +720,43 @@ pub fn build_palette_items(
     sessions: &[SessionRecord],
 ) -> Vec<PaletteItem> {
     let q = query.trim().to_lowercase();
+    let group_actions = t!("palette.group_actions").into_owned();
+    let group_sessions = t!("palette.group_sessions").into_owned();
     let actions = vec![
         PaletteItem {
-            label: "打开实时总览（实时路由与图表）".into(),
-            subtitle: "查看实时流转动画、7 天趋势、Agent 对比与后台自治动态".into(),
-            group: "快速操作",
+            label: t!("palette.open_overview").into_owned(),
+            subtitle: t!("palette.open_overview_sub").into_owned(),
+            group: group_actions.clone(),
             action: PaletteAction::SwitchView(ActiveView::Overview),
         },
         PaletteItem {
-            label: "连接 Agent".into(),
-            subtitle: "配置 MCP、CLI Skill 与开场 Hook".into(),
-            group: "快速操作",
+            label: t!("palette.open_connect").into_owned(),
+            subtitle: t!("palette.open_connect_sub").into_owned(),
+            group: group_actions.clone(),
             action: PaletteAction::SwitchView(ActiveView::Connect),
         },
         PaletteItem {
-            label: "带到其他 Agent 续作交接".into(),
-            subtitle: "原生会话迁移或生成精选交接稿".into(),
-            group: "快速操作",
+            label: t!("palette.open_transfer").into_owned(),
+            subtitle: t!("palette.open_transfer_sub").into_owned(),
+            group: group_actions.clone(),
             action: PaletteAction::OpenTransfer,
         },
         PaletteItem {
-            label: "抽检记忆缓存".into(),
-            subtitle: "查看热缓存简报、生效记忆条目与交接记录".into(),
-            group: "快速操作",
+            label: t!("palette.open_cache").into_owned(),
+            subtitle: t!("palette.open_cache_sub").into_owned(),
+            group: group_actions.clone(),
             action: PaletteAction::OpenProjectTab(ProjectTab::Context),
         },
         PaletteItem {
-            label: "查看交接记录".into(),
-            subtitle: "跨 Agent 会话交接工作台".into(),
-            group: "快速操作",
+            label: t!("palette.open_handoff").into_owned(),
+            subtitle: t!("palette.open_handoff_sub").into_owned(),
+            group: group_actions.clone(),
             action: PaletteAction::OpenProjectTab(ProjectTab::Handoff),
         },
         PaletteItem {
-            label: "立即同步本地来源".into(),
-            subtitle: "增量扫描各 Agent 本地对话（幂等无重复）".into(),
-            group: "快速操作",
+            label: t!("palette.run_sync").into_owned(),
+            subtitle: t!("palette.run_sync_sub").into_owned(),
+            group: group_actions,
             action: PaletteAction::RunSync,
         },
     ];
@@ -761,7 +785,7 @@ pub fn build_palette_items(
                     s.project,
                     short_date(&s.last_ts)
                 ),
-                group: "匹配对话",
+                group: group_sessions.clone(),
                 action: PaletteAction::OpenSession(s.session_id.clone()),
             });
             sess_hits += 1;
@@ -796,7 +820,7 @@ pub fn uninstall_agent_artifact_tags(item: &UninstallAgentItem) -> String {
 
 pub fn uninstall_summary_subtitle(plan: Option<&UninstallPlan>) -> String {
     let Some(p) = plan else {
-        return "未检测到可移除的接入项，本地数据目录仍保留".to_string();
+        return t!("uninstall.none_detected").into_owned();
     };
     let mut parts = Vec::new();
     if !p.agents.is_empty() {
@@ -811,26 +835,35 @@ pub fn uninstall_summary_subtitle(plan: Option<&UninstallPlan>) -> String {
             kinds.push("Hooks");
         }
         if kinds.is_empty() {
-            parts.push(format!("{} 个 Agent 接入项", p.agents.len()));
+            parts.push(t!("uninstall.agent_items", count = p.agents.len()).into_owned());
         } else {
-            parts.push(format!(
-                "{} 个 Agent 接入项（{}）",
-                p.agents.len(),
-                kinds.join(" / ")
-            ));
+            parts.push(
+                t!(
+                    "uninstall.agent_items_with_kinds",
+                    count = p.agents.len(),
+                    kinds = kinds.join(" / ")
+                )
+                .into_owned(),
+            );
         }
     }
     if !p.cli_paths.is_empty() {
-        parts.push("mrecall CLI 入口".to_string());
+        parts.push(t!("uninstall.cli_entry").into_owned());
     }
     if p.watch_active {
-        parts.push("后台实时监听".to_string());
+        parts.push(t!("uninstall.bg_watcher").into_owned());
     }
     match parts.len() {
-        0 => "未检测到可移除的接入项，本地数据目录默认保留".to_string(),
+        0 => t!("uninstall.none_detected_default").into_owned(),
         1 => parts.remove(0),
-        2 => format!("{}与{}", parts[0], parts[1]),
-        _ => format!("{}、{}与{}", parts[0], parts[1], parts[2]),
+        2 => t!("uninstall.pair_join", a = parts[0].as_str(), b = parts[1].as_str()).into_owned(),
+        _ => t!(
+            "uninstall.triple_join",
+            a = parts[0].as_str(),
+            b = parts[1].as_str(),
+            c = parts[2].as_str()
+        )
+        .into_owned(),
     }
 }
 
@@ -876,13 +909,14 @@ pub fn format_tokens_k(n: i64) -> String {
 }
 
 pub fn format_usage_label(u: &DailyOrganizeUsage) -> String {
-    format!(
-        "已用 {} / {} 次 · {} / {} tok",
-        u.runs_today,
-        u.runs_limit,
-        format_tokens_k(u.input_tokens_today as i64),
-        format_tokens_k(u.tokens_limit as i64)
+    t!(
+        "organize_status.usage_label",
+        runs = u.runs_today,
+        runs_limit = u.runs_limit,
+        tokens = format_tokens_k(u.input_tokens_today as i64),
+        tokens_limit = format_tokens_k(u.tokens_limit as i64)
     )
+    .into_owned()
 }
 
 /// Fraction (0..=1) of the tighter daily cap already consumed.
@@ -911,40 +945,40 @@ pub fn format_run_time(created_at: &str) -> String {
     format!("{} {}", short_date(created_at), short_hhmm(created_at))
 }
 
-pub fn organize_run_status(run: &OrganizeRunRecord) -> (&'static str, crate::theme::PillTone) {
+pub fn organize_run_status(run: &OrganizeRunRecord) -> (String, crate::theme::PillTone) {
     use crate::theme::PillTone;
     match run.status.as_str() {
-        "ok" => ("已完成", PillTone::Ok),
-        "noop" => ("无变化", PillTone::Neutral),
-        "failed" => ("失败", PillTone::Rose),
-        "cancelled" => ("已取消", PillTone::Neutral),
-        "quota_paused" => ("额度暂停", PillTone::Ochre),
-        _ => ("未知", PillTone::Neutral),
+        "ok" => (t!("organize_status.ok").into_owned(), PillTone::Ok),
+        "noop" => (t!("organize_status.noop").into_owned(), PillTone::Neutral),
+        "failed" => (t!("organize_status.failed").into_owned(), PillTone::Rose),
+        "cancelled" => (t!("organize_status.cancelled").into_owned(), PillTone::Neutral),
+        "quota_paused" => (t!("organize_status.quota_paused").into_owned(), PillTone::Ochre),
+        _ => (t!("organize_status.unknown").into_owned(), PillTone::Neutral),
     }
 }
 
-/// One-line outcome: `简报已更新 · +2 卡片`, `无变化`, or a short failure note.
+/// One-line outcome: localized brief update + card count, no-op, or short failure note.
 pub fn organize_run_summary(run: &OrganizeRunRecord) -> String {
     match run.status.as_str() {
         "ok" => {
             let mut parts = Vec::new();
             if run.brief_updated {
-                parts.push("简报已更新".to_string());
+                parts.push(t!("organize_status.brief_updated").into_owned());
             }
             if run.cards_applied > 0 {
-                parts.push(format!("+{} 卡片", run.cards_applied));
+                parts.push(t!("organize_status.cards_added", count = run.cards_applied).into_owned());
             }
             if parts.is_empty() {
-                "无变化".to_string()
+                t!("organize_status.noop").into_owned()
             } else {
                 parts.join(" · ")
             }
         }
-        "noop" => "无变化".to_string(),
+        "noop" => t!("organize_status.noop").into_owned(),
         "failed" | "quota_paused" => {
             let msg = run.error_message.trim();
             if msg.is_empty() {
-                "执行未完成".to_string()
+                t!("organize_status.incomplete").into_owned()
             } else {
                 memory_core::truncate_chars(msg, 28)
             }
@@ -959,7 +993,7 @@ pub fn organize_run_detail_summary(run: &OrganizeRunRecord, max_chars: usize) ->
         "failed" | "quota_paused" => {
             let msg = run.error_message.trim();
             let body = if msg.is_empty() {
-                "执行未完成".to_string()
+                t!("organize_status.incomplete").into_owned()
             } else if !run.model.trim().is_empty() {
                 format!("[{}] {}", run.model.trim(), msg)
             } else {
@@ -973,20 +1007,40 @@ pub fn organize_run_detail_summary(run: &OrganizeRunRecord, max_chars: usize) ->
 
 /// Semantic health verdict for L0 opening-context token footprint (replaces misleading `%` bars).
 /// Returns `(short_label, card_badge_label, tone)`.
-pub fn l0_budget_health(tokens: usize, budget: usize) -> (&'static str, &'static str, crate::theme::PillTone) {
+pub fn l0_budget_health(tokens: usize, budget: usize) -> (String, String, crate::theme::PillTone) {
     use crate::theme::PillTone;
     if tokens == 0 {
-        return ("未生成", "待生成简报", PillTone::Neutral);
+        return (
+            t!("l0_health.empty_short").into_owned(),
+            t!("l0_health.empty_badge").into_owned(),
+            PillTone::Neutral,
+        );
     }
     let pct = ((tokens as f64 / budget.max(1) as f64) * 100.0).round() as u32;
     if pct <= 35 {
-        ("轻量", "轻量 · 预算充裕", PillTone::Ok)
+        (
+            t!("l0_health.light_short").into_owned(),
+            t!("l0_health.light_badge").into_owned(),
+            PillTone::Ok,
+        )
     } else if pct <= 70 {
-        ("适中", "适中 · 预算健康", PillTone::Ok)
+        (
+            t!("l0_health.medium_short").into_owned(),
+            t!("l0_health.medium_badge").into_owned(),
+            PillTone::Ok,
+        )
     } else if pct <= 90 {
-        ("偏满", "偏满 · 建议精简", PillTone::Ochre)
+        (
+            t!("l0_health.full_short").into_owned(),
+            t!("l0_health.full_badge").into_owned(),
+            PillTone::Ochre,
+        )
     } else {
-        ("超预算", "超出开场上限", PillTone::Rose)
+        (
+            t!("l0_health.over_short").into_owned(),
+            t!("l0_health.over_badge").into_owned(),
+            PillTone::Rose,
+        )
     }
 }
 
@@ -994,16 +1048,21 @@ pub fn organize_run_can_rollback(run: &OrganizeRunRecord) -> bool {
     run.brief_updated && run.previous_brief.is_some()
 }
 
-/// `后台已自动整理 · 更新简报、生效 2 条记忆`
+/// Ambient auto-run strip summary.
 pub fn auto_run_strip_text(run: &OrganizeRunRecord) -> String {
     let mut parts = Vec::new();
     if run.brief_updated {
-        parts.push("更新简报".to_string());
+        parts.push(t!("organize_status.auto_strip_brief").into_owned());
     }
     if run.cards_applied > 0 {
-        parts.push(format!("生效 {} 条记忆", run.cards_applied));
+        parts.push(t!("organize_status.auto_strip_cards", count = run.cards_applied).into_owned());
     }
-    format!("后台已自动整理 · {}", parts.join("、"))
+    let sep = if memory_core::current_app_locale().is_zh() {
+        "、"
+    } else {
+        ", "
+    };
+    t!("organize_status.auto_strip_prefix", parts = parts.join(sep)).into_owned()
 }
 
 /// Latest qualifying `auto` run (changed brief or cards, within 48h, not dismissed) for `project`.
@@ -1039,27 +1098,27 @@ pub fn remind_pending_for<'a>(
         .find(|c| c.project == project && c.eligible && c.new_events > 0)
 }
 
-/// Translate core skip reasons into calm Chinese guidance.
+/// Translate core skip reasons into calm localized guidance.
 pub fn humanize_auto_skip_reason(reason: &str) -> String {
     let l = reason.to_ascii_lowercase();
     if l.contains("privacy") {
-        "隐私暂停中，已跳过后台整理".into()
+        t!("auto_skip.privacy").into_owned()
     } else if l.starts_with("paused") {
-        "自动整理已暂停，请先恢复".into()
+        t!("auto_skip.paused").into_owned()
     } else if l.contains("mode is off") {
-        "自动整理已关闭".into()
+        t!("auto_skip.mode_off").into_owned()
     } else if l.contains("daily run") {
-        "今日整理次数已用完".into()
+        t!("auto_skip.daily_runs").into_owned()
     } else if l.contains("daily input token") {
-        "今日 token 额度已用完".into()
+        t!("auto_skip.daily_tokens").into_owned()
     } else if l.contains("lock busy") {
-        "另一个整理任务正在运行".into()
+        t!("auto_skip.lock_busy").into_owned()
     } else if l.contains("no available cli agent") || l.contains("is not available") {
-        "未检测到可用的 CLI Agent".into()
+        t!("auto_skip.no_agent").into_owned()
     } else if l.contains("no eligible") {
-        "暂无满足条件的项目（新对话不足、仍在冷却或刚有活动）".into()
+        t!("auto_skip.no_eligible").into_owned()
     } else {
-        format!("已跳过：{reason}")
+        t!("auto_skip.generic", reason = reason).into_owned()
     }
 }
 
@@ -1092,24 +1151,24 @@ pub fn format_native_agent_breakdown(by_agent: &[(String, usize)]) -> String {
         .join(" · ")
 }
 
-pub fn effort_label_zh(effort: &str) -> &'static str {
+pub fn effort_label_zh(effort: &str) -> String {
     match effort.to_ascii_lowercase().as_str() {
-        "minimal" => "极简",
-        "low" => "低",
-        "medium" => "中",
-        "high" => "高",
-        "xhigh" | "max" => "极高",
-        _ => "中",
+        "minimal" => t!("effort.minimal").into_owned(),
+        "low" => t!("effort.low").into_owned(),
+        "medium" => t!("effort.medium").into_owned(),
+        "high" => t!("effort.high").into_owned(),
+        "xhigh" | "max" => t!("effort.xhigh").into_owned(),
+        _ => t!("effort.medium").into_owned(),
     }
 }
 
-pub fn native_kind_label(kind: &str) -> &'static str {
+pub fn native_kind_label(kind: &str) -> String {
     match kind {
-        "preference" => "个人偏好",
-        "convention" => "约定",
-        "decision" => "已决定",
-        "pitfall" => "避坑",
-        _ => "事实",
+        "preference" => t!("native_kind.preference").into_owned(),
+        "convention" => t!("native_kind.convention").into_owned(),
+        "decision" => t!("native_kind.decision").into_owned(),
+        "pitfall" => t!("native_kind.pitfall").into_owned(),
+        _ => t!("native_kind.fact").into_owned(),
     }
 }
 
@@ -1161,13 +1220,13 @@ pub fn format_relative_age(epoch: i64, now_epoch: i64) -> String {
     }
     let delta = (now_epoch - epoch).max(0);
     if delta < 60 {
-        "刚刚".to_string()
+        t!("time.just_now").into_owned()
     } else if delta < 3600 {
-        format!("{} 分钟前", delta / 60)
+        t!("time.minutes_ago", count = delta / 60).into_owned()
     } else if delta < 86_400 {
-        format!("{} 小时前", delta / 3600)
+        t!("time.hours_ago", count = delta / 3600).into_owned()
     } else {
-        format!("{} 天前", delta / 86_400)
+        t!("time.days_ago", count = delta / 86_400).into_owned()
     }
 }
 
@@ -1205,11 +1264,11 @@ pub fn count_wired_agents(agents: &[AgentConnectStatus]) -> (usize, usize) {
 }
 
 /// Map a session's computed `handoff_state` to a compact badge label and semantic pill tone.
-pub fn handoff_state_badge(state: &str) -> Option<(&'static str, crate::theme::PillTone)> {
+pub fn handoff_state_badge(state: &str) -> Option<(String, crate::theme::PillTone)> {
     use crate::theme::PillTone;
     match state.trim() {
-        "active" => Some(("进行中", PillTone::Ok)),
-        "interrupted" => Some(("疑似中断", PillTone::Ochre)),
+        "active" => Some((t!("handoff_state.active").into_owned(), PillTone::Ok)),
+        "interrupted" => Some((t!("handoff_state.interrupted").into_owned(), PillTone::Ochre)),
         _ => None,
     }
 }
@@ -1219,16 +1278,16 @@ pub fn overall_cache_readiness(
     agents: &[AgentConnectStatus],
     l0_cnt: usize,
     l1_cnt: usize,
-) -> (&'static str, bool, bool) {
+) -> (String, bool, bool) {
     let (wired, _) = count_wired_agents(agents);
     let connected = wired > 0;
     let populated = l0_cnt > 0 || l1_cnt > 0;
     let label = if connected && populated {
-        "多级缓存已生效"
+        t!("cache_readiness.active").into_owned()
     } else if connected {
-        "已接入待充实"
+        t!("cache_readiness.connected_empty").into_owned()
     } else {
-        "待接入 Agent"
+        t!("cache_readiness.needs_connect").into_owned()
     };
     (label, connected, populated)
 }
@@ -1282,13 +1341,23 @@ mod tests {
     #[test]
     fn handoff_state_badge_maps_priority_states() {
         use crate::theme::PillTone;
-        assert_eq!(handoff_state_badge("active"), Some(("进行中", PillTone::Ok)));
+        let _guard = crate::i18n::TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = memory_core::current_app_locale();
+        crate::i18n::apply_locale(memory_core::AppLocale::ZhCn);
+        assert_eq!(handoff_state_badge("active"), Some(("进行中".into(), PillTone::Ok)));
         assert_eq!(
             handoff_state_badge("interrupted"),
-            Some(("疑似中断", PillTone::Ochre))
+            Some(("疑似中断".into(), PillTone::Ochre))
+        );
+        crate::i18n::apply_locale(memory_core::AppLocale::En);
+        assert_eq!(handoff_state_badge("active"), Some(("Active".into(), PillTone::Ok)));
+        assert_eq!(
+            handoff_state_badge("interrupted"),
+            Some(("Interrupted".into(), PillTone::Ochre))
         );
         assert_eq!(handoff_state_badge("normal"), None);
         assert_eq!(handoff_state_badge(""), None);
+        crate::i18n::apply_locale(prev);
     }
 
     #[test]
@@ -1389,6 +1458,9 @@ mod tests {
 
     #[test]
     fn uninstall_summary_and_enablement_helpers() {
+        let _guard = crate::i18n::TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = memory_core::current_app_locale();
+        crate::i18n::apply_locale(memory_core::AppLocale::ZhCn);
         let empty = UninstallPlan {
             agents: vec![],
             cli_paths: vec![],
@@ -1431,6 +1503,13 @@ mod tests {
             uninstall_summary_subtitle(Some(&full)),
             "2 个 Agent 接入项（MCP / Skill / Hooks）、mrecall CLI 入口与后台实时监听"
         );
+        crate::i18n::apply_locale(memory_core::AppLocale::En);
+        assert!(uninstall_summary_subtitle(Some(&empty)).contains("No removable"));
+        assert_eq!(
+            uninstall_summary_subtitle(Some(&full)),
+            "2 agent integrations (MCP / Skill / Hooks), mrecall CLI, and background watcher"
+        );
+        crate::i18n::apply_locale(prev);
 
         let cfg = parse_initial_view("settings-uninstall");
         assert_eq!(cfg.view, ActiveView::Settings);
@@ -1465,6 +1544,9 @@ mod tests {
 
     #[test]
     fn auto_organize_helpers_format_and_pick() {
+        let _guard = crate::i18n::TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = memory_core::current_app_locale();
+        crate::i18n::apply_locale(memory_core::AppLocale::ZhCn);
         assert_eq!(format_tokens_k(820), "820");
         assert_eq!(format_tokens_k(9_400), "9.4k");
         assert_eq!(format_tokens_k(80_000), "80k");
@@ -1485,6 +1567,11 @@ mod tests {
         let run = mk_run("auto", "ok", true, 2, 1_000_000);
         assert_eq!(organize_run_summary(&run), "简报已更新 · +2 卡片");
         assert_eq!(auto_run_strip_text(&run), "后台已自动整理 · 更新简报、生效 2 条记忆");
+        crate::i18n::apply_locale(memory_core::AppLocale::En);
+        assert_eq!(format_usage_label(&usage), "Used 2/6 runs · 14k/80k tok");
+        assert_eq!(organize_run_summary(&run), "Brief updated · +2 cards");
+        assert_eq!(auto_run_strip_text(&run), "Auto-organized · brief updated, 2 memories applied");
+        crate::i18n::apply_locale(prev);
         assert!(organize_run_can_rollback(&run));
         assert!(!organize_run_can_rollback(&mk_run("auto", "ok", false, 1, 1)));
 
@@ -1565,13 +1652,20 @@ mod tests {
 
     #[test]
     fn demo_mode_and_skip_reason_helpers() {
+        let _guard = crate::i18n::TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = memory_core::current_app_locale();
         let a = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert!(!is_demo_mode_from_args(&a(&["app"]), None));
         assert!(is_demo_mode_from_args(&a(&["app", "--demo"]), None));
         assert!(is_demo_mode_from_args(&a(&["app", "--seed-demo"]), None));
         assert!(is_demo_mode_from_args(&a(&["app"]), Some("settings")));
+        crate::i18n::apply_locale(memory_core::AppLocale::ZhCn);
         assert!(humanize_auto_skip_reason("paused: quota").contains("暂停"));
         assert!(humanize_auto_skip_reason("no eligible projects").contains("暂无"));
+        crate::i18n::apply_locale(memory_core::AppLocale::En);
+        assert!(humanize_auto_skip_reason("paused: quota").contains("paused"));
+        assert!(humanize_auto_skip_reason("no eligible projects").contains("No eligible"));
+        crate::i18n::apply_locale(prev);
         let cfg = parse_initial_view("settings-auto-organize");
         assert_eq!(cfg.view, ActiveView::Settings);
         assert!(cfg.settings_auto_organize);
@@ -1579,6 +1673,9 @@ mod tests {
 
     #[test]
     fn organize_and_native_memory_helpers() {
+        let _guard = crate::i18n::TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = memory_core::current_app_locale();
+        crate::i18n::apply_locale(memory_core::AppLocale::ZhCn);
         assert_eq!(effort_label_zh("low"), "低");
         assert_eq!(effort_label_zh("medium"), "中");
         assert_eq!(effort_label_zh("high"), "高");
@@ -1586,6 +1683,12 @@ mod tests {
         assert_eq!(effort_label_zh("max"), "极高");
         assert_eq!(native_kind_label("convention"), "约定");
         assert_eq!(native_kind_label("preference"), "个人偏好");
+        crate::i18n::apply_locale(memory_core::AppLocale::En);
+        assert_eq!(effort_label_zh("low"), "Low");
+        assert_eq!(effort_label_zh("max"), "Max");
+        assert_eq!(native_kind_label("convention"), "Convention");
+        assert_eq!(native_kind_label("preference"), "Preference");
+        crate::i18n::apply_locale(prev);
         assert_eq!(
             short_origin_path("/Users/demo/.claude/projects/mr/memory/rule.md"),
             "…/mr/memory/rule.md"
@@ -1602,6 +1705,8 @@ mod tests {
 
     #[test]
     fn overview_cache_helpers_and_routes() {
+        let _guard = crate::i18n::TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = memory_core::current_app_locale();
         assert_eq!(parse_initial_view("overview").view, ActiveView::Overview);
         assert_eq!(
             parse_initial_view("overview-global").overview_content_scope,
@@ -1610,6 +1715,7 @@ mod tests {
         assert_eq!(parse_initial_view("conversations").view, ActiveView::Conversations);
         assert_eq!(hit_rate_pct(0, 0), None);
         assert_eq!(hit_rate_pct(3, 4), Some(75));
+        crate::i18n::apply_locale(memory_core::AppLocale::ZhCn);
         assert_eq!(format_relative_age(1000, 1020), "刚刚");
         assert_eq!(format_relative_age(1000, 1300), "5 分钟前");
         assert_eq!(format_relative_age(1000, 8200), "2 小时前");
@@ -1634,6 +1740,13 @@ mod tests {
         }];
         assert_eq!(overall_cache_readiness(&wired, 0, 0).0, "已接入待充实");
         assert_eq!(overall_cache_readiness(&wired, 1, 2).0, "多级缓存已生效");
+        crate::i18n::apply_locale(memory_core::AppLocale::En);
+        assert_eq!(format_relative_age(1000, 1020), "Just now");
+        assert_eq!(format_relative_age(1000, 1300), "5m ago");
+        assert_eq!(overall_cache_readiness(&[], 0, 0).0, "Connect an Agent");
+        assert_eq!(overall_cache_readiness(&wired, 0, 0).0, "Ready to Populate");
+        assert_eq!(overall_cache_readiness(&wired, 1, 2).0, "Cache Active");
+        crate::i18n::apply_locale(prev);
     }
 
     #[test]
@@ -1691,13 +1804,21 @@ mod tests {
     #[test]
     fn l0_budget_health_and_detail_error_summary() {
         use crate::theme::PillTone;
+        let _guard = crate::i18n::TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = memory_core::current_app_locale();
 
-        assert_eq!(l0_budget_health(0, 4000), ("未生成", "待生成简报", PillTone::Neutral));
-        assert_eq!(l0_budget_health(410, 4000), ("轻量", "轻量 · 预算充裕", PillTone::Ok));
-        assert_eq!(l0_budget_health(1400, 4000), ("轻量", "轻量 · 预算充裕", PillTone::Ok));
-        assert_eq!(l0_budget_health(2000, 4000), ("适中", "适中 · 预算健康", PillTone::Ok));
-        assert_eq!(l0_budget_health(3200, 4000), ("偏满", "偏满 · 建议精简", PillTone::Ochre));
-        assert_eq!(l0_budget_health(3800, 4000), ("超预算", "超出开场上限", PillTone::Rose));
+        crate::i18n::apply_locale(memory_core::AppLocale::ZhCn);
+        assert_eq!(l0_budget_health(0, 4000), ("未生成".into(), "待生成简报".into(), PillTone::Neutral));
+        assert_eq!(l0_budget_health(410, 4000), ("轻量".into(), "轻量 · 预算充裕".into(), PillTone::Ok));
+        assert_eq!(l0_budget_health(1400, 4000), ("轻量".into(), "轻量 · 预算充裕".into(), PillTone::Ok));
+        assert_eq!(l0_budget_health(2000, 4000), ("适中".into(), "适中 · 预算健康".into(), PillTone::Ok));
+        assert_eq!(l0_budget_health(3200, 4000), ("偏满".into(), "偏满 · 建议精简".into(), PillTone::Ochre));
+        assert_eq!(l0_budget_health(3800, 4000), ("超预算".into(), "超出开场上限".into(), PillTone::Rose));
+        crate::i18n::apply_locale(memory_core::AppLocale::En);
+        assert_eq!(l0_budget_health(0, 4000), ("Empty".into(), "No Brief Yet".into(), PillTone::Neutral));
+        assert_eq!(l0_budget_health(410, 4000), ("Light".into(), "Light · Healthy".into(), PillTone::Ok));
+        assert_eq!(l0_budget_health(3800, 4000), ("Over".into(), "Over Budget".into(), PillTone::Rose));
+        crate::i18n::apply_locale(prev);
 
         let mut fail_run = mk_run("auto", "failed", false, 0, 1_000);
         fail_run.model = "deepseek-v4.1-flash".into();

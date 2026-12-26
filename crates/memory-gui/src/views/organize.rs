@@ -73,10 +73,10 @@ pub fn render_organize_modal(
                         .text_size(px(15.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(pal().ink_focal))
-                        .child("AI 整理记忆"),
+                        .child(t!("organize.title")),
                 )
                 .child(mono_pill(if app.active_project.is_empty() {
-                    "未选择项目".to_string()
+                    t!("organize.no_project").into_owned()
                 } else {
                     app.active_project.clone()
                 })),
@@ -84,7 +84,7 @@ pub fn render_organize_modal(
         .child(
             div()
                 .id("org-close-x")
-                .aria_label("关闭")
+                .aria_label(t!("organize.close"))
                 .size(px(26.))
                 .rounded(px(6.))
                 .flex()
@@ -213,14 +213,14 @@ fn render_config_body(
         .justify_between()
         .gap(px(SPACE_3))
         .flex_wrap()
-        .child(section_label("整理引擎"))
+        .child(section_label(t!("organize.engine_label")))
         .child(
             TabBar::new("org-engine-tabs")
                 .segmented()
                 .selected_index(if use_builtin { 0 } else { 1 })
                 .flex_shrink_0()
-                .child(Tab::new().label(format!("内置模型 API ({})", ai_configs.len())))
-                .child(Tab::new().label("本机 CLI Agent"))
+                .child(Tab::new().label(t!("organize.tab_builtin_api", count = ai_configs.len())))
+                .child(Tab::new().label(t!("organize.tab_local_cli")))
                 .on_click(cx.listener(|this, idx: &usize, _, cx| {
                     this.set_organize_use_builtin(*idx == 0, cx);
                 })),
@@ -250,18 +250,18 @@ fn render_config_body(
                                         .text_size(px(FONT_UI_SM))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(pal().ink))
-                                        .child("尚未配置内置 AI 模型"),
+                                        .child(t!("organize.empty_builtin_title")),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(FONT_CAPTION))
                                         .text_color(rgb(pal().ink_muted))
-                                        .child("前往设置添加 OpenAI / Claude / Gemini / DeepSeek / Ollama 配置，或通过 JSON 批量导入。"),
+                                        .child(t!("organize.empty_builtin_desc")),
                                 ),
                         )
                         .child(action_btn(
                             "org-goto-ai-settings-empty",
-                            "前往设置配置模型",
+                            t!("organize.go_settings_models"),
                             BtnKind::Primary,
                             Some(IconName::ArrowUpRight),
                             true,
@@ -288,9 +288,9 @@ fn render_config_body(
                     "{} · {}",
                     item.config.provider.label(),
                     if item.config.model.trim().is_empty() {
-                        "未填模型"
+                        t!("organize.model_missing").into_owned()
                     } else {
-                        item.config.model.trim()
+                        item.config.model.trim().to_string()
                     }
                 );
                 if !masked.is_empty() {
@@ -379,11 +379,11 @@ fn render_config_body(
                                             }))
                                             .flex_shrink_0()
                                             .child(if !ready {
-                                                "需补填"
+                                                t!("organize.status_needs_fill")
                                             } else if is_def {
-                                                "默认"
+                                                t!("organize.status_default")
                                             } else {
-                                                "就绪"
+                                                t!("organize.status_ready")
                                             }),
                                     ),
                             )
@@ -407,10 +407,10 @@ fn render_config_body(
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .child(section_label("选择内置模型配置（纯 Rust HTTP 直连）"))
+                        .child(section_label(t!("organize.select_builtin_label")))
                         .child(action_btn(
                             "org-manage-ai-models",
-                            "管理模型配置",
+                            t!("organize.manage_models"),
                             BtnKind::Ghost,
                             Some(IconName::ArrowUpRight),
                             true,
@@ -427,10 +427,7 @@ fn render_config_body(
                     col = col.child(notice_banner(
                         IconName::TriangleAlert,
                         PillTone::Ochre,
-                        format!(
-                            "「{}」缺少 API Key、模型或 Endpoint，请点击右上角「管理模型配置」补全后再运行。",
-                            sel.name
-                        ),
+                        t!("organize.incomplete_config_warn", name = sel.name),
                     ));
                 }
             }
@@ -512,7 +509,7 @@ fn render_config_body(
                             pal().ink_muted
                         }))
                         .flex_shrink_0()
-                        .child(if avail { "就绪" } else { "未安装" }),
+                        .child(if avail { t!("organize.status_ready") } else { t!("organize.status_not_installed") }),
                 );
 
             if avail {
@@ -546,7 +543,7 @@ fn render_config_body(
                     cur_model == m.as_str()
                 };
                 let label = if m == "default" {
-                    "默认".to_string()
+                    t!("organize.model_default").into_owned()
                 } else {
                     m.clone()
                 };
@@ -565,7 +562,7 @@ fn render_config_body(
             .flex_1()
             .min_w(px(260.))
             .gap(px(SPACE_2))
-            .child(section_label("模型预设与自定义名称"))
+            .child(section_label(t!("organize.model_presets_label")))
             .child(
                 h_flex()
                     .items_center()
@@ -577,7 +574,7 @@ fn render_config_body(
                             Input::new(&app.organize_model_input)
                                 .h(px(26.))
                                 .cleanable(true)
-                                .aria_label("自定义模型名称"),
+                                .aria_label(t!("organize.aria_custom_model")),
                         ),
                     ),
             );
@@ -599,7 +596,7 @@ fn render_config_body(
                 v_flex()
                     .flex_shrink_0()
                     .gap(px(SPACE_2))
-                    .child(section_label("思考强度"))
+                    .child(section_label(t!("organize.effort_label")))
                     .child(bar.on_click(cx.listener(move |this, idx: &usize, _, cx| {
                         if let Some(eff) = efforts_vec.get(*idx) {
                             this.set_organize_effort(Some(eff.clone()), cx);
@@ -609,7 +606,7 @@ fn render_config_body(
                 v_flex()
                     .flex_shrink_0()
                     .gap(px(SPACE_2))
-                    .child(section_label("思考强度"))
+                    .child(section_label(t!("organize.effort_label")))
                     .child(
                         div()
                             .h(px(28.))
@@ -620,7 +617,7 @@ fn render_config_body(
                             .items_center()
                             .text_size(px(FONT_CAPTION))
                             .text_color(rgb(pal().ink_muted))
-                            .child("该 CLI 不支持切换强度"),
+                            .child(t!("organize.effort_unsupported")),
                     )
             }
         } else {
@@ -633,7 +630,7 @@ fn render_config_body(
             .child(
                 v_flex()
                     .gap(px(SPACE_GROUP))
-                    .child(section_label("选择本地 CLI Agent（复用现有登录态）"))
+                    .child(section_label(t!("organize.select_cli_label")))
                     .child(agent_row),
             )
             .child(
@@ -651,15 +648,15 @@ fn render_config_body(
 
     // 3) Scope & Sources well
     let mut days_row = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
-    for (label, d_opt) in [
-        ("近7天", Some(7u32)),
-        ("近30天", Some(30)),
-        ("近90天", Some(90)),
-        ("全部", None),
+    for (id_suffix, label, d_opt) in [
+        ("7", t!("organize.days_7"), Some(7u32)),
+        ("30", t!("organize.days_30"), Some(30)),
+        ("90", t!("organize.days_90"), Some(90)),
+        ("all", t!("organize.days_all"), None),
     ] {
         let active = req.days == d_opt;
         days_row = days_row.child(select_chip(
-            SharedString::from(format!("org-days-{label}")),
+            SharedString::from(format!("org-days-{id_suffix}")),
             label,
             active,
             cx.listener(move |this, _, _, cx| {
@@ -673,7 +670,7 @@ fn render_config_body(
         let active = req.max_sessions == n;
         depth_row = depth_row.child(select_chip(
             SharedString::from(format!("org-depth-{n}")),
-            format!("{n} 会话"),
+            t!("organize.depth_sessions", count = n),
             active,
             cx.listener(move |this, _, _, cx| {
                 this.set_organize_max_sessions(n, cx);
@@ -698,7 +695,7 @@ fn render_config_body(
     let all_src_active = req.sources.is_empty();
     let mut source_chips = h_flex().items_center().gap(px(SPACE_2)).flex_wrap().child(select_chip(
         "org-src-all",
-        "全部来源",
+        t!("organize.all_sources"),
         all_src_active,
         cx.listener(|this, _, _, cx| {
             this.clear_organize_sources(cx);
@@ -741,7 +738,7 @@ fn render_config_body(
                         .items_center()
                         .gap(px(SPACE_2))
                         .flex_wrap()
-                        .child(section_label("时间范围"))
+                        .child(section_label(t!("organize.time_range_label")))
                         .child(days_row),
                 )
                 .child(
@@ -749,9 +746,9 @@ fn render_config_body(
                         .items_center()
                         .gap(px(SPACE_2))
                         .flex_wrap()
-                        .child(section_label("深度"))
+                        .child(section_label(t!("organize.depth_label")))
                         .child(depth_row)
-                        .child(section_label("上限"))
+                        .child(section_label(t!("organize.cap_label")))
                         .child(cap_row),
                 ),
         )
@@ -760,7 +757,7 @@ fn render_config_body(
                 .items_center()
                 .gap(px(SPACE_2))
                 .flex_wrap()
-                .child(section_label("来源筛选"))
+                .child(section_label(t!("organize.source_filter_label")))
                 .child(source_chips),
         )
         .child(
@@ -777,9 +774,14 @@ fn render_config_body(
                 .child(
                     Checkbox::new("org-chk-native")
                         .checked(req.include_native_memories)
-                        .label(format!(
-                            "纳入各 Agent 原生记忆（本项目 {proj_native_cnt} 条 + 全局 {global_native_cnt} 条）"
-                        ))
+                        .label(
+                            t!(
+                                "organize.include_native",
+                                proj = proj_native_cnt,
+                                global = global_native_cnt
+                            )
+                            .into_owned(),
+                        )
                         .on_change(cx.listener(|this, v: &bool, _, cx| {
                             this.set_organize_flag("native", *v, cx);
                         })),
@@ -799,7 +801,7 @@ fn render_config_body(
                         .child(
                             Checkbox::new("org-chk-l0")
                                 .checked(req.generate_brief)
-                                .label("项目简报 L0")
+                                .label(t!("organize.chk_l0").into_owned())
                                 .on_change(cx.listener(|this, v: &bool, _, cx| {
                                     this.set_organize_flag("brief", *v, cx);
                                 })),
@@ -807,7 +809,7 @@ fn render_config_body(
                         .child(
                             Checkbox::new("org-chk-l1")
                                 .checked(req.extract_memories)
-                                .label("长期记忆卡 L1")
+                                .label(t!("organize.chk_l1").into_owned())
                                 .on_change(cx.listener(|this, v: &bool, _, cx| {
                                     this.set_organize_flag("cards", *v, cx);
                                 })),
@@ -815,7 +817,7 @@ fn render_config_body(
                         .child(
                             Checkbox::new("org-chk-obs")
                                 .checked(req.check_obsolete)
-                                .label("检测过时记忆")
+                                .label(t!("organize.chk_obsolete").into_owned())
                                 .on_change(cx.listener(|this, v: &bool, _, cx| {
                                     this.set_organize_flag("obsolete", *v, cx);
                                 })),
@@ -828,7 +830,7 @@ fn render_config_body(
                         .flex_shrink_0()
                         .child(select_chip(
                             "org-mode-pending",
-                            "进入待审队列（推荐）",
+                            t!("organize.mode_pending"),
                             req.write_mode == OrganizeWriteMode::PendingReview,
                             cx.listener(|this, _, _, cx| {
                                 this.set_organize_write_mode(OrganizeWriteMode::PendingReview, cx);
@@ -836,7 +838,7 @@ fn render_config_body(
                         ))
                         .child(select_chip(
                             "org-mode-direct",
-                            "直接生效",
+                            t!("organize.mode_direct"),
                             req.write_mode == OrganizeWriteMode::DirectApply,
                             cx.listener(|this, _, _, cx| {
                                 this.set_organize_write_mode(OrganizeWriteMode::DirectApply, cx);
@@ -879,13 +881,13 @@ fn render_config_body(
                             } else {
                                 pal().indigo_active
                             }))
-                            .child(format!(
-                                "{} 会话 · {} 有效事件 · {} 原生记忆 · 预估输入 ~{} / 输出 ~{} tok",
-                                prev.session_count,
-                                prev.event_count,
-                                total_native,
-                                prev.estimated_input_tokens,
-                                prev.estimated_output_tokens
+                            .child(t!(
+                                "organize.preview_summary",
+                                sessions = prev.session_count,
+                                events = prev.event_count,
+                                native = total_native,
+                                est_in = prev.estimated_input_tokens,
+                                est_out = prev.estimated_output_tokens
                             )),
                     )
                     .child(if app.organize_preview_loading {
@@ -926,10 +928,7 @@ fn render_config_body(
             card = card.child(notice_banner(
                 IconName::TriangleAlert,
                 PillTone::Ochre,
-                format!(
-                    "素材超出上限，将优先保留最新会话与原生记忆并截取至 {} tokens。",
-                    prev.token_cap
-                ),
+                t!("organize.truncate_warn", cap = prev.token_cap),
             ));
         }
 
@@ -964,7 +963,7 @@ fn render_config_body(
                             .text_size(px(FONT_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(pal().ink_2))
-                            .child("预览待整理素材（已自动脱敏）"),
+                            .child(t!("organize.preview_digest_toggle")),
                     ),
             )
             .child(
@@ -973,9 +972,10 @@ fn render_config_body(
                     .text_size(px(FONT_MONO_META))
                     .text_color(rgb(pal().ink_muted))
                     .child(if prev.excluded_noise_count > 0 {
-                        format!("已过滤 {} 条噪音", prev.excluded_noise_count)
+                        t!("organize.noise_filtered", count = prev.excluded_noise_count)
+                            .into_owned()
                     } else {
-                        "无噪音剔除".to_string()
+                        t!("organize.noise_none").into_owned()
                     }),
             );
 
@@ -987,7 +987,7 @@ fn render_config_body(
             .bg(rgb(pal().bg_card))
             .text_size(px(FONT_MONO_META))
             .child(if prev.digest_preview.trim().is_empty() {
-                "当前筛选范围内暂无可整理的有效对话或原生记忆。".to_string()
+                t!("organize.digest_empty").into_owned()
             } else {
                 prev.digest_preview.clone()
             });
@@ -1013,7 +1013,7 @@ fn render_config_body(
                         div()
                             .text_size(px(FONT_CAPTION))
                             .text_color(rgb(pal().ink_muted))
-                            .child("正在计算待整理素材范围与 Token 预估…"),
+                            .child(t!("organize.preview_computing")),
                     ),
             )
     };
@@ -1064,16 +1064,16 @@ fn render_config_footer(
 
     let left_note = if !selected_avail {
         if app.organize_use_builtin {
-            "请先配置并补全一个可用的内置模型 API，或切换至本机 CLI Agent。".to_string()
+            t!("organize.footer_need_builtin").into_owned()
         } else {
-            "所选 Agent CLI 未在本机检测到，请切换已安装的 CLI 或使用内置模型 API。".to_string()
+            t!("organize.footer_need_cli").into_owned()
         }
     } else if !has_content {
-        "当前范围无可用素材，请放宽时间范围或勾选原生记忆。".to_string()
+        t!("organize.footer_no_content").into_owned()
     } else if app.organize_use_builtin {
-        "仅发送脱敏摘要至所选模型 API，不执行本机命令或修改源码。".to_string()
+        t!("organize.footer_builtin_note").into_owned()
     } else {
-        "仅在只读沙箱中读取脱敏摘要，偏好已自动保存。".to_string()
+        t!("organize.footer_cli_note").into_owned()
     };
 
     h_flex()
@@ -1096,7 +1096,7 @@ fn render_config_footer(
                 .gap(px(8.))
                 .child(action_btn(
                     "org-cancel",
-                    "取消",
+                    t!("organize.cancel"),
                     BtnKind::Secondary,
                     None,
                     false,
@@ -1107,7 +1107,7 @@ fn render_config_footer(
                 ))
                 .child(action_btn(
                     "org-start",
-                    "开始 AI 整理",
+                    t!("organize.start"),
                     BtnKind::Primary,
                     Some(IconName::Sparkles),
                     false,
@@ -1129,10 +1129,10 @@ fn render_running_body(
     let pct = prog.map(|p| p.percent).unwrap_or(10).clamp(4, 100);
     let elapsed_ms = prog.map(|p| p.elapsed_ms).unwrap_or(0);
     let message = prog
-        .map(|p| p.message.as_str())
-        .unwrap_or("正在准备脱敏摘要与原生记忆…");
+        .map(|p| p.message.clone())
+        .unwrap_or_else(|| t!("organize.preparing_default_msg").into_owned());
 
-    let (agent_label, model_label, eff_label): (String, String, &'static str) =
+    let (agent_label, model_label, eff_label): (String, String, String) =
         if app.organize_use_builtin {
             if let Some(item) = app
                 .snapshot
@@ -1140,16 +1140,20 @@ fn render_running_body(
                 .resolve_ai_config(app.organize_ai_config_id.as_deref())
             {
                 (
-                    format!("内置 API · {}", item.name),
+                    t!("organize.builtin_api_named", name = item.name).into_owned(),
                     item.config.model.clone(),
                     item.config
                         .reasoning_level
                         .as_effort_str()
                         .map(effort_label_zh)
-                        .unwrap_or("默认"),
+                        .unwrap_or_else(|| t!("organize.model_default").into_owned()),
                 )
             } else {
-                ("内置模型 API".to_string(), "默认模型".to_string(), "默认")
+                (
+                    t!("organize.builtin_api").into_owned(),
+                    t!("organize.default_model").into_owned(),
+                    t!("organize.model_default").into_owned(),
+                )
             }
         } else {
             let ag_lbl = app
@@ -1164,14 +1168,14 @@ fn render_running_body(
                 .model
                 .as_deref()
                 .filter(|s| !s.is_empty() && *s != "default")
-                .unwrap_or("默认模型")
-                .to_string();
+                .map(str::to_string)
+                .unwrap_or_else(|| t!("organize.default_model").into_owned());
             let ef_lbl = app
                 .organize_req
                 .effort
                 .as_deref()
                 .map(effort_label_zh)
-                .unwrap_or("中");
+                .unwrap_or_else(|| t!("effort.medium").into_owned());
             (ag_lbl, mod_lbl, ef_lbl)
         };
     let est_in = app
@@ -1181,10 +1185,10 @@ fn render_running_body(
         .unwrap_or(0);
 
     let steps = [
-        ("准备素材", "扫描近期会话与原生记忆并脱敏"),
-        ("调用 Agent 思考中", "只读沙箱执行结构化整理"),
-        ("解析结构化记忆", "校验 JSON 与证据出处 ID"),
-        ("写入与冲突检测", "区分新提议、冲突与过时记忆"),
+        (t!("organize.step_prepare_title"), t!("organize.step_prepare_sub")),
+        (t!("organize.step_agent_title"), t!("organize.step_agent_sub")),
+        (t!("organize.step_parse_title"), t!("organize.step_parse_sub")),
+        (t!("organize.step_write_title"), t!("organize.step_write_sub")),
     ];
 
     let mut stepper = v_flex().w_full().gap(px(8.));
@@ -1267,13 +1271,13 @@ fn render_running_body(
                                         } else {
                                             pal().ink_muted
                                         }))
-                                        .child(*title),
+                                        .child(title.clone()),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(FONT_CAPTION))
                                         .text_color(rgb(pal().ink_muted))
-                                        .child(*sub),
+                                        .child(sub.clone()),
                                 ),
                         ),
                 )
@@ -1289,11 +1293,11 @@ fn render_running_body(
                             pal().ink_muted
                         }))
                         .child(if done {
-                            "完成"
+                            t!("organize.step_done")
                         } else if current {
-                            "进行中"
+                            t!("organize.step_running")
                         } else {
-                            "等待"
+                            t!("organize.step_waiting")
                         }),
                 ),
         );
@@ -1334,7 +1338,11 @@ fn render_running_body(
                                 .text_size(px(FONT_MONO_META))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(pal().indigo_active))
-                                .child(format!("已用 {} · {pct}%", format_elapsed_s(elapsed_ms))),
+                                .child(t!(
+                                    "organize.elapsed_pct",
+                                    elapsed = format_elapsed_s(elapsed_ms),
+                                    pct = pct
+                                )),
                         ),
                 )
                 .child(
@@ -1357,8 +1365,12 @@ fn render_running_body(
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_MONO_META))
                         .text_color(rgb(pal().ink_muted))
-                        .child(format!(
-                            "{agent_label} · {model_label} · 强度{eff_label} · 预估输入 ~{est_in} tok"
+                        .child(t!(
+                            "organize.running_meta",
+                            agent = agent_label,
+                            model = model_label,
+                            effort = eff_label,
+                            est_in = est_in
                         )),
                 ),
         )
@@ -1378,11 +1390,11 @@ fn render_running_footer(
             div()
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(pal().ink_muted))
-                .child("运行中可随时停止，未完成输出不会覆盖现有项目简报。"),
+                .child(t!("organize.running_note")),
         )
         .child(action_btn(
             "org-stop",
-            "停止取消",
+            t!("organize.stop_cancel"),
             BtnKind::Danger,
             Some(IconName::X),
             false,
@@ -1402,26 +1414,32 @@ fn render_result_body(
             div()
                 .text_size(px(FONT_UI_SM))
                 .text_color(rgb(pal().ink_muted))
-                .child("暂无整理结果。"),
+                .child(t!("organize.result_empty")),
         );
     };
 
     let tok_line = match (res.actual_input_tokens, res.actual_output_tokens) {
-        (Some(ain), Some(aout)) => format!(
-            "实际输入 {ain} / 预估 {} tok · 输出 {aout} tok · 耗时 {}",
-            res.estimated_input_tokens,
-            format_elapsed_s(res.elapsed_ms)
-        ),
-        (Some(ain), None) => format!(
-            "实际输入 {ain} / 预估 {} tok · 耗时 {}",
-            res.estimated_input_tokens,
-            format_elapsed_s(res.elapsed_ms)
-        ),
-        _ => format!(
-            "预估输入 {} tok · 耗时 {}",
-            res.estimated_input_tokens,
-            format_elapsed_s(res.elapsed_ms)
-        ),
+        (Some(ain), Some(aout)) => t!(
+            "organize.tok_actual_both",
+            ain = ain,
+            est = res.estimated_input_tokens,
+            aout = aout,
+            elapsed = format_elapsed_s(res.elapsed_ms)
+        )
+        .into_owned(),
+        (Some(ain), None) => t!(
+            "organize.tok_actual_in",
+            ain = ain,
+            est = res.estimated_input_tokens,
+            elapsed = format_elapsed_s(res.elapsed_ms)
+        )
+        .into_owned(),
+        _ => t!(
+            "organize.tok_estimated",
+            est = res.estimated_input_tokens,
+            elapsed = format_elapsed_s(res.elapsed_ms)
+        )
+        .into_owned(),
     };
 
     let mut body = v_flex().w_full().gap(px(SPACE_SECTION)).child(
@@ -1444,14 +1462,14 @@ fn render_result_body(
                                     .text_size(px(FONT_UI_SM))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(pal().ok))
-                                    .child(format!(
-                                        "{} 整理完成（{} 张记忆卡）",
-                                        if let Some(prov) = res.agent_id.strip_prefix("builtin:") {
-                                            format!("内置 API ({prov})")
+                                    .child(t!(
+                                        "organize.result_done",
+                                        agent = if let Some(prov) = res.agent_id.strip_prefix("builtin:") {
+                                            t!("organize.builtin_api_prov", prov = prov).into_owned()
                                         } else {
-                                            agent_short_name(&res.agent_id).to_string()
+                                            agent_short_name(&res.agent_id)
                                         },
-                                        res.cards.len()
+                                        count = res.cards.len()
                                     )),
                             ),
                     )
@@ -1493,15 +1511,15 @@ fn render_result_body(
                                 .text_size(px(FONT_CARD_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(pal().ink_focal))
-                                .child("建议的项目简报（L0）"),
+                                .child(t!("organize.proposed_l0_title")),
                         )
                         .child(if res.brief_applied {
-                            pill_with_icon(IconName::Check, "已采纳为简报", PillTone::Ok)
+                            pill_with_icon(IconName::Check, t!("organize.brief_applied"), PillTone::Ok)
                                 .into_any_element()
                         } else {
                             action_btn(
                                 "org-apply-brief",
-                                "采纳为项目简报",
+                                t!("organize.apply_brief"),
                                 BtnKind::Primary,
                                 Some(IconName::Check),
                                 true,
@@ -1527,22 +1545,25 @@ fn render_result_body(
         body = body.child(notice_banner(
             IconName::Clock,
             PillTone::Ochre,
-            format!(
-                "检测到 {} 条可能过时的旧记忆，已标记 {} 条待复核。",
-                res.obsolete_memory_ids.len(),
-                res.obsolete_marked_count
+            t!(
+                "organize.obsolete_notice",
+                found = res.obsolete_memory_ids.len(),
+                marked = res.obsolete_marked_count
             ),
         ));
     }
 
     if !res.cards.is_empty() {
         let mut cards_col = v_flex().w_full().gap(px(SPACE_GROUP));
-        cards_col = cards_col.child(section_label(format!("提取的长期记忆卡（{}）", res.cards.len())));
+        cards_col = cards_col.child(section_label(t!(
+            "organize.extracted_cards_title",
+            count = res.cards.len()
+        )));
         for c in &res.cards {
             let (st_label, st_tone) = match c.status.as_str() {
-                "active" => ("已生效", PillTone::Ok),
-                "conflict" => ("冲突待裁决", PillTone::Rose),
-                _ => ("待审", PillTone::Ochre),
+                "active" => (t!("organize.card_active"), PillTone::Ok),
+                "conflict" => (t!("organize.card_conflict"), PillTone::Rose),
+                _ => (t!("organize.card_pending"), PillTone::Ochre),
             };
             cards_col = cards_col.child(
                 tonal_well()
@@ -1570,7 +1591,10 @@ fn render_result_body(
                                     .font_family(MONO_FONT)
                                     .text_size(px(FONT_MONO_META))
                                     .text_color(rgb(pal().ink_muted))
-                                    .child(format!("{} 证据", c.evidence_event_ids.len())),
+                                    .child(t!(
+                                        "organize.card_evidence_count",
+                                        count = c.evidence_event_ids.len()
+                                    )),
                             ),
                     )
                     .child(
@@ -1599,7 +1623,7 @@ fn render_result_footer(
         .gap(px(8.))
         .child(action_btn(
             "org-res-done",
-            "已自动生效 · 完成",
+            t!("organize.done_auto_applied"),
             BtnKind::Primary,
             Some(IconName::Check),
             false,

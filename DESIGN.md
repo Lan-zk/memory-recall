@@ -215,7 +215,7 @@ components:
 
 Memory Recall is an Operate-mode native desktop workbench built with Rust and GPUI for coding-agent developers. Its Nordic cool-slate glass shell borrows atmosphere from the operating system (`WindowBackgroundAppearance::Blurred` on macOS, `MicaBackdrop` on Windows) along the outer perimeter—titlebar, left navigation rail, and status bar—while anchoring daily reading and action inside a quiet matte floating inset sheet (~86% opacity) and crisp, opaque inner cards. The material contract is intentional: the frame breathes with the desktop, and the workspace stays utterly calm and high-contrast over any wallpaper.
 
-Every visual choice prioritizes low-intervention clarity over spectacle or raw database exposure. Controls use plain engineering Chinese labels and semantic status pills rather than manual-like walls of explanatory prose. Sci-fi telemetry vocabulary (`神经能量蒸馏`, `蒸馏核`, `突触`, `会话海洋`, `开场热核`), murky light-mode glass that swallows sidebar contrast, raw SQLite-table aesthetics, and misleading completion-style progress bars for token budgets are explicitly rejected.
+Every visual choice prioritizes low-intervention clarity over spectacle or raw database exposure. Controls use plain, bilingual (`zh-CN` / `en`) engineering labels via `rust-i18n` and semantic status pills rather than manual-like walls of explanatory prose. Sci-fi telemetry vocabulary (`神经能量蒸馏`, `蒸馏核`, `突触`, `会话海洋`, `开场热核`), murky light-mode glass that swallows sidebar contrast, raw SQLite-table aesthetics, and misleading completion-style progress bars for token budgets are explicitly rejected.
 
 The app adapts automatically to OS Light and Dark appearances (`System` default, with explicit `Light` and `Dark` overrides in Settings), anchored by the geometric **E · 折翼书签 M** brand mark rendered natively via GPU vector paths.
 
@@ -388,7 +388,7 @@ Minimal persistent chrome that stays visually lighter than the inset workspace.
 - **Do** pair every edge-flush child inside a `12px` bordered container with an explicit `11px` inner radius (`rounded_t`/`rounded_l`/`rounded_r`/`rounded_b`) to match GPUI's rectangular clip behavior.
 - **Do** maintain the `11px` typographic hard floor across all labels, timestamps, badges, and chart axes, and keep `Theme.font_size` pinned at `16px`.
 - **Do** express L0 budget consumption with semantic health pills (`轻量 · 预算充裕`, etc.) plus exact monospace token counts (`~X / 4,000 tok`).
-- **Do** use plain, calm engineering Chinese copy tailored to Operate-mode scanning, with concise labels and zero instructional filler.
+- **Do** use plain, calm bilingual (`zh-CN` / `en`) engineering copy tailored to Operate-mode scanning, with concise labels and zero instructional filler. Keep both `crates/memory-gui/locales/zh-CN.yml` and `en.yml` in sync.
 - **Do** test both Light and Dark appearances against dark and light wallpapers so luminous milk glass (`rgba(240, 244, 250, 0.80)`) and ink contrast stay crisp.
 - **Do** drive continuous ambient canvas loops with a constant `ElementId` and strictly integer multiples of `TAU` / `1.0`, freezing frames in `--demo` mode.
 - **Do** use full-perimeter `1px` soft bordered `notice_banner` containers for alerts and status notices.

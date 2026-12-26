@@ -45,6 +45,10 @@ fn default_theme_mode() -> String {
     "system".to_string()
 }
 
+fn default_language_mode() -> String {
+    "system".to_string()
+}
+
 fn default_organize_agent_id() -> String {
     "claude".to_string()
 }
@@ -243,6 +247,8 @@ pub enum UpdateSource {
 pub struct UiPreferences {
     #[serde(default = "default_theme_mode")]
     pub theme: String,
+    #[serde(default = "default_language_mode")]
+    pub language: String,
     #[serde(default = "default_context_budget")]
     pub context_token_budget: usize,
     #[serde(default)]
@@ -265,6 +271,7 @@ impl Default for UiPreferences {
     fn default() -> Self {
         Self {
             theme: default_theme_mode(),
+            language: default_language_mode(),
             context_token_budget: default_context_budget(),
             developer_insights_expanded: false,
             last_selected_project: None,

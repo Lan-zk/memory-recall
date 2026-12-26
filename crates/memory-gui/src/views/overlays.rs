@@ -56,13 +56,13 @@ pub fn render_command_palette(
                 .text_center()
                 .text_size(px(FONT_UI_SM))
                 .text_color(rgb(pal().ink_muted))
-                .child("未找到匹配的命令或对话"),
+                .child(t!("overlays.palette_empty").into_owned()),
         );
     } else {
         let mut last_group = "";
         for (idx, item) in items.iter().enumerate() {
-            if item.group != last_group {
-                last_group = item.group;
+            if item.group.as_str() != last_group {
+                last_group = item.group.as_str();
                 list = list.child(
                     div()
                         .px(px(SPACE_3))
@@ -71,7 +71,7 @@ pub fn render_command_palette(
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink_muted))
-                        .child(item.group),
+                        .child(item.group.clone()),
                 );
             }
             let is_sel = idx == selected;
@@ -185,7 +185,7 @@ pub fn render_command_palette(
                                 Input::new(&app.palette_input)
                                     .h(px(34.))
                                     .cleanable(true)
-                                    .aria_label("搜索命令或对话")
+                                    .aria_label(t!("overlays.palette_search_aria").into_owned())
                                     .prefix(
                                         Icon::new(IconName::Search)
                                             .small()
@@ -221,8 +221,8 @@ pub fn render_command_palette(
                         .justify_between()
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
-                        .child("↑/↓ 选择 · Enter 执行 · Esc 关闭")
-                        .child(format!("{} 条结果", items.len())),
+                        .child(t!("overlays.palette_hint").into_owned())
+                        .child(t!("overlays.palette_results", count = items.len()).into_owned()),
                 )
                 .with_animation(
                     SharedString::from(format!("pal-enter-{}", app.palette_open_gen)),
@@ -269,8 +269,8 @@ pub fn render_project_picker(
 
     if filtered.is_empty() {
         let empty_msg = match app.project_picker_tab {
-            ProjectPickerTab::Hidden => "暂无已隐藏项目",
-            _ => "没有匹配的项目",
+            ProjectPickerTab::Hidden => t!("overlays.picker_empty_hidden").into_owned(),
+            _ => t!("overlays.picker_empty").into_owned(),
         };
         list = list.child(
             div()
@@ -299,7 +299,7 @@ pub fn render_project_picker(
             let pid_hide = pid.clone();
             let pending = (proj.pending_count + proj.conflict_count) as usize;
             let path_sub = if proj.project_path.is_empty() {
-                "手动添加项目".to_string()
+                t!("overlays.picker_manual_path").into_owned()
             } else {
                 proj.project_path.clone()
             };
@@ -323,7 +323,7 @@ pub fn render_project_picker(
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
                         .flex_shrink_0()
-                        .child("Bot/临时"),
+                        .child(t!("overlays.picker_bot_temp").into_owned()),
                 );
             }
             if is_hidden && app.project_picker_tab != ProjectPickerTab::Hidden {
@@ -332,25 +332,32 @@ pub fn render_project_picker(
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
                         .flex_shrink_0()
-                        .child("· 已隐藏"),
+                        .child(t!("overlays.picker_hidden_dot").into_owned()),
                 );
             }
 
             let mut trailing = h_flex().items_center().gap(px(SPACE_2)).flex_shrink_0();
             if pending > 0 {
-                trailing = trailing.child(pill(format!("待审 {pending}"), PillTone::Ochre));
+                trailing = trailing.child(pill(
+                    t!("overlays.picker_pending", count = pending).into_owned(),
+                    PillTone::Ochre,
+                ));
             }
             trailing = trailing.child(
                 div()
                     .font_family(MONO_FONT)
                     .text_size(px(FONT_MONO_META))
                     .text_color(rgb(pal().ink_muted))
-                    .child(format!("{} 会话", proj.session_count)),
+                    .child(t!("overlays.picker_sessions", count = proj.session_count).into_owned()),
             );
 
             let pin_btn = div()
                 .id(SharedString::from(format!("pp-pin-{pid}")))
-                .aria_label(if is_pinned { "取消置顶" } else { "置顶项目" })
+                .aria_label(if is_pinned {
+                    t!("overlays.picker_unpin").into_owned()
+                } else {
+                    t!("overlays.picker_pin").into_owned()
+                })
                 .size(px(24.))
                 .rounded(px(6.))
                 .flex()
@@ -370,7 +377,11 @@ pub fn render_project_picker(
 
             let hide_btn = div()
                 .id(SharedString::from(format!("pp-hide-{pid}")))
-                .aria_label(if is_hidden { "恢复显示" } else { "隐藏项目" })
+                .aria_label(if is_hidden {
+                    t!("overlays.picker_show").into_owned()
+                } else {
+                    t!("overlays.picker_hide").into_owned()
+                })
                 .size(px(24.))
                 .rounded(px(6.))
                 .flex()
@@ -508,7 +519,7 @@ pub fn render_project_picker(
                                         Input::new(&app.project_picker_input)
                                             .h(px(34.))
                                             .cleanable(true)
-                                            .aria_label("筛选项目")
+                                            .aria_label(t!("overlays.picker_filter_aria").into_owned())
                                             .prefix(
                                                 Icon::new(IconName::Search)
                                                     .small()
@@ -537,9 +548,15 @@ pub fn render_project_picker(
                                 TabBar::new("project-picker-tabs")
                                     .segmented()
                                     .selected_index(tab_idx)
-                                    .child(Tab::new().label(format!("常用项目 ({curated_cnt})")))
-                                    .child(Tab::new().label(format!("全部 · 含单次/Bot ({})", all_merged.len())))
-                                    .child(Tab::new().label(format!("已隐藏 ({hidden_cnt})")))
+                                    .child(Tab::new().label(
+                                        t!("overlays.picker_tab_curated", count = curated_cnt).into_owned(),
+                                    ))
+                                    .child(Tab::new().label(
+                                        t!("overlays.picker_tab_all", count = all_merged.len()).into_owned(),
+                                    ))
+                                    .child(Tab::new().label(
+                                        t!("overlays.picker_tab_hidden", count = hidden_cnt).into_owned(),
+                                    ))
                                     .on_click(cx.listener(|this, idx: &usize, _, cx| {
                                         this.project_picker_tab = match *idx {
                                             0 => ProjectPickerTab::Curated,
@@ -571,19 +588,19 @@ pub fn render_project_picker(
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(pal().ink_2))
                                         .flex_shrink_0()
-                                        .child("手动添加"),
+                                        .child(t!("overlays.picker_add_manual").into_owned()),
                                 )
                                 .child(
                                     div().flex_1().min_w_0().child(
                                         Input::new(&app.add_project_path_input)
                                             .h(px(28.))
                                             .cleanable(true)
-                                            .aria_label("本地项目路径"),
+                                            .aria_label(t!("overlays.picker_path_aria").into_owned()),
                                     ),
                                 )
                                 .child(action_btn(
                                     "pp-add-custom",
-                                    "添加",
+                                    t!("overlays.picker_add_btn").into_owned(),
                                     BtnKind::Secondary,
                                     Some(IconName::Plus),
                                     true,
@@ -599,8 +616,15 @@ pub fn render_project_picker(
                                 .justify_between()
                                 .text_size(px(FONT_CAPTION))
                                 .text_color(rgb(pal().ink_muted))
-                                .child("↑/↓ 选择 · Enter 切换 · 星标置顶 · 眼睛隐藏")
-                                .child(format!("{} / {} 个项目", filtered.len(), all_merged.len())),
+                                .child(t!("overlays.picker_hint").into_owned())
+                                .child(
+                                    t!(
+                                        "overlays.picker_count",
+                                        shown = filtered.len(),
+                                        total = all_merged.len()
+                                    )
+                                    .into_owned(),
+                                ),
                         ),
                 )
                 .with_animation(
@@ -657,7 +681,7 @@ pub fn render_toast(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.undo_archive_memory(id.clone(), prev_status.clone(), cx);
                 }))
-                .child("撤销"),
+                .child(t!("overlays.toast_undo").into_owned()),
         );
     }
 
@@ -696,12 +720,12 @@ pub fn open_remember_modal(
     };
     let title_state: Entity<InputState> = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder("简明标题（必填，例如：MCP 默认项目级接入）")
+            .placeholder(t!("overlays.rem_title_ph").into_owned())
             .default_value(suggested_title)
     });
     let body_state: Entity<TextareaState> = cx.new(|cx| {
         TextareaState::new(window, cx)
-            .placeholder("记录结论、原因或避坑细节…")
+            .placeholder(t!("overlays.rem_body_ph").into_owned())
             .default_value(quote.clone())
     });
     let selected_kind: Rc<Cell<&'static str>> = Rc::new(Cell::new("decision"));
@@ -710,10 +734,10 @@ pub fn open_remember_modal(
     let error_text: Rc<std::cell::RefCell<Option<String>>> = Rc::new(std::cell::RefCell::new(None));
 
     let kind_options = [
-        ("decision", "已决定"),
-        ("pitfall", "避坑"),
-        ("rule", "经验规则"),
-        ("verify", "待验证"),
+        ("decision", t!("memory_kind.decision").into_owned()),
+        ("pitfall", t!("memory_kind.pitfall").into_owned()),
+        ("rule", t!("memory_kind.rule").into_owned()),
+        ("verify", t!("memory_kind.verify").into_owned()),
     ];
 
     window.open_dialog(cx, move |dialog: Dialog, window, cx| {
@@ -725,9 +749,10 @@ pub fn open_remember_modal(
         }
 
         let mut kind_row = h_flex().gap(px(SPACE_2)).flex_wrap();
-        for (k, lbl) in kind_options {
-            let active = selected_kind.get() == k;
+        for (k, lbl) in &kind_options {
+            let active = selected_kind.get() == *k;
             let sk = selected_kind.clone();
+            let k_val = *k;
             kind_row = kind_row.child(
                 div()
                     .id(SharedString::from(format!("rem-kind-{k}")))
@@ -744,9 +769,9 @@ pub fn open_remember_modal(
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
                     .on_click(move |_, _, _| {
-                        sk.set(k);
+                        sk.set(k_val);
                     })
-                    .child(lbl),
+                    .child(lbl.clone()),
             );
         }
 
@@ -772,7 +797,7 @@ pub fn open_remember_modal(
                     .on_click(move |_, _, _| {
                         sg_proj.set(false);
                     })
-                    .child(format!("当前项目（{default_project}）")),
+                    .child(t!("overlays.rem_scope_proj", project = default_project.as_str()).into_owned()),
             )
             .child(
                 div()
@@ -791,13 +816,19 @@ pub fn open_remember_modal(
                     .on_click(move |_, _, _| {
                         sg_glob.set(true);
                     })
-                    .child("global（跨项目个人偏好）"),
+                    .child(t!("overlays.rem_scope_global").into_owned()),
             );
 
         let prov = if !session_id.is_empty() && event_id > 0 {
-            format!("来源：{source_agent} · 会话 {session_id} · 第 {event_id} 条")
+            t!(
+                "overlays.rem_prov_event",
+                agent = source_agent.as_str(),
+                session = session_id.as_str(),
+                event = event_id
+            )
+            .into_owned()
         } else {
-            format!("来源：手动添加到项目 {default_project}")
+            t!("overlays.rem_prov_manual", project = default_project.as_str()).into_owned()
         };
 
         let mut body = v_flex()
@@ -810,7 +841,7 @@ pub fn open_remember_modal(
                             .text_size(px(FONT_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(pal().ink_2))
-                            .child("记忆类型"),
+                            .child(t!("overlays.rem_kind_label").into_owned()),
                     )
                     .child(kind_row),
             )
@@ -822,7 +853,7 @@ pub fn open_remember_modal(
                             .text_size(px(FONT_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(pal().ink_2))
-                            .child("归属范围"),
+                            .child(t!("overlays.rem_scope_label").into_owned()),
                     )
                     .child(scope_row),
             )
@@ -834,7 +865,7 @@ pub fn open_remember_modal(
                             .text_size(px(FONT_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(pal().ink_2))
-                            .child("简明标题 *"),
+                            .child(t!("overlays.rem_title_label").into_owned()),
                     )
                     .child(Input::new(&title_state).h(px(32.))),
             )
@@ -846,7 +877,7 @@ pub fn open_remember_modal(
                             .text_size(px(FONT_CAPTION))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(pal().ink_2))
-                            .child("记忆内容（保存时自动脱敏）"),
+                            .child(t!("overlays.rem_body_label").into_owned()),
                     )
                     .child(Textarea::new(&body_state).h(px(104.))),
             )
@@ -879,7 +910,7 @@ pub fn open_remember_modal(
                     .text_size(px(FONT_CARD_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(pal().ink))
-                    .child("记住这条结论"),
+                    .child(t!("overlays.rem_dialog_title").into_owned()),
             )
             .child(body)
             .footer(
@@ -889,7 +920,7 @@ pub fn open_remember_modal(
                     .gap(px(8.))
                     .child(action_btn(
                         "rem-cancel",
-                        "取消",
+                        t!("common.cancel").into_owned(),
                         BtnKind::Secondary,
                         None,
                         false,
@@ -900,7 +931,7 @@ pub fn open_remember_modal(
                     ))
                     .child(action_btn(
                         "rem-confirm",
-                        "确认记住",
+                        t!("overlays.rem_confirm_btn").into_owned(),
                         BtnKind::Primary,
                         Some(IconName::BookmarkCheck),
                         false,
@@ -909,7 +940,8 @@ pub fn open_remember_modal(
                             let title = t_save.read(cx).value().to_string();
                             let body = b_save.read(cx).value().to_string();
                             if title.trim().is_empty() {
-                                *e_save.borrow_mut() = Some("请填写简明标题后再保存。".into());
+                                *e_save.borrow_mut() =
+                                    Some(t!("overlays.rem_title_required").into_owned());
                                 return;
                             }
                             let scope = if s_save.get() { "global" } else { "project" };
@@ -984,7 +1016,7 @@ pub fn open_text_preview_modal(
                     .gap(px(8.))
                     .child(action_btn(
                         "prev-copy",
-                        "复制文本",
+                        t!("overlays.preview_copy").into_owned(),
                         BtnKind::Secondary,
                         Some(IconName::Copy),
                         true,
@@ -995,7 +1027,7 @@ pub fn open_text_preview_modal(
                     ))
                     .child(action_btn(
                         "prev-close",
-                        "关闭",
+                        t!("common.close").into_owned(),
                         BtnKind::Primary,
                         None,
                         true,
@@ -1058,7 +1090,11 @@ pub fn open_uninstall_confirm_modal(
                         .justify_between()
                         .gap(px(8.))
                         .text_size(px(FONT_UI_SM))
-                        .child(div().text_color(rgb(pal().ink)).child("mrecall 命令行入口"))
+                        .child(
+                            div()
+                                .text_color(rgb(pal().ink))
+                                .child(t!("overlays.uninst_cli_label").into_owned()),
+                        )
                         .child(
                             div()
                                 .max_w(px(260.))
@@ -1077,12 +1113,16 @@ pub fn open_uninstall_confirm_modal(
                         .justify_between()
                         .gap(px(8.))
                         .text_size(px(FONT_UI_SM))
-                        .child(div().text_color(rgb(pal().ink)).child("后台实时监听（Watch）"))
+                        .child(
+                            div()
+                                .text_color(rgb(pal().ink))
+                                .child(t!("overlays.uninst_watch_label").into_owned()),
+                        )
                         .child(
                             div()
                                 .text_size(px(FONT_CAPTION))
                                 .text_color(rgb(pal().ink_muted))
-                                .child("将会停止"),
+                                .child(t!("overlays.uninst_watch_stop").into_owned()),
                         ),
                 );
             }
@@ -1100,7 +1140,7 @@ pub fn open_uninstall_confirm_modal(
                             div()
                                 .text_color(rgb(pal().rose))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("本地数据目录（永久删除）"),
+                                .child(t!("overlays.uninst_data_purge").into_owned()),
                         )
                         .child(
                             div()
@@ -1123,13 +1163,13 @@ pub fn open_uninstall_confirm_modal(
             notice_banner(
                 IconName::TriangleAlert,
                 PillTone::Rose,
-                "此操作将永久删除本地数据库、配置与备份，且无法撤销。各 Agent 原始对话历史不会被触碰。",
+                t!("overlays.uninst_banner_purge").into_owned(),
             )
         } else {
             notice_banner(
                 IconName::Info,
                 PillTone::Neutral,
-                "仅移除 memory-recall 自身接入项与后台监听；本地数据库、备份与各 Agent 原始历史均会保留。",
+                t!("overlays.uninst_banner_keep").into_owned(),
             )
         };
 
@@ -1142,7 +1182,7 @@ pub fn open_uninstall_confirm_modal(
                     .text_size(px(FONT_CARD_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(pal().ink))
-                    .child("确认卸载 Memory Recall 接入项"),
+                    .child(t!("overlays.uninst_dialog_title").into_owned()),
             )
             .child(
                 v_flex()
@@ -1156,7 +1196,7 @@ pub fn open_uninstall_confirm_modal(
                                     .text_size(px(FONT_CAPTION))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(pal().ink_2))
-                                    .child("将执行的清理项目"),
+                                    .child(t!("overlays.uninst_items_heading").into_owned()),
                             )
                             .child(tonal_well().bg(rgb(pal().bg_soft)).child(items)),
                     ),
@@ -1168,7 +1208,7 @@ pub fn open_uninstall_confirm_modal(
                     .gap(px(8.))
                     .child(action_btn(
                         "uninst-dlg-cancel",
-                        "取消",
+                        t!("common.cancel").into_owned(),
                         BtnKind::Secondary,
                         None,
                         false,
@@ -1180,9 +1220,9 @@ pub fn open_uninstall_confirm_modal(
                     .child(action_btn(
                         "uninst-dlg-confirm",
                         if purge_data {
-                            "确认卸载并删除数据"
+                            t!("overlays.uninst_confirm_purge").into_owned()
                         } else {
-                            "确认卸载"
+                            t!("overlays.uninst_confirm_keep").into_owned()
                         },
                         BtnKind::DangerSolid,
                         Some(IconName::Trash),

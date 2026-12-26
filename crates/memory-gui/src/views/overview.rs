@@ -120,7 +120,7 @@ pub fn render_overview_view(
     let primary_cta = if !has_connected {
         action_btn(
             "ov-cta-connect",
-            "连接 Agent",
+            t!("nav.connect").into_owned(),
             BtnKind::Primary,
             Some(IconName::Plug),
             true,
@@ -134,7 +134,11 @@ pub fn render_overview_view(
     } else {
         spinner_action_btn(
             "ov-cta-sync",
-            if app.is_syncing { "同步中…" } else { "立即同步" },
+            if app.is_syncing {
+                t!("common.syncing").into_owned()
+            } else {
+                t!("common.sync_now").into_owned()
+            },
             BtnKind::Primary,
             Some(IconName::RefreshCw),
             true,
@@ -170,13 +174,19 @@ pub fn render_overview_view(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink_focal))
                         .flex_shrink_0()
-                        .child("实时总览"),
+                        .child(t!("overview.title").into_owned()),
                 )
                 .child(pill(
                     if has_connected {
-                        format!("{ready_label} · 已接 {wired_cnt}/{detected_cnt}")
+                        t!(
+                            "overview.status_wired",
+                            ready = ready_label.as_str(),
+                            wired = wired_cnt,
+                            detected = detected_cnt
+                        )
+                        .into_owned()
                     } else {
-                        "待连接 Agent".to_string()
+                        t!("overview.status_needs_connect").into_owned()
                     },
                     ready_tone,
                 )),
@@ -190,8 +200,8 @@ pub fn render_overview_view(
                     TabBar::new("ov-stats-window-tabs")
                         .segmented()
                         .selected_index(if is_7d { 0 } else { 1 })
-                        .child(Tab::new().label("近 7 天"))
-                        .child(Tab::new().label("全部"))
+                        .child(Tab::new().label(t!("overview.window_7d").into_owned()))
+                        .child(Tab::new().label(t!("overview.window_all").into_owned()))
                         .on_click(cx.listener(|this, idx: &usize, _, cx| {
                             this.overview_stats_window = if *idx == 1 {
                                 OverviewStatsWindow::AllTime
@@ -203,7 +213,7 @@ pub fn render_overview_view(
                 )
                 .child(action_btn(
                     "ov-btn-refresh",
-                    "刷新",
+                    t!("common.refresh").into_owned(),
                     BtnKind::Ghost,
                     Some(IconName::RefreshCw),
                     true,
@@ -342,24 +352,28 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
 
     let mut chart = AreaChart::new(rows)
         .id("ov-trend-area")
-        .accessibility_label("近 7 天调用与命中趋势")
+        .accessibility_label(t!("overview.trend_title").into_owned())
         .x(|d: &DailyRow| d.day.clone())
         .y(|d: &DailyRow| d.calls)
         .stroke(Hsla::from(rgb(pal().indigo)))
         .fill(rgba(pal().area_fill_1_rgba))
-        .name("调用")
+        .name(t!("overview.trend_calls_name").into_owned())
         .natural()
         .y(|d: &DailyRow| d.hits)
         .stroke(Hsla::from(rgb(pal().teal)))
         .fill(rgba(pal().area_fill_2_rgba))
-        .name("命中")
+        .name(t!("overview.trend_hits_name").into_owned())
         .natural()
         .x_axis(true)
         .y_axis(true)
         .y_tick_count(4)
         .grid(true)
         .appear(!app.is_demo_mode)
-        .tooltip_value(|_d, _i, v| SharedString::from(format!("{} 次", v.round() as i64)));
+        .tooltip_value(|_d, _i, v| {
+            SharedString::from(
+                t!("overview.trend_count_tip", count = v.round() as i64).into_owned(),
+            )
+        });
 
     if max_val <= 0.0 {
         chart = chart.y_domain(0.0, 5.0);
@@ -379,7 +393,7 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink_focal))
-                        .child("近 7 天调用与命中趋势"),
+                        .child(t!("overview.trend_title").into_owned()),
                 )
                 .child(
                     h_flex()
@@ -394,7 +408,7 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
                                 .items_center()
                                 .gap(px(SPACE_INLINE))
                                 .child(status_dot(pal().indigo))
-                                .child(format!("调用 {total_calls}")),
+                                .child(t!("overview.trend_calls_stat", count = total_calls).into_owned()),
                         )
                         .child(
                             h_flex()
@@ -402,9 +416,10 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
                                 .gap(px(SPACE_INLINE))
                                 .child(status_dot(pal().teal))
                                 .child(if total_calls > 0 {
-                                    format!("命中 {total_hits} ({rate}%)")
+                                    t!("overview.trend_hits_stat_rate", hits = total_hits, rate = rate)
+                                        .into_owned()
                                 } else {
-                                    "命中 0".to_string()
+                                    t!("overview.trend_hits_stat_zero").into_owned()
                                 }),
                         )
                         .children((total_calls == 0 && total_writes > 0).then(|| {
@@ -412,7 +427,7 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
                                 .items_center()
                                 .gap(px(SPACE_INLINE))
                                 .child(status_dot(pal().ochre))
-                                .child(format!("写入 {total_writes}"))
+                                .child(t!("overview.trend_writes_stat", count = total_writes).into_owned())
                         })),
                 ),
         )
@@ -459,11 +474,11 @@ fn render_agent_bar_card(
 
     let body: AnyElement = if bars.is_empty() {
         let empty_msg = if wired_cnt > 0 && total_writes > 0 {
-            format!("已接入 {wired_cnt} 个 Agent（已有 {total_writes} 次写入），暂未收到读取召回 — 重启或新开 Agent 会话触发开场 Hook / MCP 检索后自动统计。")
+            t!("overview.empty_with_writes", wired = wired_cnt, writes = total_writes).into_owned()
         } else if wired_cnt > 0 {
-            format!("已接入 {wired_cnt} 个 Agent，暂未收到读取召回 — 重启或新开 Agent 会话后自动统计。")
+            t!("overview.empty_connected", wired = wired_cnt).into_owned()
         } else {
-            "暂无 Agent 调用数据 — 接入后将自动按来源对比。".to_string()
+            t!("overview.empty_agent_bar").into_owned()
         };
         tonal_well()
             .bg(rgb(pal().bg_soft))
@@ -483,12 +498,14 @@ fn render_agent_bar_card(
     } else {
         let chart = BarChart::new(bars)
             .id("ov-agent-bar")
-            .accessibility_label("各 Agent 调用与命中对比")
+            .accessibility_label(t!("overview.agent_bar_title").into_owned())
             .alignment(BarAlignment::Left)
             .band(|d: &AgentBarRow| d.label.clone())
             .value(|d: &AgentBarRow| d.calls as f64)
             .fill(|d, _, _, _| Hsla::from(rgb(d.color)))
-            .label(|d: &AgentBarRow| format!("{} 次 · {}%", d.calls, d.hit_pct))
+            .label(|d: &AgentBarRow| {
+                t!("overview.agent_bar_label", calls = d.calls, rate = d.hit_pct).into_owned()
+            })
             .corner_radii(Corners::all(px(4.)))
             .grid(false)
             .value_axis(false)
@@ -496,14 +513,17 @@ fn render_agent_bar_card(
             .padding_inner(0.38)
             .appear(!app.is_demo_mode)
             .tooltip_value(|d, v| {
-                SharedString::from(format!(
-                    "{} 次（命中 {}%）· L0:{} L1:{} L2:{}",
-                    v.round() as i64,
-                    d.hit_pct,
-                    d.l0,
-                    d.l1,
-                    d.l2
-                ))
+                SharedString::from(
+                    t!(
+                        "overview.agent_bar_tip",
+                        calls = v.round() as i64,
+                        rate = d.hit_pct,
+                        l0 = d.l0,
+                        l1 = d.l1,
+                        l2 = d.l2
+                    )
+                    .into_owned(),
+                )
             });
         div().w_full().h(px(158.)).child(chart).into_any_element()
     };
@@ -522,13 +542,17 @@ fn render_agent_bar_card(
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink_focal))
-                        .child("各 Agent 调用与命中对比"),
+                        .child(t!("overview.agent_bar_title").into_owned()),
                 )
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
-                        .child(if is_7d { "近 7 天" } else { "全部累计" }),
+                        .child(if is_7d {
+                            t!("overview.window_7d").into_owned()
+                        } else {
+                            t!("overview.window_all_total").into_owned()
+                        }),
                 ),
         )
         .child(body)
@@ -559,38 +583,42 @@ fn render_tier_donut_card(
 
     let slices = vec![
         TierSlice {
-            label: "L0 热缓存".into(),
+            label: t!("overview.tier_l0_label").into_owned().into(),
             value: l0_h as f32,
             hits: l0_h,
             calls: l0_c,
-            inv: format!("{l0_cnt} 简报"),
+            inv: t!("overview.tier_l0_inv", count = l0_cnt).into_owned(),
             color: pal().indigo,
         },
         TierSlice {
-            label: "L1 索引卡".into(),
+            label: t!("overview.tier_l1_label").into_owned().into(),
             value: l1_h as f32,
             hits: l1_h,
             calls: l1_c,
-            inv: format!("{l1_cnt} 条"),
+            inv: t!("overview.tier_l1_inv", count = l1_cnt).into_owned(),
             color: pal().teal,
         },
         TierSlice {
-            label: "L2 事件库".into(),
+            label: t!("overview.tier_l2_label").into_owned().into(),
             value: l2_h as f32,
             hits: l2_h,
             calls: l2_c,
-            inv: format!("{} 会话", app.snapshot.overview.total_sessions),
+            inv: t!(
+                "overview.tier_l2_inv",
+                count = app.snapshot.overview.total_sessions
+            )
+            .into_owned(),
             color: pal().border_strong,
         },
     ];
 
     let body: AnyElement = if total_hits <= 0 {
         let empty_msg = if wired_cnt > 0 && total_writes > 0 {
-            format!("已接入 {wired_cnt} 个 Agent（已有 {total_writes} 次写入），暂未收到读取召回 — 重启或新开 Agent 会话触发开场 Hook / MCP 检索后自动统计。")
+            t!("overview.empty_with_writes", wired = wired_cnt, writes = total_writes).into_owned()
         } else if wired_cnt > 0 {
-            format!("已接入 {wired_cnt} 个 Agent，暂未收到读取召回 — 重启或新开 Agent 会话后自动统计。")
+            t!("overview.empty_connected", wired = wired_cnt).into_owned()
         } else {
-            "暂无命中分布 — 产生缓存读取后自动绘出占比。".to_string()
+            t!("overview.empty_tier_donut").into_owned()
         };
         tonal_well()
             .bg(rgb(pal().bg_soft))
@@ -611,14 +639,21 @@ fn render_tier_donut_card(
         let active_slices: Vec<TierSlice> = slices.iter().filter(|s| s.value > 0.0).cloned().collect();
         let donut = PieChart::new(active_slices)
             .id("ov-tier-donut")
-            .accessibility_label("L0 L1 L2 缓存层级命中占比")
+            .accessibility_label(t!("overview.tier_donut_aria").into_owned())
             .inner_radius_ratio(0.58)
             .pad_angle(0.03)
             .value(|d: &TierSlice| d.value)
             .color(|d: &TierSlice| Hsla::from(rgb(d.color)))
             .tooltip_name(|d: &TierSlice| d.label.clone())
             .tooltip_value(|d, _, share| {
-                SharedString::from(format!("{} 命中（{:.0}%）", d.hits, share))
+                SharedString::from(
+                    t!(
+                        "overview.tier_donut_tip",
+                        hits = d.hits,
+                        share = format!("{share:.0}")
+                    )
+                    .into_owned(),
+                )
             })
             .appear(!app.is_demo_mode);
 
@@ -669,7 +704,14 @@ fn render_tier_donut_card(
                             .font_family(MONO_FONT)
                             .text_size(px(FONT_MONO_META))
                             .text_color(rgb(pal().ink_muted))
-                            .child(format!("{} · 命中率 {pct}", s.inv)),
+                            .child(
+                                t!(
+                                    "overview.tier_donut_hit_rate",
+                                    inv = s.inv.as_str(),
+                                    pct = pct.as_str()
+                                )
+                                .into_owned(),
+                            ),
                     ),
             );
         }
@@ -698,14 +740,14 @@ fn render_tier_donut_card(
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink_focal))
-                        .child("L0 / L1 / L2 缓存层级占比"),
+                        .child(t!("overview.tier_donut_title").into_owned()),
                 )
                 .child(
                     div()
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_MONO_META))
                         .text_color(rgb(pal().ink_muted))
-                        .child(format!("共 {total_hits} 次命中")),
+                        .child(t!("overview.tier_donut_total", count = total_hits).into_owned()),
                 ),
         )
         .child(body)
@@ -721,11 +763,11 @@ fn render_flow_sankey_card(
     let flows = &app.snapshot.cache_telemetry.tier_agent_flows;
     let body: AnyElement = if flows.is_empty() {
         let empty_msg = if wired_cnt > 0 && total_writes > 0 {
-            format!("已接入 {wired_cnt} 个 Agent（已有 {total_writes} 次写入），暂未收到读取召回 — 重启或新开 Agent 会话触发开场 Hook / MCP 检索后自动统计。")
+            t!("overview.empty_with_writes", wired = wired_cnt, writes = total_writes).into_owned()
         } else if wired_cnt > 0 {
-            format!("已接入 {wired_cnt} 个 Agent，暂未收到读取召回 — 重启或新开 Agent 会话后自动统计。")
+            t!("overview.empty_connected", wired = wired_cnt).into_owned()
         } else {
-            "暂无流向数据 — 产生跨层级读写后绘出完整路径。".to_string()
+            t!("overview.empty_flow_sankey").into_owned()
         };
         tonal_well()
             .bg(rgb(pal().bg_soft))
@@ -745,15 +787,15 @@ fn render_flow_sankey_card(
     } else {
         let mut nodes = vec![
             FlowNode {
-                label: "L2 原文".into(),
+                label: t!("overview.sankey_l2").into_owned().into(),
                 color: pal().border_strong,
             },
             FlowNode {
-                label: "L1 索引".into(),
+                label: t!("overview.sankey_l1").into_owned().into(),
                 color: pal().teal,
             },
             FlowNode {
-                label: "L0 热缓存".into(),
+                label: t!("overview.sankey_l0").into_owned().into(),
                 color: pal().indigo,
             },
         ];
@@ -807,7 +849,7 @@ fn render_flow_sankey_card(
 
         let chart = SankeyChart::new(nodes, links)
             .id("ov-flow-sankey")
-            .accessibility_label("记忆从 L2 到 L1 到 L0 再到各 Agent 的流向")
+            .accessibility_label(t!("overview.sankey_aria").into_owned())
             .value_scale(SankeyValueScale::Sqrt)
             .node_width(10.0)
             .node_padding(12.0)
@@ -837,13 +879,13 @@ fn render_flow_sankey_card(
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink_focal))
-                        .child("记忆流向（L2 → L1 → L0 → Agent）"),
+                        .child(t!("overview.sankey_title").into_owned()),
                 )
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
-                        .child("开方缩放"),
+                        .child(t!("overview.sankey_scale").into_owned()),
                 ),
         )
         .child(body)
@@ -897,7 +939,11 @@ fn render_compact_agent_matrix(
         let mut tags = h_flex().flex_1().min_w_0().items_center().gap(px(4.)).flex_wrap();
         if hook {
             tags = tags.child(pill(
-                if *agent_id == "trae_cn" { "Hook 采集" } else { "L0 注入" },
+                if *agent_id == "trae_cn" {
+                    t!("overview.matrix_hook_capture").into_owned()
+                } else {
+                    t!("overview.matrix_l0_inject").into_owned()
+                },
                 PillTone::Teal,
             ));
         }
@@ -908,20 +954,20 @@ fn render_compact_agent_matrix(
             tags = tags.child(pill("Skill", PillTone::Neutral));
         }
         if capture_only {
-            tags = tags.child(pill("仅采集", PillTone::Neutral));
+            tags = tags.child(pill(t!("overview.matrix_capture_only").into_owned(), PillTone::Neutral));
         } else if !wired && detected {
             tags = tags.child(
                 div()
                     .text_size(px(FONT_CAPTION))
                     .text_color(rgb(pal().ink_muted))
-                    .child("未接入"),
+                    .child(t!("overview.matrix_unwired").into_owned()),
             );
         } else if !detected {
             tags = tags.child(
                 div()
                     .text_size(px(FONT_CAPTION))
                     .text_color(rgb(pal().ink_muted))
-                    .child("未检测"),
+                    .child(t!("overview.matrix_undetected").into_owned()),
             );
         }
 
@@ -930,20 +976,20 @@ fn render_compact_agent_matrix(
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(pal().ink_muted))
                 .flex_shrink_0()
-                .child("已生效")
+                .child(t!("overview.matrix_active").into_owned())
                 .into_any_element()
         } else if capture_only {
             div()
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(pal().ink_muted))
                 .flex_shrink_0()
-                .child("采集就绪")
+                .child(t!("overview.matrix_capture_ready").into_owned())
                 .into_any_element()
         } else if detected {
             let target = (*agent_id).to_string();
             action_btn(
                 SharedString::from(format!("ov-m-conn-{agent_id}")),
-                "去连接",
+                t!("overview.matrix_connect_btn").into_owned(),
                 BtnKind::Ghost,
                 None,
                 true,
@@ -1005,18 +1051,25 @@ fn render_compact_agent_matrix(
                                 .text_size(px(FONT_CARD_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(pal().ink_focal))
-                                .child("Agent 生效通路"),
+                                .child(t!("overview.matrix_title").into_owned()),
                         )
                         .child(
                             div()
                                 .text_size(px(FONT_CAPTION))
                                 .text_color(rgb(pal().ink_muted))
-                                .child(format!("已接 {wired_cnt}/{detected_cnt}")),
+                                .child(
+                                    t!(
+                                        "overview.matrix_wired_count",
+                                        wired = wired_cnt,
+                                        detected = detected_cnt
+                                    )
+                                    .into_owned(),
+                                ),
                         ),
                 )
                 .child(action_btn(
                     "ov-go-connect",
-                    "管理连接 →",
+                    t!("overview.matrix_manage").into_owned(),
                     BtnKind::Ghost,
                     None,
                     true,
@@ -1037,9 +1090,9 @@ fn render_auto_engine_strip(
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let mode_label = match app.snapshot.config.auto_organize.mode {
-        AutoOrganizeMode::Auto => ("后台自动整理：开启", PillTone::Ok),
-        AutoOrganizeMode::Remind => ("后台整理：仅提醒", PillTone::Accent),
-        AutoOrganizeMode::Off => ("后台整理：关闭", PillTone::Neutral),
+        AutoOrganizeMode::Auto => (t!("overview.auto_mode_on").into_owned(), PillTone::Ok),
+        AutoOrganizeMode::Remind => (t!("overview.auto_mode_remind").into_owned(), PillTone::Accent),
+        AutoOrganizeMode::Off => (t!("overview.auto_mode_off").into_owned(), PillTone::Neutral),
     };
     let runs: Vec<_> = app.snapshot.recent_organize_runs.iter().take(3).collect();
 
@@ -1053,7 +1106,7 @@ fn render_auto_engine_strip(
                         .text_size(px(FONT_CAPTION))
                         .line_height(px(17.))
                         .text_color(rgb(pal().ink_muted))
-                        .child("暂无自动更新记录。达到增量阈值后，后台会自动提炼并淘汰过时记忆。"),
+                        .child(t!("overview.auto_empty").into_owned()),
                 ),
         );
     } else {
@@ -1111,7 +1164,7 @@ fn render_auto_engine_strip(
                 .child(if can_rb {
                     action_btn(
                         SharedString::from(format!("ov-rb-{rid}")),
-                        "撤回简报",
+                        t!("overview.auto_rollback").into_owned(),
                         BtnKind::Secondary,
                         None,
                         true,
@@ -1123,7 +1176,7 @@ fn render_auto_engine_strip(
                 } else {
                     action_btn(
                         SharedString::from(format!("ov-run-open-{rid}")),
-                        "查看",
+                        t!("overview.auto_view").into_owned(),
                         BtnKind::Ghost,
                         None,
                         true,
@@ -1156,7 +1209,7 @@ fn render_auto_engine_strip(
                                 .text_size(px(FONT_CARD_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(pal().ink_focal))
-                                .child("后台自治动态"),
+                                .child(t!("overview.auto_title").into_owned()),
                         )
                         .child(pill(mode_label.0, mode_label.1)),
                 )
@@ -1172,7 +1225,7 @@ fn render_auto_engine_strip(
                 .justify_between()
                 .child(action_btn(
                     "ov-open-auto-settings",
-                    "调整策略 →",
+                    t!("overview.auto_policy").into_owned(),
                     BtnKind::Ghost,
                     None,
                     true,
@@ -1185,7 +1238,7 @@ fn render_auto_engine_strip(
                 ))
                 .child(action_btn(
                     "ov-open-cache-inspect",
-                    "抽检记忆缓存 →",
+                    t!("overview.auto_inspect_cache").into_owned(),
                     BtnKind::Ghost,
                     None,
                     true,

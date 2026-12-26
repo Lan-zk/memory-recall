@@ -1,6 +1,8 @@
 //! Core storage, FTS5 search, redaction, adapters, transfer, memory curation,
 //! read-only SQL console, markdown sync, and agent connect engine for `memory-recall`.
 
+rust_i18n::i18n!("locales", fallback = "en");
+
 pub mod adapters;
 pub mod ai_provider;
 pub mod auto_organize;
@@ -9,6 +11,7 @@ pub mod connect;
 pub mod db;
 pub mod distill;
 pub mod error;
+pub mod i18n;
 pub mod markdown_sync;
 pub mod memory_mgr;
 pub mod models;
@@ -61,6 +64,10 @@ pub use connect::{
 pub use db::MemoryDb;
 pub use distill::{build_agent_summary_prompt, distill_project_memories};
 pub use error::{MemoryError, Result};
+pub use i18n::{
+    current_app_locale, parse_language_preference, resolve_locale, resolve_system_locale,
+    set_app_locale, AppLocale, LanguagePreference,
+};
 pub use markdown_sync::{has_static_ai_memory_sync, sync_project_markdown};
 pub use memory_mgr::{
     approve_memory, archive_memory, bulk_resolve_legacy_pending, delete_memory, get_memory,

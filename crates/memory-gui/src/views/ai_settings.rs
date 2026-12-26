@@ -155,10 +155,10 @@ pub fn render_ai_models_card(
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink_focal))
-                        .child("AI 模型与整理引擎"),
+                        .child(t!("ai_settings.title")),
                 )
                 .child(pill(
-                    format!("{} 个配置", cfg.ai_configs.len()),
+                    t!("ai_settings.profiles_count", count = cfg.ai_configs.len()),
                     if cfg.ready_default_ai_config().is_some() {
                         PillTone::Ok
                     } else {
@@ -171,9 +171,9 @@ pub fn render_ai_models_card(
                 .segmented()
                 .selected_index(engine_index(engine))
                 .flex_shrink_0()
-                .child(Tab::new().label("自动（优先内置）"))
-                .child(Tab::new().label("内置 API"))
-                .child(Tab::new().label("本机 CLI"))
+                .child(Tab::new().label(t!("ai_settings.tab_auto")))
+                .child(Tab::new().label(t!("ai_settings.tab_builtin")))
+                .child(Tab::new().label(t!("ai_settings.tab_cli")))
                 .on_click(cx.listener(|this, idx: &usize, _, cx| {
                     this.set_organize_engine(engine_from_index(*idx), cx);
                 })),
@@ -204,20 +204,20 @@ fn render_ai_list_view(
     let engine_hint = match engine {
         OrganizeEngine::Auto => {
             if let Some(item) = cfg.ready_default_ai_config() {
-                format!("当前生效：内置 API · {}", item.name)
+                t!("ai_settings.engine_active_builtin", name = item.name).into_owned()
             } else {
-                "无就绪内置模型，回退本机 CLI".to_string()
+                t!("ai_settings.engine_fallback_cli").into_owned()
             }
         }
-        OrganizeEngine::BuiltinApi => "仅内置 API".to_string(),
-        OrganizeEngine::LocalCli => "仅本机 CLI".to_string(),
+        OrganizeEngine::BuiltinApi => t!("ai_settings.engine_builtin_only").into_owned(),
+        OrganizeEngine::LocalCli => t!("ai_settings.engine_cli_only").into_owned(),
     };
 
     let mut right_actions = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
     if !cfg.ai_configs.is_empty() {
         right_actions = right_actions.child(action_btn(
             "ai-export-json",
-            "导出 JSON",
+            t!("ai_settings.export_json"),
             BtnKind::Ghost,
             Some(IconName::Copy),
             true,
@@ -230,7 +230,7 @@ fn render_ai_list_view(
     right_actions = right_actions
         .child(action_btn(
             "ai-import-cc-switch",
-            "从 cc-switch 导入",
+            t!("ai_settings.import_cc_switch"),
             BtnKind::Secondary,
             Some(IconName::Download),
             true,
@@ -241,7 +241,7 @@ fn render_ai_list_view(
         ))
         .child(action_btn(
             "ai-import-magpie",
-            "从 Magpie 导入",
+            t!("ai_settings.import_magpie"),
             BtnKind::Secondary,
             Some(IconName::Download),
             true,
@@ -252,7 +252,7 @@ fn render_ai_list_view(
         ))
         .child(action_btn(
             "ai-open-json-import",
-            "导入 JSON",
+            t!("ai_settings.import_json"),
             BtnKind::Secondary,
             Some(IconName::Upload),
             true,
@@ -263,7 +263,7 @@ fn render_ai_list_view(
         ))
         .child(action_btn(
             "ai-add-profile",
-            "添加配置",
+            t!("ai_settings.add_profile"),
             BtnKind::Primary,
             Some(IconName::Plus),
             true,
@@ -313,13 +313,13 @@ fn render_ai_list_view(
                                         .text_size(px(FONT_UI_SM))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(pal().ink))
-                                        .child("尚未配置内置 AI 模型"),
+                                        .child(t!("ai_settings.empty_title")),
                                 )
                                 .child(
                                     div()
                                         .text_size(px(FONT_CAPTION))
                                         .text_color(rgb(pal().ink_muted))
-                                        .child("添加或一键导入即可启用内置模型"),
+                                        .child(t!("ai_settings.empty_desc")),
                                 ),
                         ),
                 ),
@@ -335,9 +335,9 @@ fn render_ai_list_view(
             let test_res = app.ai_test_results.get(&item.id);
             let masked_key = mask_api_key(&item.config.api_key);
             let model_display = if item.config.model.trim().is_empty() {
-                "未填模型"
+                t!("ai_settings.model_missing").into_owned()
             } else {
-                item.config.model.trim()
+                item.config.model.trim().to_string()
             };
 
             let mut title_row = h_flex()
@@ -357,17 +357,20 @@ fn render_ai_list_view(
                         .child(item.name.clone()),
                 );
             if is_def {
-                title_row = title_row.child(pill("默认", PillTone::Ok));
+                title_row = title_row.child(pill(t!("ai_settings.badge_default"), PillTone::Ok));
             }
             if needs_key {
-                title_row = title_row.child(pill("需补填 Key", PillTone::Ochre));
+                title_row = title_row.child(pill(t!("ai_settings.badge_needs_key"), PillTone::Ochre));
             }
             if let Some(tr) = test_res {
                 let badge = if tr.ok {
-                    pill(format!("连通 {}ms", tr.latency_ms), PillTone::Ok)
+                    pill(t!("ai_settings.badge_connected_ms", ms = tr.latency_ms), PillTone::Ok)
                 } else {
                     pill(
-                        format!("失败 · {}", truncate_chars(&tr.message, 28)),
+                        t!(
+                            "ai_settings.badge_failed",
+                            msg = truncate_chars(&tr.message, 28)
+                        ),
                         PillTone::Rose,
                     )
                 };
@@ -376,7 +379,7 @@ fn render_ai_list_view(
 
             let mut sub_parts = vec![
                 item.config.provider.label().to_string(),
-                model_display.to_string(),
+                model_display,
             ];
             if !masked_key.is_empty() {
                 sub_parts.push(masked_key);
@@ -391,7 +394,7 @@ fn render_ai_list_view(
             if !is_def {
                 actions = actions.child(action_btn(
                     SharedString::from(format!("ai-def-{}", item.id)),
-                    "设为默认",
+                    t!("ai_settings.set_default"),
                     BtnKind::Ghost,
                     None,
                     true,
@@ -404,7 +407,7 @@ fn render_ai_list_view(
             actions = actions
                 .child(spinner_action_btn(
                     SharedString::from(format!("ai-test-{}", item.id)),
-                    if testing_this { "测试中" } else { "测试" },
+                    if testing_this { t!("ai_settings.testing") } else { t!("ai_settings.test") },
                     BtnKind::Ghost,
                     Some(IconName::Activity),
                     true,
@@ -416,7 +419,7 @@ fn render_ai_list_view(
                 ))
                 .child(action_btn(
                     SharedString::from(format!("ai-edit-{}", item.id)),
-                    "编辑",
+                    t!("ai_settings.edit"),
                     BtnKind::Ghost,
                     Some(IconName::Pencil),
                     true,
@@ -427,7 +430,7 @@ fn render_ai_list_view(
                 ))
                 .child(action_btn(
                     SharedString::from(format!("ai-del-{}", item.id)),
-                    "删除",
+                    t!("ai_settings.delete"),
                     BtnKind::Danger,
                     Some(IconName::Trash),
                     true,
@@ -529,7 +532,7 @@ fn render_ai_editor_view(
         .justify_between()
         .child(action_btn(
             "ai-editor-back",
-            "返回列表",
+            t!("ai_settings.back_to_list"),
             BtnKind::Ghost,
             Some(IconName::ArrowLeft),
             true,
@@ -544,9 +547,9 @@ fn render_ai_editor_view(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(pal().ink_focal))
                 .child(if is_edit {
-                    "编辑 AI 模型配置"
+                    t!("ai_settings.editor_title_edit")
                 } else {
-                    "添加 AI 模型配置"
+                    t!("ai_settings.editor_title_add")
                 }),
         );
 
@@ -568,19 +571,19 @@ fn render_ai_editor_view(
         .flex_1()
         .min_w(px(200.))
         .gap(px(4.))
-        .child(field_label("配置名称"))
+        .child(field_label(t!("ai_settings.field_name")))
         .child(
             Input::new(&app.ai_form_name_input)
                 .h(px(30.))
                 .cleanable(true)
-                .aria_label("配置名称"),
+                .aria_label(t!("ai_settings.field_name")),
         );
 
     let model_field = v_flex()
         .flex_1()
         .min_w(px(240.))
         .gap(px(SPACE_1))
-        .child(field_label("默认模型"))
+        .child(field_label(t!("ai_settings.field_model")))
         .child(
             h_flex()
                 .w_full()
@@ -591,15 +594,15 @@ fn render_ai_editor_view(
                         Input::new(&app.ai_form_model_input)
                             .h(px(30.))
                             .cleanable(true)
-                            .aria_label("默认模型"),
+                            .aria_label(t!("ai_settings.field_model")),
                     ),
                 )
                 .child(spinner_action_btn(
                     "ai-form-fetch-models",
                     if app.ai_form_fetching_models {
-                        "拉取中"
+                        t!("ai_settings.fetching")
                     } else {
-                        "拉取模型"
+                        t!("ai_settings.fetch_models")
                     },
                     BtnKind::Secondary,
                     Some(IconName::RefreshCw),
@@ -636,10 +639,10 @@ fn render_ai_editor_view(
                 .aria_label("Endpoint URL"),
         );
 
-    let key_label = if provider.requires_api_key() {
-        "API Key / Auth Token"
+    let key_label: SharedString = if provider.requires_api_key() {
+        "API Key / Auth Token".into()
     } else {
-        "API Key（可选）"
+        t!("ai_settings.field_api_key_opt").into()
     };
     let key_field = v_flex()
         .flex_1()
@@ -676,7 +679,7 @@ fn render_ai_editor_view(
             v_flex()
                 .w_full()
                 .gap(px(SPACE_1))
-                .child(field_label("提供商"))
+                .child(field_label(t!("ai_settings.field_provider")))
                 .child(provider_chips),
         )
         .child(row1);
@@ -709,9 +712,9 @@ fn render_ai_editor_view(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
-                        .child(format!(
-                            "可用模型（{}）",
-                            app.ai_form_fetched_models.len()
+                        .child(t!(
+                            "ai_settings.available_models_count",
+                            count = app.ai_form_fetched_models.len()
                         )),
                 )
                 .child(model_chips),
@@ -727,7 +730,7 @@ fn render_ai_editor_view(
             let mut style_chips = h_flex()
                 .items_center()
                 .gap(px(SPACE_2))
-                .child(field_label("API 风格"))
+                .child(field_label(t!("ai_settings.field_api_style")))
                 .child(chip_btn(
                     "ai-style-completions",
                     "/chat/completions",
@@ -761,7 +764,7 @@ fn render_ai_editor_view(
                 h_flex()
                     .items_center()
                     .gap(px(SPACE_2))
-                    .child(field_label("鉴权方式"))
+                    .child(field_label(t!("ai_settings.field_auth_method")))
                     .child(chip_btn(
                         "ai-auth-apikey",
                         "x-api-key",
@@ -814,7 +817,7 @@ fn render_ai_editor_view(
                 .text_size(px(FONT_CAPTION))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(pal().ink_2))
-                .child("高级选项"),
+                .child(t!("ai_settings.advanced_options")),
         );
 
     let mut proxy_ctrl = div().w(px(236.)).child(
@@ -822,7 +825,7 @@ fn render_ai_editor_view(
             .h(px(28.))
             .cleanable(true)
             .disabled(!app.ai_form_proxy_enabled)
-            .aria_label("代理 URL"),
+            .aria_label(t!("ai_settings.aria_proxy_url")),
     );
     if !app.ai_form_proxy_enabled {
         proxy_ctrl = proxy_ctrl.opacity(0.6);
@@ -842,10 +845,10 @@ fn render_ai_editor_view(
                     h_flex()
                         .items_center()
                         .gap(px(SPACE_2))
-                        .child(field_label("推理强度"))
+                        .child(field_label(t!("ai_settings.field_reasoning")))
                         .child(chip_btn(
                             "ai-reason-default",
-                            "默认",
+                            t!("ai_settings.reason_default"),
                             app.ai_form_reasoning == AiReasoningLevel::Default,
                             cx.listener(|this, _, _, cx| {
                                 this.set_ai_form_reasoning(AiReasoningLevel::Default, cx);
@@ -853,7 +856,7 @@ fn render_ai_editor_view(
                         ))
                         .child(chip_btn(
                             "ai-reason-low",
-                            "低",
+                            t!("ai_settings.reason_low"),
                             app.ai_form_reasoning == AiReasoningLevel::Low,
                             cx.listener(|this, _, _, cx| {
                                 this.set_ai_form_reasoning(AiReasoningLevel::Low, cx);
@@ -861,7 +864,7 @@ fn render_ai_editor_view(
                         ))
                         .child(chip_btn(
                             "ai-reason-medium",
-                            "中",
+                            t!("ai_settings.reason_medium"),
                             app.ai_form_reasoning == AiReasoningLevel::Medium,
                             cx.listener(|this, _, _, cx| {
                                 this.set_ai_form_reasoning(AiReasoningLevel::Medium, cx);
@@ -869,7 +872,7 @@ fn render_ai_editor_view(
                         ))
                         .child(chip_btn(
                             "ai-reason-high",
-                            "高",
+                            t!("ai_settings.reason_high"),
                             app.ai_form_reasoning == AiReasoningLevel::High,
                             cx.listener(|this, _, _, cx| {
                                 this.set_ai_form_reasoning(AiReasoningLevel::High, cx);
@@ -886,7 +889,7 @@ fn render_ai_editor_view(
                                 Input::new(&app.ai_form_max_tokens_input)
                                     .h(px(28.))
                                     .cleanable(true)
-                                    .aria_label("最大输出 Token"),
+                                    .aria_label(t!("ai_settings.aria_max_tokens")),
                             ),
                         ),
                 ),
@@ -900,7 +903,7 @@ fn render_ai_editor_view(
                 .child(
                     Checkbox::new("ai-form-proxy-chk")
                         .checked(app.ai_form_proxy_enabled)
-                        .label("启用代理")
+                        .label(t!("ai_settings.enable_proxy").into_owned())
                         .on_change(cx.listener(|this, checked: &bool, _, cx| {
                             this.ai_form_proxy_enabled = *checked;
                             this.invalidate_ai_form_test_result();
@@ -915,7 +918,7 @@ fn render_ai_editor_view(
         flags_row = flags_row.child(
             Checkbox::new("ai-form-skip-tls-chk")
                 .checked(app.ai_form_skip_tls_verify)
-                .label("跳过 TLS 证书校验（仅自签网关）")
+                .label(t!("ai_settings.skip_tls").into_owned())
                 .on_change(cx.listener(|this, checked: &bool, _, cx| {
                     this.ai_form_skip_tls_verify = *checked;
                     this.invalidate_ai_form_test_result();
@@ -926,7 +929,7 @@ fn render_ai_editor_view(
     flags_row = flags_row.child(
         Checkbox::new("ai-form-default-chk")
             .checked(app.ai_form_is_default)
-            .label("设为默认内置模型")
+            .label(t!("ai_settings.set_default_builtin").into_owned())
             .on_change(cx.listener(|this, checked: &bool, _, cx| {
                 this.ai_form_is_default = *checked;
                 cx.notify();
@@ -952,7 +955,7 @@ fn render_ai_editor_view(
         .flex_wrap()
         .child(spinner_action_btn(
             "ai-form-test-conn",
-            if testing_form { "测试中…" } else { "测试连接" },
+            if testing_form { t!("ai_settings.testing_ellipsis") } else { t!("ai_settings.test_connection") },
             BtnKind::Secondary,
             Some(IconName::Activity),
             true,
@@ -980,7 +983,7 @@ fn render_ai_editor_view(
                             .text_size(px(FONT_MONO_META))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(pal().ok))
-                            .child(format!("连接成功 · {}ms", tr.latency_ms)),
+                            .child(t!("ai_settings.connected_ms", ms = tr.latency_ms)),
                     ),
             );
         } else {
@@ -1002,13 +1005,13 @@ fn render_ai_editor_view(
                     )
                     .child(icon_action_btn(
                         "ai-form-copy-test-err",
-                        "复制错误信息",
+                        t!("ai_settings.copy_error"),
                         IconName::Copy,
                         BtnKind::Ghost,
                         false,
                         cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(err_copy.clone()));
-                            this.show_toast("已复制脱敏后的错误信息", cx);
+                            this.show_toast(t!("ai_settings.toast_copied_error"), cx);
                         }),
                     )),
             );
@@ -1033,7 +1036,7 @@ fn render_ai_editor_view(
                     .flex_shrink_0()
                     .child(action_btn(
                         "ai-form-cancel",
-                        "取消",
+                        t!("ai_settings.cancel"),
                         BtnKind::Secondary,
                         None,
                         true,
@@ -1044,7 +1047,7 @@ fn render_ai_editor_view(
                     ))
                     .child(action_btn(
                         "ai-form-save",
-                        if is_edit { "保存修改" } else { "保存" },
+                        if is_edit { t!("ai_settings.save_changes") } else { t!("ai_settings.save") },
                         BtnKind::Primary,
                         Some(IconName::Check),
                         true,
@@ -1077,16 +1080,16 @@ fn render_json_import_view(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(pal().ink_focal))
                 .child(if is_json_mode {
-                    "导入 AI 模型配置（JSON）".to_string()
+                    t!("ai_settings.import_title_json").into_owned()
                 } else {
-                    format!("从 {source_label} 导入 AI 模型配置")
+                    t!("ai_settings.import_title_from", source = source_label).into_owned()
                 }),
         );
     if !is_json_mode {
         let is_cc = source_label == "cc-switch";
         header_right = header_right.child(action_btn(
             "ai-import-rescan",
-            "重新扫描",
+            t!("ai_settings.rescan"),
             BtnKind::Ghost,
             Some(IconName::RefreshCw),
             true,
@@ -1119,7 +1122,7 @@ fn render_json_import_view(
                 .flex_wrap()
                 .child(action_btn(
                     "ai-import-back",
-                    "返回列表",
+                    t!("ai_settings.back_to_list"),
                     BtnKind::Ghost,
                     Some(IconName::ArrowLeft),
                     true,
@@ -1140,7 +1143,7 @@ fn render_json_import_view(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
-                        .child("粘贴配置 JSON 后点击解析预览"),
+                        .child(t!("ai_settings.paste_json_hint")),
                 )
                 .child(Textarea::new(&app.ai_json_import_input).h(px(104.)))
                 .child(
@@ -1150,7 +1153,7 @@ fn render_json_import_view(
                         .justify_end()
                         .child(action_btn(
                             "ai-json-parse-preview",
-                            "解析预览",
+                            t!("ai_settings.parse_preview"),
                             BtnKind::Secondary,
                             Some(IconName::Search),
                             true,
@@ -1165,7 +1168,7 @@ fn render_json_import_view(
         panel = panel.child(notice_banner(
             IconName::RefreshCw,
             PillTone::Accent,
-            format!("正在以只读模式扫描本机 {source_label} 配置…"),
+            t!("ai_settings.scanning_readonly", source = source_label),
         ));
     } else if let Some(ref found_path) = app.ai_import_found_path {
         panel = panel.child(
@@ -1185,7 +1188,7 @@ fn render_json_import_view(
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(pal().ink_2))
                         .flex_shrink_0()
-                        .child("来源文件（只读）"),
+                        .child(t!("ai_settings.source_file_readonly")),
                 )
                 .child(
                     div()
@@ -1213,14 +1216,18 @@ fn render_json_import_view(
             .collect::<Vec<_>>()
             .join(" · ");
         let extra = if app.ai_import_skipped.len() > 3 {
-            format!(" 等共 {} 项", app.ai_import_skipped.len())
+            t!("ai_settings.skipped_more", count = app.ai_import_skipped.len()).into_owned()
         } else {
             String::new()
         };
         panel = panel.child(notice_banner(
             IconName::Info,
             PillTone::Neutral,
-            format!("已跳过不可用项：{skipped_summary}{extra}"),
+            t!(
+                "ai_settings.skipped_banner",
+                summary = skipped_summary,
+                extra = extra
+            ),
         ));
     }
 
@@ -1235,13 +1242,15 @@ fn render_json_import_view(
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink_2))
-                        .child(format!(
-                            "已发现 {parsed_count} 项 · 已选 {selected_count} 项"
+                        .child(t!(
+                            "ai_settings.discovered_selected",
+                            found = parsed_count,
+                            selected = selected_count
                         )),
                 )
                 .child(action_btn(
                     "ai-json-toggle-all",
-                    if all_selected { "取消全选" } else { "全选" },
+                    if all_selected { t!("ai_settings.deselect_all") } else { t!("ai_settings.select_all") },
                     BtnKind::Ghost,
                     None,
                     true,
@@ -1267,22 +1276,22 @@ fn render_json_import_view(
             let is_magpie_gw = item.id == MAGPIE_GATEWAY_IMPORT_ID;
             let mut badges = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
             if is_magpie_gw {
-                badges = badges.child(pill("本地网关 · 推荐", PillTone::Ok));
+                badges = badges.child(pill(t!("ai_settings.badge_local_gateway_rec"), PillTone::Ok));
             }
             badges = badges
                 .child(pill(item.config.provider.label(), PillTone::Accent))
                 .child(pill(api_style_label(item.config.api_style), PillTone::Neutral));
             if exists {
-                badges = badges.child(pill("已导入", PillTone::Ok));
+                badges = badges.child(pill(t!("ai_settings.badge_imported"), PillTone::Ok));
             }
             if needs_key {
-                badges = badges.child(pill("需补填 Key", PillTone::Ochre));
+                badges = badges.child(pill(t!("ai_settings.badge_needs_key"), PillTone::Ochre));
             }
 
             let model_str = if item.config.model.trim().is_empty() {
-                "未填模型"
+                t!("ai_settings.model_missing").into_owned()
             } else {
-                item.config.model.trim()
+                item.config.model.trim().to_string()
             };
             let meta_line = if masked_key.is_empty() {
                 format!(
@@ -1365,7 +1374,7 @@ fn render_json_import_view(
                         .pl(px(24.))
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
-                        .child("直连 Magpie 统一网关，复用多源路由"),
+                        .child(t!("ai_settings.magpie_gateway_desc")),
                 );
             }
 
@@ -1381,7 +1390,7 @@ fn render_json_import_view(
                         div()
                             .text_size(px(FONT_CAPTION))
                             .text_color(rgb(pal().ink_muted))
-                            .child("模型："),
+                            .child(t!("ai_settings.model_prefix")),
                     );
                 for (m_idx, m_name) in candidates.iter().take(chip_limit).enumerate() {
                     let is_cur = item.config.model.trim() == m_name.trim();
@@ -1415,7 +1424,7 @@ fn render_json_import_view(
             .gap(px(8.))
             .child(action_btn(
                 "ai-import-cancel",
-                "取消",
+                t!("ai_settings.cancel"),
                 BtnKind::Secondary,
                 None,
                 true,
@@ -1426,7 +1435,7 @@ fn render_json_import_view(
             ))
             .child(action_btn(
                 "ai-import-confirm",
-                format!("导入所选 ({selected_count})"),
+                t!("ai_settings.import_selected", count = selected_count),
                 BtnKind::Primary,
                 Some(IconName::Check),
                 true,

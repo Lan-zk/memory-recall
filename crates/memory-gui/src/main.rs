@@ -6,9 +6,14 @@
 )]
 
 extern crate gpui_kit as gpui;
+#[macro_use]
+extern crate rust_i18n;
+
+rust_i18n::i18n!("locales", fallback = "en");
 
 mod app;
 mod demo;
+mod i18n;
 mod paths;
 mod state;
 mod theme;
@@ -18,7 +23,9 @@ mod views;
 use gpui_kit::assets::AllAssets;
 use gpui_kit::*;
 
-use memory_core::{MemoryDb, MemoryHome};
+use memory_core::{
+    parse_language_preference, resolve_locale, LanguagePreference, MemoryDb, MemoryHome,
+};
 
 use crate::app::{
     parse_view_arg, should_seed_demo_from_args_or_env, ClosePalette, PaletteDown, PaletteEnter,
@@ -58,6 +65,22 @@ fn parse_theme_arg(args: &[String]) -> Option<ThemePreference> {
     None
 }
 
+fn parse_lang_arg(args: &[String]) -> Option<LanguagePreference> {
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--lang" {
+            if let Some(val) = args.get(i + 1) {
+                return Some(parse_language_preference(val));
+            }
+        }
+        if let Some(rest) = args[i].strip_prefix("--lang=") {
+            return Some(parse_language_preference(rest));
+        }
+        i += 1;
+    }
+    None
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let home = MemoryHome::resolve().expect("failed to resolve MEMORY_RECALL_HOME");
@@ -71,6 +94,7 @@ fn main() {
 
     let initial_view = parse_view_arg(&args);
     let cli_theme_override = parse_theme_arg(&args);
+    let cli_lang_override = parse_lang_arg(&args);
     // `--demo`, `--seed-demo`, or any `--view` driver flag => NEVER spawn real CLI agents or real OS tray icons.
     let is_demo_mode = should_seed_demo_from_args_or_env(&args)
         || is_demo_mode_from_args(&args, initial_view.as_deref());
@@ -81,6 +105,10 @@ fn main() {
     let cfg = home.load_config().unwrap_or_default();
     let minimize_to_tray = cfg.ui.minimize_to_tray;
     let initial_pref = cli_theme_override.unwrap_or_else(|| parse_theme_preference(&cfg.ui.theme));
+    let initial_lang_pref =
+        cli_lang_override.unwrap_or_else(|| parse_language_preference(&cfg.ui.language));
+    let initial_locale = resolve_locale(initial_lang_pref);
+    crate::i18n::apply_locale(initial_locale);
     let stay_resident = minimize_to_tray && !is_demo_mode && !driver_headless;
 
     gpui_kit::application()
@@ -92,6 +120,7 @@ fn main() {
         })
         .run(move |cx| {
             gpui_kit::init(cx);
+            crate::i18n::apply_locale(initial_locale);
 
             let win_appearance = match initial_pref {
                 ThemePreference::System => None,

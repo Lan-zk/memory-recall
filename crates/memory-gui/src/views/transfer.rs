@@ -29,12 +29,12 @@ pub fn render_transfer_view(
             .p(px(24.))
             .child(empty_state_card(
                 IconName::ArrowRightLeft,
-                "尚未选择要继续的对话",
-                "请先返回全部对话并选中一段会话。",
+                t!("transfer.empty_title").into_owned(),
+                t!("transfer.empty_desc").into_owned(),
                 Some(
                     action_btn(
                         "tr-back-empty",
-                        "返回全部对话",
+                        t!("transfer.back_all").into_owned(),
                         BtnKind::Primary,
                         Some(IconName::ArrowLeft),
                         false,
@@ -77,7 +77,7 @@ pub fn render_transfer_view(
                 .gap(px(SPACE_3))
                 .child(ghost_btn(
                     "tr-back",
-                    "返回阅读",
+                    t!("transfer.back_read").into_owned(),
                     Some(IconName::ArrowLeft),
                     true,
                     cx.listener(|this, _, _, cx| {
@@ -96,18 +96,21 @@ pub fn render_transfer_view(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(pal().ink))
                                 .truncate()
-                                .child(format!("带到其他 Agent 继续 · {}", sess.title)),
+                                .child(t!("transfer.header_title", title = sess.title.as_str()).into_owned()),
                         )
                         .child(
                             div()
                                 .text_size(px(FONT_CAPTION))
                                 .text_color(rgb(pal().ink_muted))
                                 .truncate()
-                                .child(format!(
-                                    "来源：{} · 原项目 {}",
-                                    agent_short_name(&sess.source),
-                                    sess.project
-                                )),
+                                .child(
+                                    t!(
+                                        "transfer.header_meta",
+                                        agent = agent_short_name(&sess.source),
+                                        project = sess.project.as_str()
+                                    )
+                                    .into_owned(),
+                                ),
                         ),
                 ),
         )
@@ -115,8 +118,8 @@ pub fn render_transfer_view(
             TabBar::new("transfer-mode-tabs")
                 .segmented()
                 .selected_index(selected_tab)
-                .child(Tab::new().label("原生创建目标会话（推荐）"))
-                .child(Tab::new().label("生成交接提示词"))
+                .child(Tab::new().label(t!("transfer.tab_native").into_owned()))
+                .child(Tab::new().label(t!("transfer.tab_draft").into_owned()))
                 .on_click(cx.listener(|this, idx: &usize, _, cx| {
                     this.transfer_mode = if *idx == 0 {
                         TransferMode::Native
@@ -159,22 +162,22 @@ fn render_native_mode(
 ) -> impl IntoElement {
     let text_events: Vec<_> = detail.events.iter().filter(|e| is_text_turn(e)).collect();
 
-    let mut agents_meta: Vec<(&str, &str, &str, &str)> = vec![
-        ("codex", "Codex CLI", "原生历史导入 · 支持 resume", "native"),
-        ("claude", "Claude Code", "原生历史导入 · 支持 --resume", "native"),
-        ("opencode", "OpenCode", "本地数据库备份后导入", "native"),
-        ("dsh", "DeepSeek Harness", "本地压缩归档导入", "native"),
-        ("cursor", "Cursor", "Composer SQLite 回写（需工作区库）", "native"),
-        ("gemini_cli", "Gemini CLI", "原生会话 JSON · 支持 --resume", "native"),
-        ("workbuddy", "WorkBuddy", "项目 JSONL 与索引回写", "native"),
-        ("hermes", "Hermes", "只读备份后写入 state.db", "native"),
-        ("pi", "Pi CLI", "原生分支 JSONL · 支持 --session", "native"),
-        ("omp", "oh-my-pi", "带标题槽 JSONL · 支持 --session", "native"),
-        ("qwen_work", "千问办公", "本地会话库或 JSONL 回写", "native"),
-        ("antigravity", "Antigravity", "便携转写导入（实验性）", "experimental"),
-        ("zcode", "ZCode", "本地 JSONL 导入（实验性）", "experimental"),
-        ("trae_cn", "Trae CN", "点击切到交接提示词草稿", "draft"),
-        ("grok_bot", "Grok Bot", "点击切到交接提示词草稿", "draft"),
+    let mut agents_meta: Vec<(&str, String, String, &str)> = vec![
+        ("codex", "Codex CLI".into(), t!("transfer.desc_codex").into_owned(), "native"),
+        ("claude", "Claude Code".into(), t!("transfer.desc_claude").into_owned(), "native"),
+        ("opencode", "OpenCode".into(), t!("transfer.desc_opencode").into_owned(), "native"),
+        ("dsh", "DeepSeek Harness".into(), t!("transfer.desc_dsh").into_owned(), "native"),
+        ("cursor", "Cursor".into(), t!("transfer.desc_cursor").into_owned(), "native"),
+        ("gemini_cli", "Gemini CLI".into(), t!("transfer.desc_gemini").into_owned(), "native"),
+        ("workbuddy", "WorkBuddy".into(), t!("transfer.desc_workbuddy").into_owned(), "native"),
+        ("hermes", "Hermes".into(), t!("transfer.desc_hermes").into_owned(), "native"),
+        ("pi", "Pi CLI".into(), t!("transfer.desc_pi").into_owned(), "native"),
+        ("omp", "oh-my-pi".into(), t!("transfer.desc_omp").into_owned(), "native"),
+        ("qwen_work", t!("agent.qwen_work").into_owned(), t!("transfer.desc_qwen").into_owned(), "native"),
+        ("antigravity", "Antigravity".into(), t!("transfer.desc_agy").into_owned(), "experimental"),
+        ("zcode", "ZCode".into(), t!("transfer.desc_zcode").into_owned(), "experimental"),
+        ("trae_cn", "Trae CN".into(), t!("transfer.desc_draft_only").into_owned(), "draft"),
+        ("grok_bot", "Grok Bot".into(), t!("transfer.desc_draft_only").into_owned(), "draft"),
     ];
     agents_meta.sort_by_key(|(id, _, _, support)| {
         let detected = app
@@ -218,14 +221,14 @@ fn render_native_mode(
                 .text_size(px(FONT_CARD_TITLE))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(if disabled { pal().ink_disabled } else { pal().ink }))
-                .child(*label),
+                .child(label.clone()),
         );
         if *support == "experimental" {
-            card_top = card_top.child(pill("实验", PillTone::Ochre));
+            card_top = card_top.child(pill(t!("transfer.badge_experimental").into_owned(), PillTone::Ochre));
         } else if is_draft_only {
-            card_top = card_top.child(pill("交接草稿", PillTone::Neutral));
+            card_top = card_top.child(pill(t!("transfer.badge_draft").into_owned(), PillTone::Neutral));
         } else if disabled {
-            card_top = card_top.child(pill("未检测", PillTone::Neutral));
+            card_top = card_top.child(pill(t!("transfer.badge_missing").into_owned(), PillTone::Neutral));
         }
 
         let card = div()
@@ -264,9 +267,9 @@ fn render_native_mode(
                         pal().ink_muted
                     }))
                     .child(if disabled {
-                        "未安装"
+                        t!("transfer.not_installed").into_owned()
                     } else {
-                        *desc
+                        desc.clone()
                     }),
             );
 
@@ -327,7 +330,7 @@ fn render_native_mode(
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(pal().ink))
                                 .flex_shrink_0()
-                                .child("目标项目目录"),
+                                .child(t!("transfer.target_dir").into_owned()),
                         )
                         .child(
                             div()
@@ -347,9 +350,9 @@ fn render_native_mode(
                 .child(spinner_action_btn(
                     "btn-do-native-import",
                     if app.is_migrating {
-                        format!("创建 {target_label} 原生会话…")
+                        t!("transfer.creating_native", agent = target_label.as_str()).into_owned()
                     } else {
-                        format!("创建 {target_label} 原生会话")
+                        t!("transfer.create_native", agent = target_label.as_str()).into_owned()
                     },
                     BtnKind::Primary,
                     Some(IconName::ArrowRightLeft),
@@ -370,7 +373,7 @@ fn render_native_mode(
                 .child(
                     Checkbox::new("tr-include-l0-brief")
                         .checked(app.transfer_include_l0_brief)
-                        .label("附带项目 L0 简报作为开场上下文")
+                        .label(t!("transfer.include_l0_label").into_owned())
                         .on_change(cx.listener(|this, val: &bool, _, cx| {
                             this.transfer_include_l0_brief = *val;
                             cx.notify();
@@ -380,7 +383,7 @@ fn render_native_mode(
                     div()
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
-                        .child("在目标会话首轮注入脱敏后的项目 L0 简报，续聊直接掌握全局"),
+                        .child(t!("transfer.include_l0_hint").into_owned()),
                 ),
         );
 
@@ -391,7 +394,7 @@ fn render_native_mode(
         .child(notice_banner(
             IconName::ShieldCheck,
             PillTone::Accent,
-            "自动脱敏密钥 · 覆盖前备份至 backups/",
+            t!("transfer.safety_banner").into_owned(),
         ));
 
     if let Some(ref receipt) = app.transfer_receipt {
@@ -399,7 +402,8 @@ fn render_native_mode(
         let backup_desc = receipt
             .backup_path
             .as_deref()
-            .unwrap_or("（目标为新文件，无需覆盖备份）");
+            .map(str::to_string)
+            .unwrap_or_else(|| t!("transfer.backup_new_file").into_owned());
         let mut r_box = v_flex()
             .p(px(SPACE_CARD))
             .rounded(px(12.))
@@ -418,15 +422,17 @@ fn render_native_mode(
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(pal().ok))
                             .child(if receipt.reused {
-                                format!(
-                                    "已复用既有原生会话（{}）",
-                                    agent_short_name(&receipt.target_agent)
+                                t!(
+                                    "transfer.reused_title",
+                                    agent = agent_short_name(&receipt.target_agent)
                                 )
+                                .into_owned()
                             } else {
-                                format!(
-                                    "已完成原生会话迁移（{}）",
-                                    agent_short_name(&receipt.target_agent)
+                                t!(
+                                    "transfer.migrated_title",
+                                    agent = agent_short_name(&receipt.target_agent)
                                 )
+                                .into_owned()
                             }),
                     ),
             )
@@ -434,17 +440,22 @@ fn render_native_mode(
                 div()
                     .text_size(px(FONT_UI_SM))
                     .text_color(rgb(pal().ok_meta))
-                    .child(format!(
-                        "写入 {} 条脱敏正文 · 已脱敏 {} 处敏感信息 · 备份：{backup_desc}",
-                        receipt.events_written, receipt.secrets_redacted
-                    )),
+                    .child(
+                        t!(
+                            "transfer.receipt_stats",
+                            written = receipt.events_written,
+                            redacted = receipt.secrets_redacted,
+                            backup = backup_desc.as_str()
+                        )
+                        .into_owned(),
+                    ),
             )
             .child(
                 div()
                     .font_family(MONO_FONT)
                     .text_size(px(FONT_MONO_META))
                     .text_color(rgb(pal().ok_meta))
-                    .child(format!("目标路径：{}", receipt.target_path)),
+                    .child(t!("transfer.receipt_path", path = receipt.target_path.as_str()).into_owned()),
             );
 
         if !receipt.warnings.is_empty() {
@@ -476,7 +487,7 @@ fn render_native_mode(
                     )
                     .child(action_btn(
                         "btn-launch-terminal",
-                        "在终端中立即打开继续",
+                        t!("transfer.launch_terminal").into_owned(),
                         BtnKind::Primary,
                         Some(IconName::Terminal),
                         true,
@@ -487,14 +498,14 @@ fn render_native_mode(
                     ))
                     .child(action_btn(
                         "btn-copy-resume",
-                        "复制续聊命令",
+                        t!("transfer.copy_resume_cmd").into_owned(),
                         BtnKind::Ok,
                         Some(IconName::Copy),
                         true,
                         false,
                         cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(cmd_copy.clone()));
-                            this.show_toast("已复制续聊命令到剪贴板", cx);
+                            this.show_toast(t!("transfer.copied_resume_cmd").into_owned(), cx);
                         }),
                     )),
             );
@@ -518,7 +529,11 @@ fn render_native_mode(
                         .child(format!(
                             "{} · {}",
                             idx + 1,
-                            if is_user { "我" } else { "助手" }
+                            if is_user {
+                                t!("draft.role_user").into_owned()
+                            } else {
+                                t!("transfer.role_assistant").into_owned()
+                            }
                         )),
                 )
                 .child(
@@ -545,13 +560,13 @@ fn render_native_mode(
                             .text_size(px(FONT_CARD_TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(pal().ink))
-                            .child(format!("核对将写入的正文（{} 条）", text_events.len())),
+                            .child(t!("transfer.verify_title", count = text_events.len()).into_owned()),
                     )
                     .child(
                         div()
                             .text_size(px(FONT_CAPTION))
                             .text_color(rgb(pal().ink_muted))
-                            .child("仅含用户与助手文本"),
+                            .child(t!("transfer.verify_hint").into_owned()),
                     ),
             )
             .child(verify_rows),
@@ -592,7 +607,11 @@ fn render_draft_mode(
     for (idx, ev) in text_events.iter().enumerate() {
         let ev_id = ev.id;
         let checked = app.transfer_picked_events.contains(&ev_id);
-        let who = if ev.role == "user" { "我" } else { "助手" };
+        let who = if ev.role == "user" {
+            t!("draft.role_user")
+        } else {
+            t!("transfer.role_assistant")
+        };
         checklist = checklist.child(
             div()
                 .id(SharedString::from(format!("draft-ev-{ev_id}")))
@@ -613,7 +632,14 @@ fn render_draft_mode(
                         .child(
                             Checkbox::new(SharedString::from(format!("draft-chk-{ev_id}")))
                                 .checked(checked)
-                                .label(format!("{who} · 第 {} 条", idx + 1))
+                                .label(
+                                    t!(
+                                        "transfer.turn_checkbox",
+                                        who = who.as_ref(),
+                                        num = idx + 1
+                                    )
+                                    .into_owned(),
+                                )
                                 .on_change(cx.listener(move |this, val: &bool, _, cx| {
                                     if *val {
                                         this.transfer_picked_events.insert(ev_id);
@@ -648,14 +674,21 @@ fn render_draft_mode(
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink))
-                        .child(format!("勾选要带走的轮次（{picked_count}/{}）", text_events.len())),
+                        .child(
+                            t!(
+                                "transfer.draft_pick_title",
+                                picked = picked_count,
+                                total = text_events.len()
+                            )
+                            .into_owned(),
+                        ),
                 )
                 .child(
                     h_flex()
                         .gap(px(SPACE_2))
                         .child(action_btn(
                             "dr-all",
-                            "全选",
+                            t!("transfer.select_all").into_owned(),
                             BtnKind::Secondary,
                             None,
                             true,
@@ -667,7 +700,7 @@ fn render_draft_mode(
                         ))
                         .child(action_btn(
                             "dr-clear",
-                            "清空",
+                            t!("conversations.clear").into_owned(),
                             BtnKind::Ghost,
                             None,
                             true,
@@ -698,7 +731,7 @@ fn render_draft_mode(
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink))
-                        .child("精选续聊交接稿预览"),
+                        .child(t!("transfer.draft_preview_title").into_owned()),
                 )
                 .child(pill_with_icon(
                     IconName::FileText,
@@ -714,13 +747,13 @@ fn render_draft_mode(
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(pal().ink_2))
-                        .child("补充我的下一句问题（可选）"),
+                        .child(t!("transfer.next_question_label").into_owned()),
                 )
                 .child(
                     Input::new(&app.transfer_next_q_input)
                         .h(px(32.))
                         .cleanable(true)
-                        .aria_label("补充下一句问题"),
+                        .aria_label(t!("transfer.next_question_aria").into_owned()),
                 ),
         )
         .child(
@@ -730,7 +763,7 @@ fn render_draft_mode(
                 .child(
                     Checkbox::new("dr-inc-mem")
                         .checked(app.transfer_include_memories)
-                        .label("附带项目记忆")
+                        .label(t!("transfer.inc_memories").into_owned())
                         .on_change(cx.listener(|this, v: &bool, _, cx| {
                             this.transfer_include_memories = *v;
                             cx.notify();
@@ -739,7 +772,7 @@ fn render_draft_mode(
                 .child(
                     Checkbox::new("dr-inc-cite")
                         .checked(app.transfer_include_citations)
-                        .label("附来源出处")
+                        .label(t!("transfer.inc_citations").into_owned())
                         .on_change(cx.listener(|this, v: &bool, _, cx| {
                             this.transfer_include_citations = *v;
                             cx.notify();
@@ -748,7 +781,7 @@ fn render_draft_mode(
                 .child(
                     Checkbox::new("dr-inc-path")
                         .checked(app.transfer_include_path)
-                        .label("附项目路径")
+                        .label(t!("transfer.inc_path").into_owned())
                         .on_change(cx.listener(|this, v: &bool, _, cx| {
                             this.transfer_include_path = *v;
                             cx.notify();
@@ -772,7 +805,7 @@ fn render_draft_mode(
                 .flex_wrap()
                 .child(action_btn(
                     "dr-export-md",
-                    "导出 .ai-memory/HANDOFF.md",
+                    t!("transfer.export_handoff_md").into_owned(),
                     BtnKind::Secondary,
                     Some(IconName::Download),
                     true,
@@ -783,7 +816,7 @@ fn render_draft_mode(
                 ))
                 .child(action_btn(
                     "dr-set-active",
-                    "设为下次启动自动装载",
+                    t!("transfer.set_auto_next").into_owned(),
                     BtnKind::Ochre,
                     Some(IconName::BookmarkCheck),
                     true,
@@ -794,14 +827,14 @@ fn render_draft_mode(
                 ))
                 .child(action_btn(
                     "dr-copy",
-                    "复制续聊稿",
+                    t!("transfer.copy_draft_btn").into_owned(),
                     BtnKind::Primary,
                     Some(IconName::Copy),
                     false,
                     false,
                     cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(draft_copy.clone()));
-                        this.show_toast("已复制精选续聊交接稿（已自动脱敏）", cx);
+                        this.show_toast(t!("transfer.copied_draft_toast").into_owned(), cx);
                         cx.notify();
                     }),
                 )),

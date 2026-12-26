@@ -66,12 +66,12 @@ fn render_session_list_col(
         let empty = if has_filters {
             empty_state_card(
                 IconName::Search,
-                "没有匹配的对话",
-                "请尝试调整搜索词，或清空当前来源、项目与收藏筛选。",
+                t!("conversations.empty_filtered_title").into_owned(),
+                t!("conversations.empty_filtered_desc").into_owned(),
                 Some(
                     action_btn(
                         "conv-empty-clear",
-                        "清空搜索与筛选",
+                        t!("conversations.clear_filters").into_owned(),
                         BtnKind::Secondary,
                         Some(IconName::X),
                         true,
@@ -86,12 +86,12 @@ fn render_session_list_col(
         } else {
             empty_state_card(
                 IconName::Inbox,
-                "暂未发现本地对话历史",
-                "点击下方重新扫描本机目录，或在「数据与设置」中导入自定义对话文件。",
+                t!("conversations.empty_all_title").into_owned(),
+                t!("conversations.empty_all_desc").into_owned(),
                 Some(
                     action_btn(
                         "conv-empty-rescan",
-                        "重新扫描",
+                        t!("conversations.rescan").into_owned(),
                         BtnKind::Primary,
                         Some(IconName::RefreshCw),
                         true,
@@ -167,7 +167,7 @@ fn render_session_list_col(
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(pal().rose))
-                        .child("· 私密"),
+                        .child(t!("conversations.private_dot").into_owned()),
                 );
             }
 
@@ -219,7 +219,7 @@ fn render_session_list_col(
             Input::new(&app.conv_search_input)
                 .h(px(32.))
                 .cleanable(true)
-                .aria_label("搜索对话")
+                .aria_label(t!("conversations.search_aria").into_owned())
                 .prefix(Icon::new(IconName::Search).small().text_color(rgb(pal().ink_muted))),
         );
 
@@ -276,7 +276,7 @@ fn render_session_list_col(
                         } else {
                             pal().ink_2
                         }))
-                        .child(format!("收藏 ({starred_cnt})")),
+                        .child(t!("conversations.starred_count", count = starred_cnt).into_owned()),
                 ),
         )
         .child(
@@ -329,7 +329,11 @@ fn render_session_list_col(
                         } else {
                             pal().ink_2
                         }))
-                        .child(if handoff_first { "交接优先" } else { "按时间" }),
+                        .child(if handoff_first {
+                            t!("conversations.handoff_first").into_owned()
+                        } else {
+                            t!("conversations.sort_by_time").into_owned()
+                        }),
                 ),
         )
         .child(
@@ -378,7 +382,7 @@ fn render_session_list_col(
                         } else {
                             pal().ink_2
                         }))
-                        .child("含子 Agent"),
+                        .child(t!("conversations.include_subagents").into_owned()),
                 ),
         );
     if let Some(ref src) = app.conv_source_filter {
@@ -461,7 +465,7 @@ fn render_session_list_col(
     {
         filter_row = filter_row.child(ghost_btn(
             "conv-clear-chips",
-            "清空",
+            t!("conversations.clear").into_owned(),
             Some(IconName::X),
             true,
             cx.listener(|this, _, window, cx| {
@@ -507,8 +511,8 @@ fn render_reader_col(
             .justify_center()
             .child(empty_state_card(
                 IconName::MessageSquare,
-                "选择一段对话开始阅读",
-                "左侧列表按最近更新排序，支持中英文关键词检索与来源筛选。",
+                t!("conversations.pick_title").into_owned(),
+                t!("conversations.pick_desc").into_owned(),
                 None,
             ))
             .into_any_element();
@@ -534,7 +538,7 @@ fn render_reader_col(
     if is_private {
         title_row = title_row.child(pill_with_icon(
             IconName::Lock,
-            "私密",
+            t!("conversations.private_label").into_owned(),
             PillTone::Rose,
         ));
     }
@@ -610,7 +614,11 @@ fn render_reader_col(
                 .flex_shrink_0()
                 .child(action_btn(
                     "rd-star",
-                    if is_starred { "已收藏" } else { "收藏" },
+                    if is_starred {
+                        t!("conversations.starred").into_owned()
+                    } else {
+                        t!("conversations.star").into_owned()
+                    },
                     if is_starred {
                         BtnKind::Ochre
                     } else {
@@ -625,7 +633,11 @@ fn render_reader_col(
                 ))
                 .child(action_btn(
                     "rd-private",
-                    if is_private { "取消私密" } else { "私密" },
+                    if is_private {
+                        t!("conversations.unprivate_label").into_owned()
+                    } else {
+                        t!("conversations.private_label").into_owned()
+                    },
                     if is_private {
                         BtnKind::Danger
                     } else {
@@ -644,7 +656,7 @@ fn render_reader_col(
                 ))
                 .child(action_btn(
                     "rd-transfer",
-                    "带到其他 Agent 继续",
+                    t!("conversations.continue_in_agent").into_owned(),
                     BtnKind::Primary,
                     Some(IconName::ArrowRightLeft),
                     false,
@@ -676,7 +688,7 @@ fn render_reader_col(
                 Input::new(&app.in_thread_search_input)
                     .h(px(26.))
                     .cleanable(true)
-                    .aria_label("在当前对话内查找")
+                    .aria_label(t!("conversations.find_in_thread_aria").into_owned())
                     .prefix(Icon::new(IconName::Search).xsmall().text_color(rgb(pal().ink_muted))),
             ),
         );
@@ -684,9 +696,9 @@ fn render_reader_col(
     if hidden_tool_cnt > 0 {
         let showing = app.show_tool_calls;
         let toggle_label = if showing {
-            format!("隐藏 {hidden_tool_cnt} 条工具记录")
+            t!("conversations.hide_tools", count = hidden_tool_cnt).into_owned()
         } else {
-            format!("已隐藏 {hidden_tool_cnt} 条工具记录")
+            t!("conversations.hidden_tools", count = hidden_tool_cnt).into_owned()
         };
         toolbar = toolbar.child(
             div()
@@ -760,9 +772,9 @@ fn render_reader_col(
         };
 
         let who = if is_user {
-            "我"
+            t!("conversations.role_me").into_owned()
         } else if is_tool_or_empty {
-            "工具记录"
+            t!("conversations.role_tool").into_owned()
         } else {
             agent_short_name(&sess.source)
         };
@@ -780,7 +792,7 @@ fn render_reader_col(
             let kind_lbl = crate::theme::memory_kind_label(&mem.kind);
             action_btn(
                 SharedString::from(format!("msg-jump-{}", ev.id)),
-                format!("已记住 · {kind_lbl}"),
+                t!("conversations.remembered_kind", kind = kind_lbl.as_str()).into_owned(),
                 BtnKind::Teal,
                 Some(IconName::ArrowUpRight),
                 true,
@@ -798,7 +810,7 @@ fn render_reader_col(
             let sid = sess.session_id.clone();
             action_btn(
                 SharedString::from(format!("msg-remember-{}", ev.id)),
-                "记住",
+                t!("conversations.remember_btn").into_owned(),
                 BtnKind::Ghost,
                 Some(IconName::BookmarkCheck),
                 true,
@@ -821,9 +833,14 @@ fn render_reader_col(
         };
 
         let meta_label = if is_tool_or_empty {
-            "工具记录".to_string()
+            t!("conversations.role_tool").into_owned()
         } else {
-            format!("{who} · 第 {turn_num} 条")
+            t!(
+                "conversations.turn_meta",
+                who = who.as_str(),
+                num = turn_num
+            )
+            .into_owned()
         };
 
         let mut meta_left = h_flex()
@@ -842,7 +859,7 @@ fn render_reader_col(
         if is_hl {
             meta_left = meta_left.child(pill_with_icon(
                 IconName::BookmarkCheck,
-                "引用来源",
+                t!("conversations.citation_badge").into_owned(),
                 PillTone::Ochre,
             ));
         }
@@ -886,19 +903,23 @@ fn render_reader_col(
 
     if visible_count == 0 {
         let msg = if !in_q.is_empty() {
-            format!("当前对话内没有包含「{}」的消息。", app.in_thread_query.trim())
+            t!(
+                "conversations.no_match_query",
+                query = app.in_thread_query.trim()
+            )
+            .into_owned()
         } else {
-            "当前筛选下没有可显示的消息。".to_string()
+            t!("conversations.no_match_filter").into_owned()
         };
         feed = feed.child(empty_state_card(
             IconName::Search,
-            "无匹配消息",
+            t!("conversations.no_match_title").into_owned(),
             msg,
             if !in_q.is_empty() {
                 Some(
                     action_btn(
                         "rd-clear-in-q",
-                        "清除查找",
+                        t!("conversations.clear_find").into_owned(),
                         BtnKind::Secondary,
                         Some(IconName::X),
                         true,

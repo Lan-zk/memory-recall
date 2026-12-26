@@ -1,0 +1,40 @@
+_version: 1
+
+updater:
+  source_cnb: "CNB 镜像"
+  read_response_failed: "%{label}: 读取响应失败：%{error}"
+  parse_response_failed: "%{label}: 解析响应失败：%{error}"
+  check_failed: "检查更新失败（%{errors}）"
+  check_no_sources: "检查更新失败：未配置更新源"
+  no_platform_asset: "该版本未提供当前平台的可下载安装包"
+  invalid_asset_name: "更新包版本或文件名无效"
+  download_failed: "下载更新包失败：%{error}"
+  download_http_failed: "下载更新包失败（HTTP %{status}）"
+  download_cancelled: "已取消下载更新"
+  read_download_failed: "读取更新数据失败：%{error}"
+  download_checksums_failed: "下载校验文件失败：%{error}"
+  download_checksums_http_failed: "下载校验文件失败（HTTP %{status}）"
+  read_checksums_failed: "读取校验文件失败：%{error}"
+  checksum_mismatch: "安装包 SHA-256 校验不匹配（期望 %{expected}，实际 %{actual}）"
+  staged_missing: "更新安装包不存在：%{path}"
+  locate_exe_failed: "无法定位当前程序路径：%{error}"
+  extract_failed_err: "解压更新包失败：%{error}"
+  extract_failed: "解压更新包失败"
+  invalid_app_bundle: "更新包结构无效：未找到 Memory Recall.app"
+  launch_script_failed: "启动更新脚本失败：%{error}"
+  installing_relaunch: "正在安装 v%{version} 并自动重启…"
+  opened_dmg: "已打开安装包 %{name}，请拖拽覆盖应用程序后重启。"
+  launch_installer_failed: "启动安装程序失败：%{error}"
+  launched_installer: "已启动 v%{version} 安装向导，正在退出当前应用…"
+  opened_win_dir: "已打开更新包目录，请解压 %{name} 覆盖旧版。"
+  updating_relaunch_linux: "正在更新到 v%{version} 并重启…"
+  opened_linux_dir: "已打开更新包目录（%{name}），请手动安装。"
+  invalid_url_scheme: "仅支持打开 http/https 链接"
+  invalid_url_chars: "链接包含非法控制字符"
+  open_browser_failed: "打开浏览器失败：%{error}"
+
+ai_provider:
+  magpie_local_gateway: "Magpie 本地网关 (%{addr})"
+
+organizer:
+  truncated_recovered: "模型输出被截断，已自动恢复完整部分"
