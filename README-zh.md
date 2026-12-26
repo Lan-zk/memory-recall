@@ -18,6 +18,14 @@
 
 <p align="center"><a href="README.md">English</a> | <b>简体中文</b></p>
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/overview-zh-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/overview-zh-light.png" />
+    <img src="assets/screenshots/overview-zh-dark.png" alt="Memory Recall — 实时记忆流转总览" width="100%" />
+  </picture>
+</p>
+
 ---
 
 ## 为什么需要 Memory Recall？
@@ -89,6 +97,7 @@ flowchart LR
 
 ### Mica Quiet 原生桌面工作台（Rust + GPUI）
 - **真实毛玻璃浅色 / 深色主题**：基于 `gpui-kit` 打造的 *Mica Quiet* 视觉语言，硬件加速毛玻璃通透质感，自动跟随 macOS 与 Windows 系统外观切换。
+- **中英双语界面（`简体中文` / `English`）实时热切换**：设置页支持跟随系统或手动切换语言（启动亦支持 `--lang` 覆盖），无需重启即可同步更新核心提示、界面文案、控件、输入框占位符与系统托盘菜单。
 - **实时记忆流转总览**：动态光纤脉冲路由画布实时呈现各 Agent 与 L0 / L1 / L2 缓存层之间的读写流量，搭配 4 张原生 GPU 图表（7 日命中趋势、各 Agent 命中分布、缓存层占比、L2 → L1 → L0 → Agent 桑基流向图）以及可拖拽回溯的 **24 小时缓存命中时间轴**。
 - **2.5D 三层缓存探索器**：立体分层展示 L0 / L1 / L2 记忆地层，支持逐层下钻审阅、编辑、批准提案、一键回滚 L0 简报或直接跳回 L2 原始对话。
 - **菜单栏 / 系统托盘快捷胶囊**：常驻系统托盘的毛玻璃微胶囊，无需切出编辑器即可一眼查看缓存就绪度、命中率、手动触发同步或生成交接。
@@ -113,6 +122,38 @@ flowchart LR
 - **全链路自动密钥脱敏**：记忆写入、交接草稿、`.ai-memory/` 导出、原生会话迁移与 MCP 审计日志均自动识别并掩码 `Bearer`、`sk-`、`ghp_` / `github_pat_`、`AKIA`、`api_key=` / `token=` / `password=` / `密码：` 及 PEM 私钥块。
 - **写前备份与只读 SQL 护栏**：每次修改 Agent 配置、Hooks 或原生会话库前都会先备份到 `~/.memory-recall/backups/` 并采用临时文件原子替换；`mrecall sql` 强制启用 `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`。
 - **一键干净卸载向导**：桌面设置页与 `mrecall uninstall` 均支持先只读预览将移除的 MCP 配置、Hooks、Skill 与 CLI 软链；默认保留你的记忆库（仅显式勾选 / 传入 `--purge-data` 才彻底清除），且**永远不会触碰或删除任何 Agent 的原始会话文件**。
+
+---
+
+## 界面预览
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/cache-zh-light.png" alt="2.5D 三层缓存探索器" width="100%" /><br />
+      <sub><b>2.5D 三层缓存探索器（L0 / L1 / L2）</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/sessions-zh-dark.png" alt="会话管理与跨 Agent 接力" width="100%" /><br />
+      <sub><b>会话管理与跨 Agent 接力</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/connect-zh-light.png" alt="Agent 接入中心" width="100%" /><br />
+      <sub><b>Agent 接入中心（MCP / Skill / Hooks）</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/settings-zh-dark.png" alt="设置与双语实时切换" width="100%" /><br />
+      <sub><b>设置与双语实时切换</b></sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="assets/screenshots/tray-zh-dark.png" alt="菜单栏 / 系统托盘微胶囊" width="360" /><br />
+  <sub><b>菜单栏 / 系统托盘微胶囊</b></sub>
+</p>
 
 ---
 

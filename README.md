@@ -18,6 +18,14 @@
 
 <p align="center"><b>English</b> | <a href="README-zh.md">简体中文</a></p>
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/overview-en-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/overview-en-light.png" />
+    <img src="assets/screenshots/overview-en-dark.png" alt="Memory Recall — Live Memory Flow Overview" width="100%" />
+  </picture>
+</p>
+
 ---
 
 ## Why Memory Recall?
@@ -89,6 +97,7 @@ flowchart LR
 
 ### Mica Quiet Native Desktop App (Rust + GPUI)
 - **Frosted Light & Dark Glass**: Native *Mica Quiet* aesthetic built on `gpui-kit` with hardware-accelerated vibrancy that adapts seamlessly to macOS and Windows system appearance.
+- **Bilingual UI (`English` / `简体中文`)**: Live hot-switching in Settings (with OS locale auto-detection and `--lang` override), updating core errors, desktop chrome, widgets, placeholders, and native OS tray menus instantly without restarting.
 - **Real-Time Memory Flow Overview**: Dynamic optical relay canvas visualizing active traffic across coding agents and L0/L1/L2 cache tiers, paired with 4 native GPU charts (7-day trend, per-agent hits, tier distribution, L2 → L1 → L0 → Agent Sankey) and a scrubbable **24h cache-hit timeline**.
 - **2.5D 3-Tier Cache Explorer**: Interactive layered cache strata view with per-tier drill-down to inspect, edit, approve, or roll back L0 briefs, L1 cards, and L2 source events.
 - **Menu Bar / System Tray Capsule**: Lightweight frosted micro-capsule for one-glance cache readiness, hit rate, manual sync, and quick handoff without leaving your editor.
@@ -113,6 +122,38 @@ flowchart LR
 - **Automatic Secret Redaction**: Every memory write, handoff draft, `.ai-memory/` export, native session transfer, and MCP audit log automatically masks `Bearer` tokens, `sk-` keys, `ghp_` / `github_pat_` tokens, `AKIA` keys, `api_key=` / `token=` / `password=`, and PEM private keys.
 - **Pre-Write Backups & Guarded SQL**: Every config patch, hook edit, or native DB migration snapshots the original file into `~/.memory-recall/backups/` before atomic rename; `mrecall sql` enforces `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only = ON`.
 - **1-Click Clean Uninstall Wizard**: Preview and cleanly strip MCP entries, hooks, skills, and CLI symlinks from Settings or `mrecall uninstall` — keeping your archive intact unless `--purge-data` is selected, and **never** deleting any agent's original session files.
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/cache-en-light.png" alt="2.5D 3-Tier Cache Explorer" width="100%" /><br />
+      <sub><b>2.5D 3-Tier Cache Explorer (L0 / L1 / L2)</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/sessions-en-dark.png" alt="Sessions and Cross-Agent Handoff" width="100%" /><br />
+      <sub><b>Sessions &amp; Cross-Agent Handoff</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/connect-en-light.png" alt="Agent Connect Center" width="100%" /><br />
+      <sub><b>Agent Connect Center (MCP / Skill / Hooks)</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/settings-en-dark.png" alt="Settings and Live Language Switcher" width="100%" /><br />
+      <sub><b>Settings &amp; Live Language Switcher</b></sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="assets/screenshots/tray-en-dark.png" alt="Menu Bar / System Tray Micro-Capsule" width="360" /><br />
+  <sub><b>Menu Bar / System Tray Micro-Capsule</b></sub>
+</p>
 
 ---
 
