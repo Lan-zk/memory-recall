@@ -23,7 +23,10 @@ use crate::state::{
     organize_run_summary, overall_cache_readiness, ActiveView, OverviewStatsWindow, ProjectTab,
 };
 use crate::theme::{
-    pal, action_btn, agent_short_name, card_surface, pill, spinner_action_btn, status_dot, tonal_well, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM, MONO_FONT,
+    action_btn, agent_short_name, card_surface, pal, pill, spinner_action_btn, status_dot,
+    tonal_well, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_PAGE_TITLE,
+    FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_INLINE, SPACE_PAGE,
+    SPACE_PAGE_COMPACT, SPACE_SECTION, SPACE_WELL,
 };
 use crate::views::route_canvas;
 
@@ -143,23 +146,24 @@ pub fn render_overview_view(
         )
     };
 
+    let page_pad = if compact { SPACE_PAGE_COMPACT } else { SPACE_PAGE };
     let header = h_flex()
         .w_full()
         .h(px(56.))
         .flex_shrink_0()
-        .px(px(18.))
+        .px(px(page_pad))
         .rounded_t(px(11.))
         .bg(rgb(pal().bg_soft))
         .border_b_1()
         .border_color(rgb(pal().border))
         .items_center()
         .justify_between()
-        .gap(px(12.))
+        .gap(px(SPACE_3))
         .child(
             h_flex()
                 .min_w_0()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(SPACE_2))
                 .child(
                     div()
                         .text_size(px(FONT_PAGE_TITLE))
@@ -181,7 +185,7 @@ pub fn render_overview_view(
             h_flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(8.))
+                .gap(px(SPACE_2))
                 .child(
                     TabBar::new("ov-stats-window-tabs")
                         .segmented()
@@ -237,24 +241,34 @@ pub fn render_overview_view(
     );
 
     let charts_row_1 = if compact {
-        v_flex().w_full().gap(px(12.)).child(trend_card).child(agent_bar_card).into_any_element()
+        v_flex()
+            .w_full()
+            .gap(px(SPACE_SECTION))
+            .child(trend_card)
+            .child(agent_bar_card)
+            .into_any_element()
     } else {
         h_flex()
             .w_full()
             .items_stretch()
-            .gap(px(12.))
+            .gap(px(SPACE_SECTION))
             .child(div().flex_1().min_w_0().child(trend_card))
             .child(div().flex_1().min_w_0().child(agent_bar_card))
             .into_any_element()
     };
 
     let charts_row_2 = if compact {
-        v_flex().w_full().gap(px(12.)).child(tier_donut_card).child(sankey_card).into_any_element()
+        v_flex()
+            .w_full()
+            .gap(px(SPACE_SECTION))
+            .child(tier_donut_card)
+            .child(sankey_card)
+            .into_any_element()
     } else {
         h_flex()
             .w_full()
             .items_stretch()
-            .gap(px(12.))
+            .gap(px(SPACE_SECTION))
             .child(div().flex_1().min_w_0().child(tier_donut_card))
             .child(div().flex_1().min_w_0().child(sankey_card))
             .into_any_element()
@@ -263,12 +277,17 @@ pub fn render_overview_view(
     let readiness_card = render_compact_agent_matrix(app, detected_cnt, wired_cnt, cx);
     let auto_card = render_auto_engine_strip(app, now_epoch, cx);
     let bottom_row = if compact {
-        v_flex().w_full().gap(px(12.)).child(readiness_card).child(auto_card).into_any_element()
+        v_flex()
+            .w_full()
+            .gap(px(SPACE_SECTION))
+            .child(readiness_card)
+            .child(auto_card)
+            .into_any_element()
     } else {
         h_flex()
             .w_full()
             .items_stretch()
-            .gap(px(12.))
+            .gap(px(SPACE_SECTION))
             .child(div().flex_basis(relative(0.50)).min_w_0().child(readiness_card))
             .child(div().flex_basis(relative(0.50)).min_w_0().child(auto_card))
             .into_any_element()
@@ -292,8 +311,8 @@ pub fn render_overview_view(
                         .w_full()
                         .max_w(px(1180.))
                         .mx_auto()
-                        .p(px(if compact { 12. } else { 14. }))
-                        .gap(px(12.))
+                        .p(px(page_pad))
+                        .gap(px(SPACE_SECTION))
                         .child(hero)
                         .child(charts_row_1)
                         .child(charts_row_2)
@@ -348,14 +367,13 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
 
     card_surface()
         .size_full()
-        .p(px(14.))
-        .gap(px(8.))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(px(SPACE_2))
                 .child(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
@@ -366,7 +384,7 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .flex_shrink_0()
                         .text_size(px(FONT_MONO_META))
                         .font_family(MONO_FONT)
@@ -374,14 +392,14 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(4.))
+                                .gap(px(SPACE_INLINE))
                                 .child(status_dot(pal().indigo))
                                 .child(format!("调用 {total_calls}")),
                         )
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(4.))
+                                .gap(px(SPACE_INLINE))
                                 .child(status_dot(pal().teal))
                                 .child(if total_calls > 0 {
                                     format!("命中 {total_hits} ({rate}%)")
@@ -392,7 +410,7 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
                         .children((total_calls == 0 && total_writes > 0).then(|| {
                             h_flex()
                                 .items_center()
-                                .gap(px(4.))
+                                .gap(px(SPACE_INLINE))
                                 .child(status_dot(pal().ochre))
                                 .child(format!("写入 {total_writes}"))
                         })),
@@ -451,7 +469,7 @@ fn render_agent_bar_card(
             .bg(rgb(pal().bg_soft))
             .w_full()
             .h(px(176.))
-            .px(px(18.))
+            .px(px(SPACE_4))
             .items_center()
             .justify_center()
             .child(
@@ -492,14 +510,13 @@ fn render_agent_bar_card(
 
     card_surface()
         .size_full()
-        .p(px(14.))
-        .gap(px(8.))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(px(SPACE_2))
                 .child(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
@@ -579,7 +596,7 @@ fn render_tier_donut_card(
             .bg(rgb(pal().bg_soft))
             .w_full()
             .h(px(172.))
-            .px(px(18.))
+            .px(px(SPACE_4))
             .items_center()
             .justify_center()
             .child(
@@ -605,7 +622,7 @@ fn render_tier_donut_card(
             })
             .appear(!app.is_demo_mode);
 
-        let mut legend = v_flex().flex_1().min_w_0().justify_center().gap(px(12.));
+        let mut legend = v_flex().flex_1().min_w_0().justify_center().gap(px(SPACE_3));
         for s in &slices {
             let pct = hit_rate_pct(s.hits, s.calls)
                 .map(|p| format!("{p}%"))
@@ -617,17 +634,17 @@ fn render_tier_donut_card(
             };
             legend = legend.child(
                 v_flex()
-                    .gap(px(2.))
+                    .gap(px(SPACE_1))
                     .child(
                         h_flex()
                             .w_full()
                             .items_center()
                             .justify_between()
-                            .gap(px(6.))
+                            .gap(px(SPACE_INLINE))
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap(px(6.))
+                                    .gap(px(SPACE_INLINE))
                                     .child(status_dot(s.color))
                                     .child(
                                         div()
@@ -648,7 +665,7 @@ fn render_tier_donut_card(
                     )
                     .child(
                         div()
-                            .pl(px(13.))
+                            .pl(px(SPACE_3))
                             .font_family(MONO_FONT)
                             .text_size(px(FONT_MONO_META))
                             .text_color(rgb(pal().ink_muted))
@@ -661,7 +678,7 @@ fn render_tier_donut_card(
             .w_full()
             .h(px(172.))
             .items_center()
-            .gap(px(14.))
+            .gap(px(SPACE_4))
             .child(div().w(px(170.)).h(px(170.)).flex_shrink_0().child(donut))
             .child(legend)
             .into_any_element()
@@ -669,14 +686,13 @@ fn render_tier_donut_card(
 
     card_surface()
         .size_full()
-        .p(px(14.))
-        .gap(px(8.))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(px(SPACE_2))
                 .child(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
@@ -715,7 +731,7 @@ fn render_flow_sankey_card(
             .bg(rgb(pal().bg_soft))
             .w_full()
             .h(px(172.))
-            .px(px(18.))
+            .px(px(SPACE_4))
             .items_center()
             .justify_center()
             .child(
@@ -804,19 +820,18 @@ fn render_flow_sankey_card(
             .tooltip_value(|_n, v| SharedString::from(format!("{:.0}", v)))
             .appear(!app.is_demo_mode);
 
-        div().w_full().h(px(172.)).px(px(6.)).child(chart).into_any_element()
+        div().w_full().h(px(172.)).px(px(SPACE_2)).child(chart).into_any_element()
     };
 
     card_surface()
         .size_full()
-        .p(px(14.))
-        .gap(px(8.))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(px(SPACE_2))
                 .child(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
@@ -945,9 +960,9 @@ fn render_compact_agent_matrix(
         let mut r = h_flex()
             .w_full()
             .min_h(px(34.))
-            .py(px(4.))
+            .py(px(SPACE_1))
             .items_center()
-            .gap(px(8.));
+            .gap(px(SPACE_2));
         if idx > 0 {
             r = r.border_t_1().border_color(rgb(pal().border_soft));
         }
@@ -957,7 +972,7 @@ fn render_compact_agent_matrix(
                     .w(px(106.))
                     .flex_shrink_0()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(SPACE_2))
                     .child(status_dot(dot_col))
                     .child(
                         div()
@@ -975,8 +990,7 @@ fn render_compact_agent_matrix(
 
     card_surface()
         .size_full()
-        .p(px(14.))
-        .gap(px(8.))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .w_full()
@@ -985,7 +999,7 @@ fn render_compact_agent_matrix(
                 .child(
                     h_flex()
                         .items_baseline()
-                        .gap(px(7.))
+                        .gap(px(SPACE_2))
                         .child(
                             div()
                                 .text_size(px(FONT_CARD_TITLE))
@@ -1029,12 +1043,11 @@ fn render_auto_engine_strip(
     };
     let runs: Vec<_> = app.snapshot.recent_organize_runs.iter().take(3).collect();
 
-    let mut list = v_flex().w_full().gap(px(2.));
+    let mut list = v_flex().w_full().gap(px(0.));
     if runs.is_empty() {
         list = list.child(
             tonal_well()
                 .bg(rgb(pal().bg_soft))
-                .p(px(10.))
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
@@ -1053,10 +1066,10 @@ fn render_auto_engine_strip(
 
             let mut r = h_flex()
                 .w_full()
-                .py(px(7.))
+                .py(px(SPACE_2))
                 .items_center()
                 .justify_between()
-                .gap(px(8.));
+                .gap(px(SPACE_2));
             if idx > 0 {
                 r = r.border_t_1().border_color(rgb(pal().border_soft));
             }
@@ -1065,11 +1078,11 @@ fn render_auto_engine_strip(
                     v_flex()
                         .min_w_0()
                         .flex_1()
-                        .gap(px(2.))
+                        .gap(px(SPACE_1))
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap(px(SPACE_2))
                                 .child(
                                     div()
                                         .font_family(MONO_FONT)
@@ -1126,19 +1139,18 @@ fn render_auto_engine_strip(
 
     card_surface()
         .size_full()
-        .p(px(14.))
-        .gap(px(8.))
+        .gap(px(SPACE_WELL))
         .justify_between()
         .child(
             v_flex()
                 .w_full()
-                .gap(px(8.))
+                .gap(px(SPACE_WELL))
                 .child(
                     h_flex()
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .child(
                             div()
                                 .text_size(px(FONT_CARD_TITLE))
@@ -1153,7 +1165,7 @@ fn render_auto_engine_strip(
         .child(
             h_flex()
                 .w_full()
-                .pt(px(8.))
+                .pt(px(SPACE_WELL))
                 .border_t_1()
                 .border_color(rgb(pal().border_soft))
                 .items_center()

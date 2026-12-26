@@ -11,7 +11,11 @@ use gpui_kit::*;
 use crate::app::MemoryRecallApp;
 use crate::state::{compose_selective_draft, is_text_turn, ActiveView, TransferMode};
 use crate::theme::{
-    pal, action_btn, agent_short_name, card_surface, code_well, empty_state_card, ghost_btn, notice_banner, pill, pill_with_icon, spinner_action_btn, tonal_well, BtnKind, PillTone, FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM, MONO_FONT,
+    action_btn, agent_short_name, card_surface, code_well, empty_state_card, ghost_btn,
+    notice_banner, pal, pill, pill_with_icon, spinner_action_btn, tonal_well, BtnKind, PillTone,
+    FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE,
+    FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_CARD, SPACE_GROUP,
+    SPACE_INLINE, SPACE_PAGE, SPACE_PAGE_COMPACT, SPACE_SECTION, SPACE_WELL,
 };
 
 pub fn render_transfer_view(
@@ -52,24 +56,25 @@ pub fn render_transfer_view(
         TransferMode::Draft => 1,
     };
 
+    let page_pad = if compact { SPACE_PAGE_COMPACT } else { SPACE_PAGE };
     let header = h_flex()
         .w_full()
-        .px(px(18.))
-        .py(px(12.))
+        .px(px(page_pad))
+        .py(px(SPACE_3))
         .rounded_t(px(11.))
         .bg(rgb(pal().bg_soft))
         .border_b_1()
         .border_color(rgb(pal().border))
         .items_center()
         .justify_between()
-        .gap(px(12.))
+        .gap(px(SPACE_3))
         .flex_wrap()
         .child(
             h_flex()
                 .flex_1()
                 .min_w(px(240.))
                 .items_center()
-                .gap(px(10.))
+                .gap(px(SPACE_3))
                 .child(ghost_btn(
                     "tr-back",
                     "返回阅读",
@@ -84,6 +89,7 @@ pub fn render_transfer_view(
                     v_flex()
                         .min_w_0()
                         .flex_1()
+                        .gap(px(SPACE_1))
                         .child(
                             div()
                                 .text_size(px(FONT_PAGE_TITLE))
@@ -137,10 +143,8 @@ pub fn render_transfer_view(
                 .id("transfer-scroll")
                 .flex_1()
                 .min_h_0()
-                .px(px(18.))
-                .py(px(14.))
-                .pb(px(24.))
-                .gap(px(12.))
+                .p(px(page_pad))
+                .gap(px(SPACE_SECTION))
                 .overflow_y_scrollbar()
                 .child(body),
         )
@@ -194,8 +198,8 @@ fn render_native_mode(
     });
 
     let cols = if compact { 2 } else { 3 };
-    let mut grid = div().w_full().flex().flex_col().gap(px(9.));
-    let mut row = h_flex().w_full().gap(px(9.));
+    let mut grid = div().w_full().flex().flex_col().gap(px(SPACE_WELL));
+    let mut row = h_flex().w_full().gap(px(SPACE_WELL));
     for (idx, (id, label, desc, support)) in agents_meta.iter().enumerate() {
         let detected = app
             .snapshot
@@ -209,7 +213,7 @@ fn render_native_mode(
         let selected = !is_draft_only && app.transfer_target_agent == *id;
         let target_id = (*id).to_string();
 
-        let mut card_top = h_flex().items_center().justify_between().gap(px(6.)).child(
+        let mut card_top = h_flex().items_center().justify_between().gap(px(SPACE_2)).child(
             div()
                 .text_size(px(FONT_CARD_TITLE))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -228,7 +232,7 @@ fn render_native_mode(
             .id(SharedString::from(format!("tr-dest-{id}")))
             .flex_1()
             .min_w(px(160.))
-            .p(px(12.))
+            .p(px(SPACE_WELL))
             .rounded(px(10.))
             .border_1()
             .border_color(rgb(if selected {
@@ -247,7 +251,7 @@ fn render_native_mode(
             }))
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(px(SPACE_GROUP))
             .child(card_top)
             .child(
                 div()
@@ -290,7 +294,7 @@ fn render_native_mode(
         row = row.child(card);
         if (idx + 1) % cols == 0 || idx + 1 == agents_meta.len() {
             grid = grid.child(row);
-            row = h_flex().w_full().gap(px(9.));
+            row = h_flex().w_full().gap(px(SPACE_WELL));
         }
     }
 
@@ -304,19 +308,19 @@ fn render_native_mode(
     };
 
     let target_bar = card_surface()
-        .gap(px(10.))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(px(SPACE_3))
                 .flex_wrap()
                 .child(
                     h_flex()
                         .flex_1()
                         .min_w(px(220.))
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .child(
                             div()
                                 .text_size(px(FONT_UI_SM))
@@ -329,8 +333,8 @@ fn render_native_mode(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .px(px(10.))
-                                .py(px(6.))
+                                .px(px(SPACE_3))
+                                .py(px(SPACE_2))
                                 .rounded(px(8.))
                                 .bg(rgb(pal().bg_well))
                                 .font_family(MONO_FONT)
@@ -361,7 +365,7 @@ fn render_native_mode(
             h_flex()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
+                .gap(px(SPACE_3))
                 .flex_wrap()
                 .child(
                     Checkbox::new("tr-include-l0-brief")
@@ -381,7 +385,7 @@ fn render_native_mode(
         );
 
     let mut content = v_flex()
-        .gap(px(12.))
+        .gap(px(SPACE_SECTION))
         .child(grid)
         .child(target_bar)
         .child(notice_banner(
@@ -397,16 +401,16 @@ fn render_native_mode(
             .as_deref()
             .unwrap_or("（目标为新文件，无需覆盖备份）");
         let mut r_box = v_flex()
-            .p(px(14.))
+            .p(px(SPACE_CARD))
             .rounded(px(12.))
             .bg(rgb(pal().ok_soft))
             .border_1()
             .border_color(rgb(pal().ok_border))
-            .gap(px(8.))
+            .gap(px(SPACE_GROUP))
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(SPACE_INLINE))
                     .child(Icon::new(IconName::CircleCheck).small().text_color(rgb(pal().ok)))
                     .child(
                         div()
@@ -459,8 +463,8 @@ fn render_native_mode(
                     .flex_wrap()
                     .child(
                         div()
-                            .px(px(10.))
-                            .py(px(5.))
+                            .px(px(SPACE_3))
+                            .py(px(SPACE_1))
                             .rounded(px(6.))
                             .bg(rgb(pal().bg_card))
                             .border_1()
@@ -529,7 +533,7 @@ fn render_native_mode(
 
     content.child(
         card_surface()
-            .gap(px(10.))
+            .gap(px(SPACE_WELL))
             .child(
                 h_flex()
                     .items_center()
@@ -584,7 +588,7 @@ fn render_draft_mode(
     );
     let tokens = memory_core::estimate_tokens(&draft_md);
 
-    let mut checklist = v_flex().gap(px(7.));
+    let mut checklist = v_flex().gap(px(SPACE_2));
     for (idx, ev) in text_events.iter().enumerate() {
         let ev_id = ev.id;
         let checked = app.transfer_picked_events.contains(&ev_id);
@@ -592,7 +596,7 @@ fn render_draft_mode(
         checklist = checklist.child(
             div()
                 .id(SharedString::from(format!("draft-ev-{ev_id}")))
-                .p(px(10.))
+                .p(px(SPACE_WELL))
                 .rounded(px(8.))
                 .bg(rgb(if checked { pal().indigo_wash } else { pal().bg_soft }))
                 .cursor_pointer()
@@ -633,12 +637,12 @@ fn render_draft_mode(
     let left = card_surface()
         .flex_1()
         .min_w(px(260.))
-        .gap(px(10.))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(px(SPACE_2))
                 .child(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
@@ -648,7 +652,7 @@ fn render_draft_mode(
                 )
                 .child(
                     h_flex()
-                        .gap(px(6.))
+                        .gap(px(SPACE_2))
                         .child(action_btn(
                             "dr-all",
                             "全选",
@@ -683,7 +687,7 @@ fn render_draft_mode(
     let right = card_surface()
         .flex_1()
         .min_w(px(280.))
-        .gap(px(10.))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .items_center()
@@ -721,7 +725,7 @@ fn render_draft_mode(
         )
         .child(
             h_flex()
-                .gap(px(14.))
+                .gap(px(SPACE_4))
                 .flex_wrap()
                 .child(
                     Checkbox::new("dr-inc-mem")
@@ -804,8 +808,8 @@ fn render_draft_mode(
         );
 
     if compact {
-        v_flex().w_full().gap(px(14.)).child(left).child(right)
+        v_flex().w_full().gap(px(SPACE_SECTION)).child(left).child(right)
     } else {
-        h_flex().w_full().items_start().gap(px(14.)).child(left).child(right)
+        h_flex().w_full().items_start().gap(px(SPACE_SECTION)).child(left).child(right)
     }
 }

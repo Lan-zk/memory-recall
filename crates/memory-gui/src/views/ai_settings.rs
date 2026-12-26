@@ -25,7 +25,8 @@ use crate::app::MemoryRecallApp;
 use crate::theme::{
     action_btn, card_surface, icon_action_btn, notice_banner, pal, pill, spinner_action_btn,
     status_dot, tonal_well, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META,
-    FONT_UI_SM, MONO_FONT,
+    FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_CARD, SPACE_GROUP,
+    SPACE_INLINE, SPACE_WELL,
 };
 
 fn engine_index(engine: OrganizeEngine) -> usize {
@@ -80,8 +81,8 @@ fn chip_btn(
 ) -> Stateful<Div> {
     div()
         .id(id.into())
-        .h(px(25.))
-        .px(px(9.))
+        .h(px(26.))
+        .px(px(SPACE_3))
         .rounded_full()
         .border_1()
         .border_color(rgb(if active {
@@ -143,12 +144,12 @@ pub fn render_ai_models_card(
         .w_full()
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(SPACE_3))
         .flex_wrap()
         .child(
             h_flex()
                 .items_center()
-                .gap(px(7.))
+                .gap(px(SPACE_2))
                 .child(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
@@ -187,8 +188,7 @@ pub fn render_ai_models_card(
     };
 
     card_surface()
-        .p(px(12.))
-        .gap(px(10.))
+        .gap(px(SPACE_WELL))
         .child(header)
         .child(body)
 }
@@ -213,7 +213,7 @@ fn render_ai_list_view(
         OrganizeEngine::LocalCli => "仅本机 CLI".to_string(),
     };
 
-    let mut right_actions = h_flex().items_center().gap(px(6.)).flex_wrap();
+    let mut right_actions = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
     if !cfg.ai_configs.is_empty() {
         right_actions = right_actions.child(action_btn(
             "ai-export-json",
@@ -287,7 +287,7 @@ fn render_ai_list_view(
         )
         .child(right_actions);
 
-    let mut col = v_flex().w_full().gap(px(8.)).child(toolbar);
+    let mut col = v_flex().w_full().gap(px(SPACE_WELL)).child(toolbar);
 
     if cfg.ai_configs.is_empty() {
         col = col.child(
@@ -295,19 +295,19 @@ fn render_ai_list_view(
                 .bg(rgb(pal().bg_soft))
                 .border_1()
                 .border_color(rgb(pal().border_soft))
-                .p(px(14.))
+                .p(px(SPACE_CARD))
                 .child(
                     h_flex()
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(10.))
+                        .gap(px(SPACE_3))
                         .flex_wrap()
                         .child(
                             v_flex()
                                 .flex_1()
                                 .min_w(px(220.))
-                                .gap(px(2.))
+                                .gap(px(SPACE_1))
                                 .child(
                                     div()
                                         .text_size(px(FONT_UI_SM))
@@ -325,7 +325,7 @@ fn render_ai_list_view(
                 ),
         );
     } else {
-        let mut rows = v_flex().w_full().gap(px(6.));
+        let mut rows = v_flex().w_full().gap(px(SPACE_GROUP));
         for item in &cfg.ai_configs {
             let is_def = default_id.as_deref() == Some(item.id.as_str());
             let is_ready = item.config.is_ready();
@@ -342,7 +342,7 @@ fn render_ai_list_view(
 
             let mut title_row = h_flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(SPACE_2))
                 .flex_wrap()
                 .child(
                     div()
@@ -440,8 +440,7 @@ fn render_ai_list_view(
             rows = rows.child(
                 h_flex()
                     .w_full()
-                    .px(px(11.))
-                    .py(px(8.))
+                    .p(px(SPACE_WELL))
                     .rounded(px(9.))
                     .bg(rgb(if is_def {
                         pal().indigo_wash
@@ -456,14 +455,14 @@ fn render_ai_list_view(
                     }))
                     .items_center()
                     .justify_between()
-                    .gap(px(10.))
+                    .gap(px(SPACE_3))
                     .flex_wrap()
                     .child(
                         h_flex()
                             .flex_1()
                             .min_w(px(220.))
                             .items_center()
-                            .gap(px(9.))
+                            .gap(px(SPACE_2))
                             .child(status_dot(if is_ready {
                                 pal().ok_dot
                             } else {
@@ -473,7 +472,7 @@ fn render_ai_list_view(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .gap(px(2.))
+                                    .gap(px(SPACE_1))
                                     .child(title_row)
                                     .child(
                                         div()
@@ -523,7 +522,7 @@ fn render_ai_editor_view(
     // Drill-down header: `<- 返回` on left + title on right
     let drill_header = h_flex()
         .w_full()
-        .pb(px(6.))
+        .pb(px(SPACE_WELL))
         .border_b_1()
         .border_color(rgb(pal().border_soft))
         .items_center()
@@ -552,7 +551,7 @@ fn render_ai_editor_view(
         );
 
     // Provider preset chips
-    let mut provider_chips = h_flex().w_full().items_center().gap(px(5.)).flex_wrap();
+    let mut provider_chips = h_flex().w_full().items_center().gap(px(SPACE_2)).flex_wrap();
     for &p in AiProvider::all() {
         provider_chips = provider_chips.child(chip_btn(
             SharedString::from(format!("ai-prov-{}", p.as_str())),
@@ -580,13 +579,13 @@ fn render_ai_editor_view(
     let model_field = v_flex()
         .flex_1()
         .min_w(px(240.))
-        .gap(px(4.))
+        .gap(px(SPACE_1))
         .child(field_label("默认模型"))
         .child(
             h_flex()
                 .w_full()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(SPACE_2))
                 .child(
                     div().flex_1().min_w_0().child(
                         Input::new(&app.ai_form_model_input)
@@ -614,12 +613,12 @@ fn render_ai_editor_view(
         );
 
     let row1 = if compact {
-        v_flex().w_full().gap(px(8.)).child(name_field).child(model_field)
+        v_flex().w_full().gap(px(SPACE_WELL)).child(name_field).child(model_field)
     } else {
         h_flex()
             .w_full()
             .items_start()
-            .gap(px(10.))
+            .gap(px(SPACE_WELL))
             .child(name_field)
             .child(model_field)
     };
@@ -656,12 +655,12 @@ fn render_ai_editor_view(
         );
 
     let row2 = if compact {
-        v_flex().w_full().gap(px(8.)).child(endpoint_field).child(key_field)
+        v_flex().w_full().gap(px(SPACE_WELL)).child(endpoint_field).child(key_field)
     } else {
         h_flex()
             .w_full()
             .items_start()
-            .gap(px(10.))
+            .gap(px(SPACE_WELL))
             .child(endpoint_field)
             .child(key_field)
     };
@@ -670,13 +669,13 @@ fn render_ai_editor_view(
         .bg(rgb(pal().bg_soft))
         .border_1()
         .border_color(rgb(pal().border))
-        .p(px(12.))
-        .gap(px(10.))
+        .p(px(SPACE_CARD))
+        .gap(px(SPACE_WELL))
         .child(drill_header)
         .child(
             v_flex()
                 .w_full()
-                .gap(px(5.))
+                .gap(px(SPACE_1))
                 .child(field_label("提供商"))
                 .child(provider_chips),
         )
@@ -684,7 +683,7 @@ fn render_ai_editor_view(
 
     // Fetched /models picker chips
     if !app.ai_form_fetched_models.is_empty() {
-        let mut model_chips = h_flex().w_full().items_center().gap(px(5.)).flex_wrap();
+        let mut model_chips = h_flex().w_full().items_center().gap(px(SPACE_2)).flex_wrap();
         for (idx, m) in app.ai_form_fetched_models.iter().take(16).enumerate() {
             let m_name = m.name.clone();
             let label = m
@@ -727,7 +726,7 @@ fn render_ai_editor_view(
         if show_api_style {
             let mut style_chips = h_flex()
                 .items_center()
-                .gap(px(5.))
+                .gap(px(SPACE_2))
                 .child(field_label("API 风格"))
                 .child(chip_btn(
                     "ai-style-completions",
@@ -761,7 +760,7 @@ fn render_ai_editor_view(
             cond_row = cond_row.child(
                 h_flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(SPACE_2))
                     .child(field_label("鉴权方式"))
                     .child(chip_btn(
                         "ai-auth-apikey",
@@ -789,13 +788,12 @@ fn render_ai_editor_view(
     let adv_trigger = div()
         .id("ai-form-adv-toggle")
         .w_full()
-        .px(px(4.))
-        .py(px(4.))
+        .p(px(SPACE_1))
         .rounded(px(6.))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.))
+        .gap(px(SPACE_2))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(pal().bg_hover)))
         .on_click(cx.listener(|this, _, _, cx| {
@@ -832,18 +830,18 @@ fn render_ai_editor_view(
 
     let mut adv_body = v_flex()
         .w_full()
-        .pt(px(6.))
-        .gap(px(9.))
+        .pt(px(SPACE_2))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .w_full()
                 .items_center()
-                .gap(px(16.))
+                .gap(px(SPACE_4))
                 .flex_wrap()
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(5.))
+                        .gap(px(SPACE_2))
                         .child(field_label("推理强度"))
                         .child(chip_btn(
                             "ai-reason-default",
@@ -881,7 +879,7 @@ fn render_ai_editor_view(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(px(SPACE_2))
                         .child(field_label("Max Output Tokens"))
                         .child(
                             div().w(px(108.)).child(
@@ -897,7 +895,7 @@ fn render_ai_editor_view(
             h_flex()
                 .w_full()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(SPACE_3))
                 .flex_wrap()
                 .child(
                     Checkbox::new("ai-form-proxy-chk")
@@ -912,7 +910,7 @@ fn render_ai_editor_view(
                 .child(proxy_ctrl),
         );
 
-    let mut flags_row = h_flex().w_full().items_center().gap(px(14.)).flex_wrap();
+    let mut flags_row = h_flex().w_full().items_center().gap(px(SPACE_4)).flex_wrap();
     if show_skip_tls {
         flags_row = flags_row.child(
             Checkbox::new("ai-form-skip-tls-chk")
@@ -970,7 +968,7 @@ fn render_ai_editor_view(
             test_cluster = test_cluster.child(
                 h_flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(SPACE_INLINE))
                     .child(
                         Icon::new(IconName::CircleCheck)
                             .xsmall()
@@ -990,7 +988,7 @@ fn render_ai_editor_view(
             test_cluster = test_cluster.child(
                 h_flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(SPACE_INLINE))
                     .child(
                         Icon::new(IconName::CircleX)
                             .xsmall()
@@ -1020,7 +1018,7 @@ fn render_ai_editor_view(
     form.child(
         h_flex()
             .w_full()
-            .pt(px(8.))
+            .pt(px(SPACE_WELL))
             .border_t_1()
             .border_color(rgb(pal().border_soft))
             .items_center()
@@ -1071,7 +1069,7 @@ fn render_json_import_view(
 
     let mut header_right = h_flex()
         .items_center()
-        .gap(px(6.))
+        .gap(px(SPACE_2))
         .child(pill(source_label.clone(), PillTone::Accent))
         .child(
             div()
@@ -1107,12 +1105,12 @@ fn render_json_import_view(
         .bg(rgb(pal().bg_soft))
         .border_1()
         .border_color(rgb(pal().border))
-        .p(px(12.))
-        .gap(px(10.))
+        .p(px(SPACE_CARD))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .w_full()
-                .pb(px(6.))
+                .pb(px(SPACE_WELL))
                 .border_b_1()
                 .border_color(rgb(pal().border_soft))
                 .items_center()
@@ -1137,7 +1135,7 @@ fn render_json_import_view(
         panel = panel.child(
             v_flex()
                 .w_full()
-                .gap(px(5.))
+                .gap(px(SPACE_1))
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
@@ -1173,8 +1171,8 @@ fn render_json_import_view(
         panel = panel.child(
             h_flex()
                 .w_full()
-                .px(px(9.))
-                .py(px(6.))
+                .px(px(SPACE_3))
+                .py(px(SPACE_2))
                 .rounded(px(7.))
                 .bg(rgb(pal().bg_card))
                 .border_1()
@@ -1227,7 +1225,7 @@ fn render_json_import_view(
     }
 
     if !app.ai_json_preview.is_empty() {
-        let mut checklist = v_flex().w_full().gap(px(6.)).child(
+        let mut checklist = v_flex().w_full().gap(px(SPACE_2)).child(
             h_flex()
                 .w_full()
                 .items_center()
@@ -1267,7 +1265,7 @@ fn render_json_import_view(
                 .unwrap_or_default();
 
             let is_magpie_gw = item.id == MAGPIE_GATEWAY_IMPORT_ID;
-            let mut badges = h_flex().items_center().gap(px(5.)).flex_wrap();
+            let mut badges = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
             if is_magpie_gw {
                 badges = badges.child(pill("本地网关 · 推荐", PillTone::Ok));
             }
@@ -1300,8 +1298,8 @@ fn render_json_import_view(
 
             let mut row_card = v_flex()
                 .w_full()
-                .px(px(10.))
-                .py(px(7.))
+                .px(px(SPACE_3))
+                .py(px(SPACE_2))
                 .rounded(px(8.))
                 .bg(rgb(pal().bg_card))
                 .border_1()
@@ -1310,20 +1308,20 @@ fn render_json_import_view(
                 } else {
                     pal().border_soft
                 }))
-                .gap(px(6.))
+                .gap(px(SPACE_2))
                 .child(
                     h_flex()
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .flex_wrap()
                         .child(
                             h_flex()
                                 .flex_1()
                                 .min_w(px(200.))
                                 .items_center()
-                                .gap(px(8.))
+                                .gap(px(SPACE_2))
                                 .child(
                                     Checkbox::new(SharedString::from(format!("ai-imp-chk-{idx}")))
                                         .checked(checked)
@@ -1339,7 +1337,7 @@ fn render_json_import_view(
                                 .child(
                                     v_flex()
                                         .min_w_0()
-                                        .gap(px(2.))
+                                        .gap(px(SPACE_1))
                                         .child(
                                             div()
                                                 .text_size(px(FONT_UI_SM))
@@ -1377,7 +1375,7 @@ fn render_json_import_view(
                     .w_full()
                     .pl(px(24.))
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(SPACE_2))
                     .flex_wrap()
                     .child(
                         div()
@@ -1409,7 +1407,7 @@ fn render_json_import_view(
     panel.child(
         h_flex()
             .w_full()
-            .pt(px(6.))
+            .pt(px(SPACE_WELL))
             .border_t_1()
             .border_color(rgb(pal().border_soft))
             .items_center()

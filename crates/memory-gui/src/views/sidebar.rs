@@ -28,7 +28,8 @@ use crate::state::{
 };
 use crate::theme::{
     agent_chip_colors, agent_compact_name, agent_dot_color, agent_short_name, is_dark_mode, pal,
-    status_dot, status_ring, FONT_CAPTION, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
+    status_dot, status_ring, FONT_CAPTION, FONT_MONO_META, FONT_UI_SM, MONO_FONT, SPACE_1,
+    SPACE_2, SPACE_3, SPACE_INLINE, SPACE_SECTION,
 };
 
 const CANONICAL_SOURCE_ORDER: [&str; 15] = [
@@ -93,12 +94,12 @@ fn nav_row_styled(
         .id(id.into())
         .w_full()
         .min_w_0()
+        .h(px(28.))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(6.))
-        .px(px(8.))
-        .py(px(4.5))
+        .gap(px(SPACE_2))
+        .px(px(SPACE_2))
         .rounded(px(7.))
         .bg(bg_col)
         .border_1()
@@ -184,10 +185,9 @@ fn section_label(title: &'static str, right_text: String, accent_right: bool) ->
         .w_full()
         .items_center()
         .justify_between()
-        .gap(px(6.))
-        .px(px(6.))
-        .pt(px(2.))
-        .pb(px(3.))
+        .gap(px(SPACE_2))
+        .px(px(SPACE_2))
+        .py(px(SPACE_1))
         .child(
             div()
                 .text_size(px(FONT_CAPTION))
@@ -225,13 +225,13 @@ fn collapsible_header(
     div()
         .id(id)
         .w_full()
+        .h(px(24.))
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(6.))
-        .px(px(6.))
-        .py(px(3.))
+        .gap(px(SPACE_1))
+        .px(px(SPACE_2))
         .rounded(px(6.))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(pal().bg_hover)))
@@ -239,7 +239,7 @@ fn collapsible_header(
         .child(
             h_flex()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(SPACE_INLINE))
                 .child(
                     Icon::new(if open {
                         IconName::ChevronDown
@@ -307,8 +307,10 @@ fn collect_visible_sources(app: &MemoryRecallApp) -> Vec<(&'static str, i64, boo
 
 fn tier_badge(label: String, is_l0: bool) -> AnyElement {
     div()
-        .px(px(5.))
-        .py(px(1.))
+        .h(px(18.))
+        .flex()
+        .items_center()
+        .px(px(SPACE_1))
         .rounded(px(5.))
         .border_1()
         .border_color(rgb(if is_l0 {
@@ -341,7 +343,7 @@ fn render_overview_sources_section(
     let sources = collect_visible_sources(app);
     if sources.is_empty() {
         return v_flex()
-            .gap(px(2.))
+            .gap(px(SPACE_1))
             .child(section_label("本地来源", "0 活跃".to_string(), false))
             .child(nav_row(
                 "sb-src-empty",
@@ -363,11 +365,11 @@ fn render_overview_sources_section(
     let wired: Vec<_> = sources.iter().copied().filter(|s| s.2).collect();
     let unwired: Vec<_> = sources.iter().copied().filter(|s| !s.2).collect();
 
-    let mut container = v_flex().gap(px(14.));
+    let mut container = v_flex().gap(px(SPACE_SECTION));
 
     if !wired.is_empty() {
         let mut group = v_flex()
-            .gap(px(1.))
+            .gap(px(SPACE_1))
             .child(section_label("已接入回流", wired.len().to_string(), false));
         for (src_id, sess_cnt, _, _, _) in wired {
             let sid = src_id.to_string();
@@ -390,14 +392,16 @@ fn render_overview_sources_section(
     if !unwired.is_empty() {
         let dark = is_dark_mode();
         let mut group = v_flex()
-            .gap(px(1.))
+            .gap(px(SPACE_1))
             .child(section_label("仅旁路采集", unwired.len().to_string(), false));
         for (src_id, sess_cnt, _, connectable, _) in unwired {
             let sid = src_id.to_string();
             let trailing = if connectable {
                 div()
-                    .px(px(5.5))
-                    .py(px(1.))
+                    .h(px(18.))
+                    .flex()
+                    .items_center()
+                    .px(px(SPACE_2))
                     .rounded(px(5.))
                     .bg(rgba(if dark { 0xffffff0e } else { 0x0f172a0a }))
                     .border_1()
@@ -457,7 +461,7 @@ fn render_cache_projects_section(
     );
 
     if !projects_open {
-        return v_flex().gap(px(2.)).child(header).into_any_element();
+        return v_flex().gap(px(SPACE_1)).child(header).into_any_element();
     }
 
     // Precompute per-project (has_l0, l1_count) across active project-scoped memories.
@@ -473,8 +477,8 @@ fn render_cache_projects_section(
         }
     }
 
-    let mut body = v_flex().gap(px(2.)).child(
-        div().px(px(2.)).pb(px(3.)).child(
+    let mut body = v_flex().gap(px(SPACE_1)).child(
+        div().pb(px(SPACE_1)).child(
             Input::new(&app.sidebar_project_search_input)
                 .h(px(26.))
                 .cleanable(true)
@@ -542,8 +546,8 @@ fn render_cache_projects_section(
     if visible_projects.is_empty() {
         body = body.child(
             div()
-                .px(px(9.))
-                .py(px(4.))
+                .px(px(SPACE_2))
+                .py(px(SPACE_1))
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(pal().ink_muted))
                 .child(if query.is_empty() {
@@ -570,7 +574,7 @@ fn render_cache_projects_section(
             )
             .is_some();
 
-            let mut trailing_row = h_flex().items_center().gap(px(4.)).flex_shrink_0();
+            let mut trailing_row = h_flex().items_center().gap(px(SPACE_INLINE)).flex_shrink_0();
             if remind_pending {
                 trailing_row = trailing_row.child(
                     div()
@@ -636,7 +640,7 @@ fn render_cache_projects_section(
         }),
     ));
 
-    v_flex().gap(px(3.)).child(header).child(body).into_any_element()
+    v_flex().gap(px(SPACE_1)).child(header).child(body).into_any_element()
 }
 
 fn render_conv_filters_section(
@@ -668,13 +672,13 @@ fn render_conv_filters_section(
         }),
     );
 
-    let mut sources_section = v_flex().gap(px(4.)).child(sources_header);
+    let mut sources_section = v_flex().gap(px(SPACE_1)).child(sources_header);
     if sources_open {
         if sources.is_empty() {
             sources_section = sources_section.child(
                 div()
-                    .px(px(8.))
-                    .py(px(3.))
+                    .px(px(SPACE_2))
+                    .py(px(SPACE_1))
                     .text_size(px(FONT_CAPTION))
                     .text_color(rgb(pal().ink_muted))
                     .child("暂未检出本地来源"),
@@ -695,9 +699,9 @@ fn render_conv_filters_section(
             };
 
             let dark = is_dark_mode();
-            let mut cloud = v_flex().gap(px(5.));
+            let mut cloud = v_flex().gap(px(SPACE_1));
             for pair in shown.chunks(2) {
-                let mut row = h_flex().w_full().gap(px(5.));
+                let mut row = h_flex().w_full().gap(px(SPACE_1));
                 for &(src_id, sess_cnt, wired, _, _) in pair {
                     let selected = app.conv_source_filter.as_deref() == Some(src_id);
                     let (chip_bg, chip_fg, chip_brd) = agent_chip_colors(src_id);
@@ -740,7 +744,7 @@ fn render_conv_filters_section(
                             .flex_1()
                             .min_w_0()
                             .h(px(26.))
-                            .px(px(7.))
+                            .px(px(SPACE_2))
                             .rounded(px(7.))
                             .border_1()
                             .bg(bg_col)
@@ -748,7 +752,7 @@ fn render_conv_filters_section(
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(4.5))
+                            .gap(px(SPACE_INLINE))
                             .cursor_pointer()
                             .hover(move |s| {
                                 if selected {
@@ -797,8 +801,10 @@ fn render_conv_filters_section(
                 sources_section = sources_section.child(
                     div()
                         .id("sb-src-toggle-expand")
-                        .px(px(6.))
-                        .py(px(2.))
+                        .h(px(24.))
+                        .flex()
+                        .items_center()
+                        .px(px(SPACE_2))
                         .rounded(px(6.))
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
@@ -837,7 +843,7 @@ fn render_conv_filters_section(
         }),
     );
 
-    let mut projects_section = v_flex().gap(px(2.)).child(projects_header);
+    let mut projects_section = v_flex().gap(px(SPACE_1)).child(projects_header);
     if projects_open {
         let mut visible_projects: Vec<&memory_core::ProjectSummary> =
             curated_pool.iter().copied().take(8).collect();
@@ -852,8 +858,8 @@ fn render_conv_filters_section(
         if visible_projects.is_empty() {
             projects_section = projects_section.child(
                 div()
-                    .px(px(9.))
-                    .py(px(3.))
+                    .px(px(SPACE_2))
+                    .py(px(SPACE_1))
                     .text_size(px(FONT_CAPTION))
                     .text_color(rgb(pal().ink_muted))
                     .child("暂无常用项目"),
@@ -920,7 +926,7 @@ fn render_conv_filters_section(
     }
 
     v_flex()
-        .gap(px(14.))
+        .gap(px(SPACE_SECTION))
         .child(sources_section)
         .child(projects_section)
         .into_any_element()
@@ -975,12 +981,12 @@ pub fn render_sidebar(
         .id("sidebar-nav-scroll")
         .flex_1()
         .min_h_0()
-        .gap(px(12.))
+        .gap(px(SPACE_3))
         .overflow_y_scrollbar()
         // Primary workspace nav (fixed order across all views)
         .child(
             v_flex()
-                .gap(px(1.))
+                .gap(px(SPACE_1))
                 .child(nav_row(
                     "nav-overview",
                     app.active_view == ActiveView::Overview,
@@ -1061,7 +1067,7 @@ pub fn render_sidebar(
     if let Some(section) = contextual_section {
         scroll_col = scroll_col.child(
             div()
-                .pt(px(10.))
+                .pt(px(SPACE_3))
                 .border_t_1()
                 .border_color(rgba(pal().chrome_border_rgba))
                 .child(section),
@@ -1072,18 +1078,16 @@ pub fn render_sidebar(
         .w(width)
         .h_full()
         .flex_shrink_0()
-        .pt(px(8.))
-        .px(px(10.))
-        .pb(px(8.))
-        .gap(px(8.))
+        .p(px(SPACE_2))
+        .gap(px(SPACE_2))
         .child(scroll_col)
         // Footer utility nav
         .child(
             v_flex()
-                .pt(px(6.))
+                .pt(px(SPACE_2))
                 .border_t_1()
                 .border_color(rgba(pal().chrome_border_rgba))
-                .gap(px(1.))
+                .gap(px(SPACE_1))
                 .child(nav_row(
                     "nav-connect",
                     app.active_view == ActiveView::Connect,
@@ -1209,8 +1213,8 @@ pub fn render_status_bar(
         .flex_shrink_0()
         .items_center()
         .justify_between()
-        .gap(px(12.))
-        .px(px(12.))
+        .gap(px(SPACE_3))
+        .px(px(SPACE_3))
         .bg(rgba(pal().statusbar_rgba))
         .border_t_1()
         .border_color(rgba(pal().chrome_border_rgba))
@@ -1221,7 +1225,7 @@ pub fn render_status_bar(
                 .min_w_0()
                 .flex_1()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(SPACE_2))
                 .child(dot_el)
                 .child(div().min_w_0().truncate().child(status_text))
                 .children(auto_project.is_some().then(|| {
@@ -1230,7 +1234,7 @@ pub fn render_status_bar(
                         .flex()
                         .items_center()
                         .h(px(20.))
-                        .px(px(7.))
+                        .px(px(SPACE_2))
                         .rounded(px(5.))
                         .flex_shrink_0()
                         .cursor_pointer()
@@ -1248,7 +1252,7 @@ pub fn render_status_bar(
             h_flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(SPACE_3))
                 .children(
                     match &app.update_state {
                         UpdateUiState::Available(info)
@@ -1261,9 +1265,9 @@ pub fn render_status_bar(
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(4.))
+                            .gap(px(SPACE_INLINE))
                             .h(px(20.))
-                            .px(px(7.))
+                            .px(px(SPACE_2))
                             .rounded_full()
                             .bg(rgb(pal().ochre_soft))
                             .border_1()
@@ -1295,9 +1299,9 @@ pub fn render_status_bar(
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(4.))
+                        .gap(px(SPACE_INLINE))
                         .h(px(22.))
-                        .px(px(7.))
+                        .px(px(SPACE_2))
                         .rounded(px(5.))
                         .cursor_pointer()
                         .text_color(rgb(if app.is_syncing {

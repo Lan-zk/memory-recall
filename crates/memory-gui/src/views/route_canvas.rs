@@ -35,7 +35,8 @@ use crate::state::{
 use crate::theme::{
     action_btn, agent_chip_colors, agent_dot_color, agent_short_name, card_surface, ease_out_expo,
     is_dark_mode, memory_kind_label, paint_brand_mark_at, pal, pill, status_dot, status_ring,
-    BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, MONO_FONT,
+    BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, MONO_FONT, SPACE_1, SPACE_2,
+    SPACE_3, SPACE_4, SPACE_INLINE, SPACE_WELL,
 };
 
 const CANVAS_H: f32 = 336.0;
@@ -219,13 +220,13 @@ pub fn render_route_canvas(
         .w_full()
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(SPACE_3))
         .flex_wrap()
         .child(
             h_flex()
                 .min_w_0()
                 .items_center()
-                .gap(px(8.))
+                .gap(px(SPACE_2))
                 .child(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
@@ -250,7 +251,7 @@ pub fn render_route_canvas(
             h_flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(SPACE_1))
                 .when(scrub_bucket.is_some(), |el| {
                     el.child(action_btn(
                         "rc-back-live-top",
@@ -427,8 +428,7 @@ pub fn render_route_canvas(
 
     card_surface()
         .w_full()
-        .p(px(14.))
-        .gap(px(10.))
+        .gap(px(SPACE_WELL))
         .child(header)
         .child(stage)
         .child(inspector_dock)
@@ -453,9 +453,9 @@ fn render_l1_orbs_hit_overlay(
                 .id(SharedString::from(format!("rc-orb-{i}")))
                 .absolute()
                 .left(relative(orb.nx))
-                .ml(px(-14.0))
-                .top(px(layout.l1_y + orb.dy - 14.0))
-                .size(px(28.0))
+                .ml(px(-16.0))
+                .top(px(layout.l1_y + orb.dy - 16.0))
+                .size(px(32.0))
                 .rounded_full()
                 .cursor_pointer()
                 .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
@@ -553,7 +553,7 @@ fn render_arch_agents_overlay(
         let pill_el = div()
             .id(SharedString::from(format!("rc-agent-{idx}")))
             .h(px(layout.agent_h))
-            .px(px(if compact { 8. } else { 12. }))
+            .px(px(if compact { SPACE_2 } else { SPACE_3 }))
             .rounded_full()
             .bg(bg_col)
             .border(px(if is_focus {
@@ -566,7 +566,7 @@ fn render_arch_agents_overlay(
             .flex_row()
             .items_center()
             .justify_center()
-            .gap(px(5.))
+            .gap(px(SPACE_INLINE))
             .flex_shrink_0()
             .cursor_pointer()
             .when(!is_focus, |el| el.hover(|s| s.bg(rgb(pal().bg_hover))))
@@ -708,7 +708,7 @@ fn render_edge_tier_pills(
         div()
             .id(id)
             .h(px(24.))
-            .px(px(9.))
+            .px(px(SPACE_2))
             .rounded_full()
             .bg(bg)
             .border_1()
@@ -716,7 +716,7 @@ fn render_edge_tier_pills(
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(5.))
+            .gap(px(SPACE_INLINE))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(pal().bg_hover)))
             .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
@@ -745,13 +745,13 @@ fn render_edge_tier_pills(
     let make_right_pill = |dot: u32, text: String, brd: Hsla, fg: u32| {
         h_flex()
             .h(px(24.))
-            .px(px(9.))
+            .px(px(SPACE_2))
             .rounded_full()
             .bg(pill_bg)
             .border_1()
             .border_color(brd)
             .items_center()
-            .gap(px(5.))
+            .gap(px(SPACE_INLINE))
             .child(status_dot(dot))
             .child(
                 div()
@@ -777,7 +777,7 @@ fn render_edge_tier_pills(
         .child(
             div()
                 .absolute()
-                .left(px(14.))
+                .left(px(SPACE_4))
                 .top(px(layout.hub_y - 12.0))
                 .child(make_left_pill(
                     "rc-pill-l0",
@@ -793,7 +793,7 @@ fn render_edge_tier_pills(
         .child(
             div()
                 .absolute()
-                .left(px(14.))
+                .left(px(SPACE_4))
                 .top(px(layout.l1_y - 12.0))
                 .child(make_left_pill(
                     "rc-pill-l1",
@@ -809,7 +809,7 @@ fn render_edge_tier_pills(
         .child(
             div()
                 .absolute()
-                .left(px(14.))
+                .left(px(SPACE_4))
                 .bottom(px(12.))
                 .child(make_left_pill(
                     "rc-pill-l2",
@@ -826,7 +826,7 @@ fn render_edge_tier_pills(
         .child(
             div()
                 .absolute()
-                .right(px(14.))
+                .right(px(SPACE_4))
                 .top(px(layout.hub_y - 12.0))
                 .child(make_right_pill(
                     l0_right_dot,
@@ -838,7 +838,7 @@ fn render_edge_tier_pills(
         .child(
             div()
                 .absolute()
-                .right(px(14.))
+                .right(px(SPACE_4))
                 .top(px(layout.l1_y - 12.0))
                 .child(make_right_pill(
                     p.teal,
@@ -854,7 +854,7 @@ fn render_edge_tier_pills(
         .child(
             div()
                 .absolute()
-                .right(px(14.))
+                .right(px(SPACE_4))
                 .bottom(px(12.))
                 .child(make_right_pill(
                     p.ochre,
@@ -882,8 +882,8 @@ fn render_stage_inspector_dock(
     let p = pal();
     let is_pinned = model.pinned.is_some();
 
-    let mut left = h_flex().min_w_0().flex_1().items_center().gap(px(8.));
-    let mut right = h_flex().flex_shrink_0().items_center().gap(px(6.));
+    let mut left = h_flex().min_w_0().flex_1().items_center().gap(px(SPACE_2));
+    let mut right = h_flex().flex_shrink_0().items_center().gap(px(SPACE_2));
 
     match model.inspect {
         Some(RouteCanvasTarget::Agent(idx)) => {
@@ -1126,8 +1126,8 @@ fn render_stage_inspector_dock(
     h_flex()
         .w_full()
         .min_h(px(36.))
-        .px(px(10.))
-        .py(px(4.))
+        .px(px(SPACE_3))
+        .py(px(SPACE_1))
         .rounded(px(9.))
         .bg(rgb(if is_pinned { p.indigo_wash } else { p.bg_soft }))
         .border_1()
@@ -1138,7 +1138,7 @@ fn render_stage_inspector_dock(
         }))
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(SPACE_3))
         .child(left)
         .child(right)
 }
@@ -3066,7 +3066,7 @@ fn render_24h_scrubber(
         format!("近 24h 共 {total_24h_reads} 次读 · 点击时段回放")
     };
 
-    let mut bars = h_flex().w_full().h(px(34.)).items_end().gap(px(3.));
+    let mut bars = h_flex().w_full().h(px(34.)).items_end().gap(px(SPACE_1));
     for (idx, b) in hourly.iter().enumerate() {
         let activity = b.read_calls + b.writes;
         let is_active = scrub_bucket.map(|(si, _)| si == idx).unwrap_or(false);
@@ -3093,9 +3093,7 @@ fn render_24h_scrubber(
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .px(px(1.))
-                .pt(px(2.))
-                .pb(px(1.))
+                .py(px(SPACE_1))
                 .rounded(px(4.))
                 .bg(if is_active {
                     rgb(pal().indigo_wash).into()
@@ -3146,8 +3144,8 @@ fn render_24h_scrubber(
 
     v_flex()
         .w_full()
-        .gap(px(5.))
-        .pt(px(6.))
+        .gap(px(SPACE_2))
+        .pt(px(SPACE_3))
         .border_t_1()
         .border_color(rgb(pal().border_soft))
         .child(
@@ -3213,11 +3211,11 @@ fn render_recent_ticker(
 
     let mut ticker = h_flex()
         .w_full()
-        .pt(px(8.))
+        .pt(px(SPACE_3))
         .border_t_1()
         .border_color(rgb(pal().border_soft))
         .items_center()
-        .gap(px(6.))
+        .gap(px(SPACE_2))
         .flex_wrap();
 
     if hop_items.is_empty() {
@@ -3263,8 +3261,8 @@ fn render_recent_ticker(
             ticker = ticker.child(
                 div()
                     .id(SharedString::from(format!("rc-hop-{eid}")))
-                    .px(px(8.))
-                    .py(px(3.))
+                    .h(px(24.))
+                    .px(px(SPACE_2))
                     .rounded_full()
                     .bg(rgb(if selected {
                         pal().indigo_soft
@@ -3280,7 +3278,7 @@ fn render_recent_ticker(
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(SPACE_INLINE))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(pal().bg_hover)))
                     .on_click(cx.listener(move |this, _, _, cx| {

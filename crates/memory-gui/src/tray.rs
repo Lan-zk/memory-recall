@@ -26,7 +26,8 @@ use crate::state::{
 use crate::theme::{
     action_btn, agent_chip, agent_short_name, apply_mica_quiet_theme, brand_mark, pal,
     parse_theme_preference, pill, resolve_is_dark, status_dot, BtnKind, PillTone, ThemePreference,
-    FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
+    FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2,
+    SPACE_3, SPACE_6, SPACE_INLINE,
 };
 
 #[cfg(target_os = "macos")]
@@ -873,11 +874,11 @@ impl Render for TrayCapsuleView {
             .w_full()
             .items_center()
             .justify_between()
-            .gap(px(8.))
+            .gap(px(SPACE_2))
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(7.))
+                    .gap(px(SPACE_2))
                     .min_w_0()
                     .child(brand_mark(20.))
                     .child(
@@ -895,7 +896,7 @@ impl Render for TrayCapsuleView {
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(px(SPACE_1))
                     .flex_shrink_0()
                     .child(action_btn(
                         "cap-open-main",
@@ -931,21 +932,21 @@ impl Render for TrayCapsuleView {
 
         let pulse_row = h_flex()
             .w_full()
-            .px(px(10.))
-            .py(px(8.))
+            .px(px(SPACE_3))
+            .py(px(SPACE_2))
             .rounded(px(9.))
             .bg(rgb(p.bg_card))
             .border_1()
             .border_color(rgb(p.border_soft))
             .items_center()
             .justify_between()
-            .gap(px(8.))
+            .gap(px(SPACE_2))
             .child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap(px(7.))
+                    .gap(px(SPACE_2))
                     .child(status_dot(if self.snap.ready_ok {
                         p.ok_dot
                     } else {
@@ -955,7 +956,7 @@ impl Render for TrayCapsuleView {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap(px(1.))
+                            .gap(px(SPACE_1))
                             .child(
                                 div()
                                     .text_size(px(FONT_UI_SM))
@@ -998,15 +999,15 @@ impl Render for TrayCapsuleView {
                 }),
             ));
 
-        let mut list = v_flex().w_full().gap(px(5.));
+        let mut list = v_flex().w_full().gap(px(SPACE_2));
         if self.snap.recent_sessions.is_empty() {
             list = list.child(
                 v_flex()
                     .w_full()
                     .items_center()
                     .justify_center()
-                    .py(px(26.))
-                    .gap(px(6.))
+                    .py(px(SPACE_6))
+                    .gap(px(SPACE_2))
                     .child(Icon::new(IconName::Inbox).text_color(rgb(p.ink_muted)))
                     .child(
                         div()
@@ -1030,7 +1031,7 @@ impl Render for TrayCapsuleView {
                     .w_full()
                     .min_w_0()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(SPACE_1))
                     .child(
                         div()
                             .flex_1()
@@ -1042,12 +1043,12 @@ impl Render for TrayCapsuleView {
                             .child(s.title.clone()),
                     );
                 if let Some((lbl, tone)) = priority_badge {
-                    title_row = title_row.child(pill(lbl, tone).px(px(6.)).py(px(1.)));
+                    title_row = title_row.child(pill(lbl, tone).h(px(18.)).px(px(SPACE_2)));
                 }
                 let project_label = s.project.trim();
                 let mut meta_row = h_flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(SPACE_INLINE))
                     .min_w_0()
                     .child(agent_chip(&s.agent));
                 if !project_label.is_empty() {
@@ -1078,20 +1079,20 @@ impl Render for TrayCapsuleView {
                 list = list.child(
                     h_flex()
                         .w_full()
-                        .px(px(10.))
-                        .py(px(6.5))
+                        .px(px(SPACE_3))
+                        .py(px(SPACE_2))
                         .rounded(px(9.))
                         .bg(rgb(p.bg_card))
                         .border_1()
                         .border_color(rgb(if copied { p.ok_border } else { p.border_soft }))
                         .items_center()
                         .justify_between()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .child(
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .gap(px(3.))
+                                .gap(px(SPACE_1))
                                 .child(title_row)
                                 .child(meta_row),
                         )
@@ -1099,7 +1100,7 @@ impl Render for TrayCapsuleView {
                             h_flex()
                                 .flex_shrink_0()
                                 .items_center()
-                                .gap(px(4.))
+                                .gap(px(SPACE_1))
                                 .child(action_btn(
                                     SharedString::from(format!("cap-transfer-{}", s.id)),
                                     "交接",
@@ -1152,12 +1153,12 @@ impl Render for TrayCapsuleView {
 
         let footer = h_flex()
             .w_full()
-            .pt(px(8.))
+            .pt(px(SPACE_3))
             .border_t_1()
             .border_color(rgb(p.border_soft))
             .items_center()
             .justify_between()
-            .gap(px(2.))
+            .gap(px(SPACE_1))
             .child(action_btn(
                 "cap-nav-ov",
                 "总览",
@@ -1225,16 +1226,16 @@ impl Render for TrayCapsuleView {
             .bg(rgba(p.bg_inset_rgba))
             .border_1()
             .border_color(rgba(p.border_inset_rgba))
-            .p(px(12.))
-            .gap(px(10.))
+            .p(px(SPACE_3))
+            .gap(px(SPACE_3))
             .child(header)
             .child(pulse_row);
 
         if let Some(ref fb) = self.feedback {
             body = body.child(
                 div()
-                    .px(px(9.))
-                    .py(px(5.))
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
                     .rounded(px(7.))
                     .bg(rgb(p.ok_soft))
                     .border_1()
@@ -1259,7 +1260,7 @@ impl Render for TrayCapsuleView {
             .id("tray-capsule-shell")
             .track_focus(&self.focus_handle)
             .size_full()
-            .p(px(7.))
+            .p(px(SPACE_2))
             .bg(rgba(p.chrome_rgba))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if !this._preview_mode && ev.keystroke.key == "escape" {

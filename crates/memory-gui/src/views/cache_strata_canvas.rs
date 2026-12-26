@@ -21,7 +21,8 @@ use gpui_kit::*;
 use crate::app::MemoryRecallApp;
 use crate::state::CacheDrillLevel;
 use crate::theme::{
-    ease_out_expo, is_dark_mode, pal, status_dot, FONT_CAPTION, FONT_MONO_META, MONO_FONT,
+    ease_out_expo, is_dark_mode, pal, status_dot, FONT_CAPTION, FONT_MONO_META, MONO_FONT, SPACE_2,
+    SPACE_4, SPACE_INLINE,
 };
 
 pub const STRATA_STAGE_H: f32 = 436.0;
@@ -134,7 +135,7 @@ pub fn render_cache_strata_canvas(
         ),
     ];
 
-    let mut hit_stack = v_flex().relative().size_full().py(px(18.)).px(px(14.));
+    let mut hit_stack = v_flex().relative().size_full().p(px(SPACE_4));
     for (id, tier, badge, caption, accent, tint_bg, tint_border) in band_specs {
         let is_hov = hovered == Some(tier);
         let dimmed = hovered.is_some() && !is_hov;
@@ -162,10 +163,10 @@ pub fn render_cache_strata_canvas(
                 // Left compact semantic tier badge (anchored to left leader hairline)
                 .child(
                     h_flex()
+                        .h(px(24.))
                         .items_center()
-                        .gap(px(5.))
-                        .px(px(8.))
-                        .py(px(3.5))
+                        .gap(px(SPACE_INLINE))
+                        .px(px(SPACE_2))
                         .rounded(px(7.))
                         .bg(rgb(if is_hov { tint_bg } else { pal().bg_card }))
                         .border_1()
@@ -191,8 +192,10 @@ pub fn render_cache_strata_canvas(
                 // Right live KPI pill (anchored to right leader hairline)
                 .child(
                     div()
-                        .px(px(8.))
-                        .py(px(3.))
+                        .h(px(24.))
+                        .flex()
+                        .items_center()
+                        .px(px(SPACE_2))
                         .rounded(px(7.))
                         .bg(rgb(if is_hov { tint_bg } else { pal().bg_card }))
                         .border_1()

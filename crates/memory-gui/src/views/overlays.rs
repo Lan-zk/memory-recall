@@ -21,7 +21,10 @@ use crate::state::{
     ProjectPickerTab, ToastTone,
 };
 use crate::theme::{
-    pal, action_btn, code_well, ease_out_expo, modal_shadow, notice_banner, pill, status_dot, toast_shadow, tonal_well, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
+    action_btn, code_well, ease_out_expo, modal_shadow, notice_banner, pal, pill, status_dot,
+    toast_shadow, tonal_well, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META,
+    FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_GROUP, SPACE_SECTION,
+    SPACE_WELL,
 };
 
 pub fn render_command_palette(
@@ -43,13 +46,13 @@ pub fn render_command_palette(
         .track_scroll(&app.palette_scroll_handle)
         .vertical_scrollbar(&app.palette_scroll_handle)
         .on_scroll(|_, _, cx| cx.stop_propagation())
-        .p(px(8.))
-        .gap(px(2.));
+        .p(px(SPACE_2))
+        .gap(px(SPACE_1));
 
     if items.is_empty() {
         list = list.child(
             div()
-                .py(px(24.))
+                .py(px(SPACE_6))
                 .text_center()
                 .text_size(px(FONT_UI_SM))
                 .text_color(rgb(pal().ink_muted))
@@ -62,9 +65,9 @@ pub fn render_command_palette(
                 last_group = item.group;
                 list = list.child(
                     div()
-                        .px(px(10.))
-                        .pt(px(if idx == 0 { 2. } else { 8. }))
-                        .pb(px(3.))
+                        .px(px(SPACE_3))
+                        .pt(px(if idx == 0 { SPACE_1 } else { SPACE_3 }))
+                        .pb(px(SPACE_1))
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink_muted))
@@ -85,8 +88,8 @@ pub fn render_command_palette(
                 div()
                     .id(SharedString::from(format!("pal-item-{idx}")))
                     .w_full()
-                    .px(px(10.))
-                    .py(px(6.))
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
                     .rounded(px(8.))
                     .bg(if is_sel {
                         rgb(pal().bg_selected).into()
@@ -96,7 +99,7 @@ pub fn render_command_palette(
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(10.))
+                    .gap(px(SPACE_3))
                     .cursor_pointer()
                     .hover(move |s| {
                         if is_sel {
@@ -148,8 +151,8 @@ pub fn render_command_palette(
         .flex()
         .items_start()
         .justify_center()
-        .pt(px(84.))
-        .px(px(18.))
+        .pt(px(80.))
+        .px(px(SPACE_6))
         .on_click(cx.listener(|this, _, _, cx| {
             this.palette_open = false;
             cx.notify();
@@ -172,8 +175,8 @@ pub fn render_command_palette(
                 })
                 .child(
                     h_flex()
-                        .p(px(12.))
-                        .gap(px(8.))
+                        .p(px(SPACE_3))
+                        .gap(px(SPACE_2))
                         .border_b_1()
                         .border_color(rgb(pal().border_soft))
                         .items_center()
@@ -192,8 +195,10 @@ pub fn render_command_palette(
                         )
                         .child(
                             div()
-                                .px(px(6.))
-                                .py(px(2.))
+                                .h(px(20.))
+                                .flex()
+                                .items_center()
+                                .px(px(SPACE_2))
                                 .rounded(px(5.))
                                 .bg(rgb(pal().bg_well))
                                 .border_1()
@@ -207,8 +212,8 @@ pub fn render_command_palette(
                 .child(list)
                 .child(
                     h_flex()
-                        .px(px(12.))
-                        .py(px(7.))
+                        .px(px(SPACE_4))
+                        .py(px(SPACE_2))
                         .bg(rgb(pal().bg_soft))
                         .border_t_1()
                         .border_color(rgb(pal().border_soft))
@@ -259,8 +264,8 @@ pub fn render_project_picker(
         .track_scroll(&app.project_picker_scroll_handle)
         .vertical_scrollbar(&app.project_picker_scroll_handle)
         .on_scroll(|_, _, cx| cx.stop_propagation())
-        .p(px(8.))
-        .gap(px(2.));
+        .p(px(SPACE_2))
+        .gap(px(SPACE_1));
 
     if filtered.is_empty() {
         let empty_msg = match app.project_picker_tab {
@@ -269,7 +274,7 @@ pub fn render_project_picker(
         };
         list = list.child(
             div()
-                .py(px(24.))
+                .py(px(SPACE_6))
                 .text_center()
                 .text_size(px(FONT_UI_SM))
                 .text_color(rgb(pal().ink_muted))
@@ -299,7 +304,7 @@ pub fn render_project_picker(
                 proj.project_path.clone()
             };
 
-            let mut title_line = h_flex().items_center().gap(px(6.)).child(
+            let mut title_line = h_flex().items_center().gap(px(SPACE_2)).child(
                 div()
                     .font_family(MONO_FONT)
                     .text_size(px(FONT_UI_SM))
@@ -331,7 +336,7 @@ pub fn render_project_picker(
                 );
             }
 
-            let mut trailing = h_flex().items_center().gap(px(5.)).flex_shrink_0();
+            let mut trailing = h_flex().items_center().gap(px(SPACE_2)).flex_shrink_0();
             if pending > 0 {
                 trailing = trailing.child(pill(format!("待审 {pending}"), PillTone::Ochre));
             }
@@ -400,8 +405,8 @@ pub fn render_project_picker(
                 div()
                     .id(SharedString::from(format!("pp-item-{pid}")))
                     .w_full()
-                    .px(px(10.))
-                    .py(px(6.5))
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
                     .rounded(px(8.))
                     .bg(if is_sel {
                         rgb(pal().bg_selected).into()
@@ -413,7 +418,7 @@ pub fn render_project_picker(
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(9.))
+                    .gap(px(SPACE_2))
                     .cursor_pointer()
                     .hover(move |s| {
                         if is_sel {
@@ -465,8 +470,8 @@ pub fn render_project_picker(
         .flex()
         .items_start()
         .justify_center()
-        .pt(px(68.))
-        .px(px(18.))
+        .pt(px(64.))
+        .px(px(SPACE_6))
         .on_click(cx.listener(|this, _, _, cx| {
             this.project_picker_open = false;
             cx.notify();
@@ -489,14 +494,14 @@ pub fn render_project_picker(
                 })
                 .child(
                     v_flex()
-                        .p(px(12.))
-                        .pb(px(10.))
-                        .gap(px(9.))
+                        .p(px(SPACE_4))
+                        .pb(px(SPACE_3))
+                        .gap(px(SPACE_3))
                         .border_b_1()
                         .border_color(rgb(pal().border_soft))
                         .child(
                             h_flex()
-                                .gap(px(8.))
+                                .gap(px(SPACE_2))
                                 .items_center()
                                 .child(
                                     div().flex_1().min_w_0().child(
@@ -513,8 +518,10 @@ pub fn render_project_picker(
                                 )
                                 .child(
                                     div()
-                                        .px(px(6.))
-                                        .py(px(2.))
+                                        .h(px(20.))
+                                        .flex()
+                                        .items_center()
+                                        .px(px(SPACE_2))
                                         .rounded(px(5.))
                                         .bg(rgb(pal().bg_well))
                                         .border_1()
@@ -548,9 +555,9 @@ pub fn render_project_picker(
                 .child(list)
                 .child(
                     v_flex()
-                        .px(px(12.))
-                        .py(px(9.))
-                        .gap(px(7.))
+                        .px(px(SPACE_4))
+                        .py(px(SPACE_3))
+                        .gap(px(SPACE_2))
                         .bg(rgb(pal().bg_soft))
                         .border_t_1()
                         .border_color(rgb(pal().border_soft))
@@ -618,9 +625,9 @@ pub fn render_toast(
 
     let mut pill_bar = h_flex()
         .items_center()
-        .gap(px(8.))
-        .px(px(14.))
-        .py(px(8.))
+        .gap(px(SPACE_2))
+        .px(px(SPACE_4))
+        .py(px(SPACE_2))
         .rounded_full()
         .bg(rgb(pal().ink))
         .text_color(rgb(pal().ink_inverse))
@@ -636,9 +643,11 @@ pub fn render_toast(
         pill_bar = pill_bar.child(
             div()
                 .id("toast-undo")
-                .ml(px(4.))
-                .px(px(8.))
-                .py(px(2.))
+                .h(px(20.))
+                .flex()
+                .items_center()
+                .ml(px(SPACE_1))
+                .px(px(SPACE_2))
                 .rounded_full()
                 .bg(rgb(pal().toast_undo_bg))
                 .text_size(px(FONT_CAPTION))
@@ -715,15 +724,17 @@ pub fn open_remember_modal(
             });
         }
 
-        let mut kind_row = h_flex().gap(px(6.)).flex_wrap();
+        let mut kind_row = h_flex().gap(px(SPACE_2)).flex_wrap();
         for (k, lbl) in kind_options {
             let active = selected_kind.get() == k;
             let sk = selected_kind.clone();
             kind_row = kind_row.child(
                 div()
                     .id(SharedString::from(format!("rem-kind-{k}")))
-                    .px(px(10.))
-                    .py(px(4.))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .px(px(SPACE_3))
                     .rounded_full()
                     .border_1()
                     .border_color(rgb(if active { pal().indigo_border } else { pal().border }))
@@ -743,12 +754,14 @@ pub fn open_remember_modal(
         let sg_proj = selected_scope_global.clone();
         let sg_glob = selected_scope_global.clone();
         let scope_row = h_flex()
-            .gap(px(6.))
+            .gap(px(SPACE_2))
             .child(
                 div()
                     .id("rem-scope-proj")
-                    .px(px(10.))
-                    .py(px(4.))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .px(px(SPACE_3))
                     .rounded_full()
                     .border_1()
                     .border_color(rgb(if !is_global { pal().indigo_border } else { pal().border }))
@@ -764,8 +777,10 @@ pub fn open_remember_modal(
             .child(
                 div()
                     .id("rem-scope-global")
-                    .px(px(10.))
-                    .py(px(4.))
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .px(px(SPACE_3))
                     .rounded_full()
                     .border_1()
                     .border_color(rgb(if is_global { pal().indigo_border } else { pal().border }))
@@ -786,7 +801,7 @@ pub fn open_remember_modal(
         };
 
         let mut body = v_flex()
-            .gap(px(10.))
+            .gap(px(SPACE_WELL))
             .child(
                 v_flex()
                     .gap(px(4.))
@@ -1002,7 +1017,7 @@ pub fn open_uninstall_confirm_modal(
     cx: &mut App,
 ) {
     window.open_dialog(cx, move |dialog: Dialog, _, _| {
-        let mut items = v_flex().gap(px(6.));
+        let mut items = v_flex().gap(px(SPACE_2));
         if let Some(ref p) = plan {
             for ag in &p.agents {
                 let mut parts = Vec::new();
@@ -1076,8 +1091,8 @@ pub fn open_uninstall_confirm_modal(
                     h_flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.))
-                        .pt(px(4.))
+                        .gap(px(SPACE_2))
+                        .pt(px(SPACE_2))
                         .border_t_1()
                         .border_color(rgb(pal().border_soft))
                         .text_size(px(FONT_UI_SM))
@@ -1131,11 +1146,11 @@ pub fn open_uninstall_confirm_modal(
             )
             .child(
                 v_flex()
-                    .gap(px(10.))
+                    .gap(px(SPACE_SECTION))
                     .child(summary_banner)
                     .child(
                         v_flex()
-                            .gap(px(4.))
+                            .gap(px(SPACE_GROUP))
                             .child(
                                 div()
                                     .text_size(px(FONT_CAPTION))
@@ -1143,7 +1158,7 @@ pub fn open_uninstall_confirm_modal(
                                     .text_color(rgb(pal().ink_2))
                                     .child("将执行的清理项目"),
                             )
-                            .child(tonal_well().bg(rgb(pal().bg_soft)).gap(px(6.)).child(items)),
+                            .child(tonal_well().bg(rgb(pal().bg_soft)).child(items)),
                     ),
             )
             .footer(

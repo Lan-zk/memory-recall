@@ -419,6 +419,25 @@ pub const FONT_CAPTION: f32 = 11.5;
 pub const FONT_MONO_BODY: f32 = 12.0;
 pub const FONT_MONO_META: f32 = 11.0;
 
+// ---------------------------------------------------------------------------
+// 4px-Grid Spacing Scale & Semantic Hierarchy (outer → inner strictly decreasing)
+// ---------------------------------------------------------------------------
+pub const SPACE_1: f32 = 4.0; // Icon/dot + text, compact 2-line list meta, label + input
+pub const SPACE_2: f32 = 8.0; // Same-group title + description, related chips/controls, sidebar row icon+label
+pub const SPACE_3: f32 = 12.0; // Inside-card sub-blocks, nested well padding, compact tile grids, modal footer py
+pub const SPACE_4: f32 = 16.0; // Card-to-card & cross-group separation, primary card padding, compact page margin
+#[allow(dead_code)]
+pub const SPACE_5: f32 = 20.0; // Rare wide optical offset (prefer 16 or 24)
+pub const SPACE_6: f32 = 24.0; // Normal page margin (header px + scroll body p), modal horizontal padding, empty state
+
+pub const SPACE_PAGE: f32 = SPACE_6; // 24px page margin
+pub const SPACE_PAGE_COMPACT: f32 = SPACE_4; // 16px compact (<1120px) page margin
+pub const SPACE_SECTION: f32 = SPACE_4; // 16px sibling cards & distinct groups
+pub const SPACE_CARD: f32 = SPACE_4; // 16px primary card_surface padding
+pub const SPACE_WELL: f32 = SPACE_3; // 12px nested tonal_well / code_well padding & sub-block rhythm
+pub const SPACE_GROUP: f32 = SPACE_2; // 8px same-group title + subtitle / control cluster
+pub const SPACE_INLINE: f32 = SPACE_1; // 4px icon/dot + text micro-pair
+
 #[cfg(target_os = "macos")]
 pub const UI_FONT: &str = ".SystemUIFont";
 #[cfg(target_os = "windows")]
@@ -746,10 +765,10 @@ impl PillTone {
 pub fn pill(label: impl Into<SharedString>, tone: PillTone) -> Div {
     let (bg, fg, brd) = tone.colors();
     h_flex()
+        .h(px(22.))
         .items_center()
-        .gap(px(4.))
-        .px(px(8.))
-        .py(px(2.))
+        .gap(px(SPACE_INLINE))
+        .px(px(SPACE_2))
         .rounded_full()
         .bg(rgb(bg))
         .border_1()
@@ -770,10 +789,10 @@ pub fn pill_with_icon(
 ) -> Div {
     let (bg, fg, brd) = tone.colors();
     h_flex()
+        .h(px(22.))
         .items_center()
-        .gap(px(4.))
-        .px(px(8.))
-        .py(px(2.))
+        .gap(px(SPACE_INLINE))
+        .px(px(SPACE_2))
         .rounded_full()
         .bg(rgb(bg))
         .border_1()
@@ -924,9 +943,9 @@ pub fn agent_dot_color(agent: &str) -> u32 {
 pub fn agent_chip(agent: &str) -> Div {
     let (bg, fg, brd) = agent_chip_colors(agent);
     h_flex()
+        .h(px(20.))
         .items_center()
-        .px(px(7.))
-        .py(px(1.5))
+        .px(px(SPACE_2))
         .rounded_full()
         .bg(rgb(bg))
         .border_1()
@@ -964,14 +983,14 @@ pub fn card_surface() -> Div {
         .border_1()
         .border_color(rgb(p.border_soft))
         .rounded(px(12.))
-        .p(px(14.))
+        .p(px(SPACE_CARD))
 }
 
 pub fn tonal_well() -> Div {
     v_flex()
         .bg(rgb(pal().bg_soft))
         .rounded(px(8.))
-        .p(px(10.))
+        .p(px(SPACE_WELL))
 }
 
 pub fn code_well() -> Div {
@@ -979,7 +998,7 @@ pub fn code_well() -> Div {
     v_flex()
         .bg(rgb(p.bg_well))
         .rounded(px(8.))
-        .p(px(10.))
+        .p(px(SPACE_WELL))
         .font_family(MONO_FONT)
         .text_size(px(FONT_MONO_BODY))
         .line_height(px(18.))
@@ -1078,7 +1097,7 @@ pub fn action_btn(
     };
 
     let height = if compact { px(26.) } else { px(30.) };
-    let pad_x = if compact { px(9.) } else { px(12.) };
+    let pad_x = if compact { px(SPACE_2) } else { px(SPACE_3) };
     let font_sz = if compact {
         px(FONT_CAPTION)
     } else {
@@ -1109,7 +1128,7 @@ pub fn action_btn(
         .flex_row()
         .items_center()
         .justify_center()
-        .gap(px(5.))
+        .gap(px(SPACE_INLINE))
         .h(height)
         .px(pad_x)
         .rounded(px(if compact { 6. } else { 8. }))
@@ -1240,7 +1259,7 @@ pub fn spinner_action_btn(
     };
 
     let height = if compact { px(26.) } else { px(30.) };
-    let pad_x = if compact { px(9.) } else { px(12.) };
+    let pad_x = if compact { px(SPACE_2) } else { px(SPACE_3) };
     let font_sz = if compact {
         px(FONT_CAPTION)
     } else {
@@ -1283,7 +1302,7 @@ pub fn spinner_action_btn(
         .flex_row()
         .items_center()
         .justify_center()
-        .gap(px(5.))
+        .gap(px(SPACE_INLINE))
         .h(height)
         .px(pad_x)
         .rounded(px(if compact { 6. } else { 8. }))
@@ -1411,9 +1430,9 @@ pub fn notice_banner(
     let (bg, fg, brd) = tone.colors();
     h_flex()
         .items_start()
-        .gap(px(8.))
-        .px(px(12.))
-        .py(px(9.))
+        .gap(px(SPACE_GROUP))
+        .px(px(SPACE_3))
+        .py(px(SPACE_2))
         .rounded(px(8.))
         .bg(rgb(bg))
         .border_1()
@@ -1422,11 +1441,12 @@ pub fn notice_banner(
         .text_size(px(FONT_UI_SM))
         .line_height(px(17.))
         .child(
-            Icon::new(icon)
-                .small()
-                .text_color(rgb(fg))
-                .mt(px(1.))
-                .flex_shrink_0(),
+            div()
+                .h(px(16.))
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .child(Icon::new(icon).small().text_color(rgb(fg))),
         )
         .child(div().flex_1().min_w_0().child(message.into()))
 }
@@ -1441,8 +1461,8 @@ pub fn empty_state_card(
     let mut box_el = v_flex()
         .items_center()
         .justify_center()
-        .gap(px(8.))
-        .p(px(24.))
+        .gap(px(SPACE_GROUP))
+        .p(px(SPACE_6))
         .rounded(px(12.))
         .bg(rgb(p.bg_soft))
         .border_1()
@@ -1472,7 +1492,7 @@ pub fn empty_state_card(
                 .child(description.into()),
         );
     if let Some(btn) = action {
-        box_el = box_el.child(div().pt(px(4.)).child(btn));
+        box_el = box_el.child(div().pt(px(SPACE_2)).child(btn));
     }
     box_el
 }

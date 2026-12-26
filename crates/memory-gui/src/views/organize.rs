@@ -22,7 +22,11 @@ use crate::state::{
     effort_label_zh, format_elapsed_s, organize_step_index, OrganizeModalPhase,
 };
 use crate::theme::{
-    pal, action_btn, agent_short_name, code_well, ease_out_expo, memory_kind_label, memory_kind_tone, modal_shadow, mono_pill, notice_banner, pill, pill_with_icon, tonal_well, BtnKind, PillTone, FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
+    action_btn, agent_short_name, code_well, ease_out_expo, memory_kind_label, memory_kind_tone,
+    modal_shadow, mono_pill, notice_banner, pal, pill, pill_with_icon, tonal_well, BtnKind,
+    PillTone, FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
+    SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_GROUP, SPACE_INLINE, SPACE_SECTION,
+    SPACE_WELL,
 };
 
 pub fn render_organize_modal(
@@ -36,13 +40,13 @@ pub fn render_organize_modal(
     let header = h_flex()
         .w_full()
         .flex_shrink_0()
-        .px(px(18.))
-        .py(px(13.))
+        .px(px(SPACE_6))
+        .py(px(SPACE_4))
         .border_b_1()
         .border_color(rgb(pal().border_soft))
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(SPACE_3))
         .child(
             h_flex()
                 .min_w_0()
@@ -122,7 +126,7 @@ pub fn render_organize_modal(
         .flex()
         .items_center()
         .justify_center()
-        .p(px(18.))
+        .p(px(SPACE_6))
         .on_scroll(|_, _, cx| {
             cx.stop_propagation();
         })
@@ -156,9 +160,9 @@ pub fn render_organize_modal(
                         .id("organize-body-scroll")
                         .flex_1()
                         .min_h_0()
-                        .px(px(18.))
-                        .py(px(14.))
-                        .gap(px(12.))
+                        .px(px(SPACE_6))
+                        .py(px(SPACE_4))
+                        .gap(px(SPACE_SECTION))
                         .overflow_y_scrollbar()
                         .child(body),
                 )
@@ -166,14 +170,14 @@ pub fn render_organize_modal(
                     h_flex()
                         .w_full()
                         .flex_shrink_0()
-                        .px(px(18.))
-                        .py(px(11.))
+                        .px(px(SPACE_6))
+                        .py(px(SPACE_3))
                         .bg(rgb(pal().bg_soft))
                         .border_t_1()
                         .border_color(rgb(pal().border_soft))
                         .items_center()
                         .justify_between()
-                        .gap(px(10.))
+                        .gap(px(SPACE_3))
                         .flex_wrap()
                         .child(footer),
                 )
@@ -207,7 +211,7 @@ fn render_config_body(
         .w_full()
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(SPACE_3))
         .flex_wrap()
         .child(section_label("整理引擎"))
         .child(
@@ -228,20 +232,19 @@ fn render_config_body(
                 .bg(rgb(pal().bg_soft))
                 .border_1()
                 .border_color(rgb(pal().border_soft))
-                .p(px(12.))
-                .gap(px(8.))
+                .gap(px(SPACE_GROUP))
                 .child(
                     h_flex()
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(10.))
+                        .gap(px(SPACE_3))
                         .flex_wrap()
                         .child(
                             v_flex()
                                 .flex_1()
                                 .min_w(px(220.))
-                                .gap(px(2.))
+                                .gap(px(SPACE_1))
                                 .child(
                                     div()
                                         .text_size(px(FONT_UI_SM))
@@ -272,7 +275,7 @@ fn render_config_body(
         } else {
             let sel_id = selected_ai.map(|c| c.id.as_str()).unwrap_or("");
             let default_id = app.snapshot.config.default_ai_config().map(|c| c.id.as_str());
-            let mut profiles_row = h_flex().w_full().gap(px(7.)).flex_wrap();
+            let mut profiles_row = h_flex().w_full().gap(px(SPACE_2)).flex_wrap();
             for item in ai_configs {
                 let active = item.id == sel_id;
                 let ready = item.config.is_ready();
@@ -298,8 +301,8 @@ fn render_config_body(
                     .id(SharedString::from(format!("org-ai-{}", item.id)))
                     .flex_1()
                     .min_w(px(196.))
-                    .px(px(10.))
-                    .py(px(8.))
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
                     .rounded(px(9.))
                     .border_1()
                     .border_color(rgb(if active {
@@ -327,19 +330,19 @@ fn render_config_body(
                     .child(
                         v_flex()
                             .w_full()
-                            .gap(px(3.))
+                            .gap(px(SPACE_1))
                             .child(
                                 h_flex()
                                     .w_full()
                                     .items_center()
                                     .justify_between()
-                                    .gap(px(6.))
+                                    .gap(px(SPACE_2))
                                     .child(
                                         h_flex()
                                             .flex_1()
                                             .min_w_0()
                                             .items_center()
-                                            .gap(px(6.))
+                                            .gap(px(SPACE_2))
                                             .child(
                                                 div()
                                                     .size(px(7.))
@@ -435,7 +438,7 @@ fn render_config_body(
         }
     } else {
         // Local CLI Agent selector pills + Model presets & Effort TabBar
-        let mut agent_row = h_flex().w_full().gap(px(7.)).flex_wrap();
+        let mut agent_row = h_flex().w_full().gap(px(SPACE_2)).flex_wrap();
         for ag in &app.snapshot.cli_agents {
             let active = ag.id == req.agent_id;
             let aid = ag.id.clone();
@@ -446,8 +449,8 @@ fn render_config_body(
                 .id(SharedString::from(format!("org-agent-{}", ag.id)))
                 .flex_1()
                 .min_w(px(138.))
-                .px(px(10.))
-                .py(px(8.))
+                .px(px(SPACE_3))
+                .py(px(SPACE_2))
                 .rounded(px(9.))
                 .border_1()
                 .border_color(rgb(if active {
@@ -468,11 +471,11 @@ fn render_config_body(
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(px(6.))
+                .gap(px(SPACE_2))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(px(SPACE_2))
                         .min_w_0()
                         .child(
                             div()
@@ -532,7 +535,7 @@ fn render_config_body(
             agent_row = agent_row.child(btn);
         }
 
-        let mut model_pills = h_flex().items_center().gap(px(5.)).flex_wrap();
+        let mut model_pills = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
         if let Some(ag) = selected_agent {
             let cur_model = req.model.as_deref().unwrap_or("default");
             for m in &ag.models {
@@ -561,12 +564,12 @@ fn render_config_body(
         let model_col = v_flex()
             .flex_1()
             .min_w(px(260.))
-            .gap(px(6.))
+            .gap(px(SPACE_2))
             .child(section_label("模型预设与自定义名称"))
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(SPACE_2))
                     .flex_wrap()
                     .child(model_pills)
                     .child(
@@ -595,7 +598,7 @@ fn render_config_body(
                 }
                 v_flex()
                     .flex_shrink_0()
-                    .gap(px(6.))
+                    .gap(px(SPACE_2))
                     .child(section_label("思考强度"))
                     .child(bar.on_click(cx.listener(move |this, idx: &usize, _, cx| {
                         if let Some(eff) = efforts_vec.get(*idx) {
@@ -605,12 +608,12 @@ fn render_config_body(
             } else {
                 v_flex()
                     .flex_shrink_0()
-                    .gap(px(6.))
+                    .gap(px(SPACE_2))
                     .child(section_label("思考强度"))
                     .child(
                         div()
                             .h(px(28.))
-                            .px(px(10.))
+                            .px(px(SPACE_3))
                             .rounded(px(7.))
                             .bg(rgb(pal().bg_well))
                             .flex()
@@ -626,10 +629,10 @@ fn render_config_body(
 
         v_flex()
             .w_full()
-            .gap(px(10.))
+            .gap(px(SPACE_WELL))
             .child(
                 v_flex()
-                    .gap(px(6.))
+                    .gap(px(SPACE_GROUP))
                     .child(section_label("选择本地 CLI Agent（复用现有登录态）"))
                     .child(agent_row),
             )
@@ -638,7 +641,7 @@ fn render_config_body(
                     .w_full()
                     .items_start()
                     .justify_between()
-                    .gap(px(12.))
+                    .gap(px(SPACE_3))
                     .flex_wrap()
                     .child(model_col)
                     .child(effort_col),
@@ -647,7 +650,7 @@ fn render_config_body(
     };
 
     // 3) Scope & Sources well
-    let mut days_row = h_flex().items_center().gap(px(5.)).flex_wrap();
+    let mut days_row = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
     for (label, d_opt) in [
         ("近7天", Some(7u32)),
         ("近30天", Some(30)),
@@ -665,7 +668,7 @@ fn render_config_body(
         ));
     }
 
-    let mut depth_row = h_flex().items_center().gap(px(5.)).flex_wrap();
+    let mut depth_row = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
     for n in [10usize, 25, 50] {
         let active = req.max_sessions == n;
         depth_row = depth_row.child(select_chip(
@@ -678,7 +681,7 @@ fn render_config_body(
         ));
     }
 
-    let mut cap_row = h_flex().items_center().gap(px(5.)).flex_wrap();
+    let mut cap_row = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
     for (label, cap) in [("16k", 16_000usize), ("24k", 24_000), ("40k", 40_000)] {
         let active = req.token_cap == cap;
         cap_row = cap_row.child(select_chip(
@@ -693,7 +696,7 @@ fn render_config_body(
 
     // Source filter chips
     let all_src_active = req.sources.is_empty();
-    let mut source_chips = h_flex().items_center().gap(px(5.)).flex_wrap().child(select_chip(
+    let mut source_chips = h_flex().items_center().gap(px(SPACE_2)).flex_wrap().child(select_chip(
         "org-src-all",
         "全部来源",
         all_src_active,
@@ -726,18 +729,17 @@ fn render_config_body(
 
     let scope_well = tonal_well()
         .bg(rgb(pal().bg_soft))
-        .p(px(12.))
-        .gap(px(10.))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
+                .gap(px(SPACE_3))
                 .flex_wrap()
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .flex_wrap()
                         .child(section_label("时间范围"))
                         .child(days_row),
@@ -745,7 +747,7 @@ fn render_config_body(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .flex_wrap()
                         .child(section_label("深度"))
                         .child(depth_row)
@@ -756,7 +758,7 @@ fn render_config_body(
         .child(
             h_flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(px(SPACE_2))
                 .flex_wrap()
                 .child(section_label("来源筛选"))
                 .child(source_chips),
@@ -770,7 +772,7 @@ fn render_config_body(
         .child(
             h_flex()
                 .items_center()
-                .gap(px(14.))
+                .gap(px(SPACE_4))
                 .flex_wrap()
                 .child(
                     Checkbox::new("org-chk-native")
@@ -822,7 +824,7 @@ fn render_config_body(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(5.))
+                        .gap(px(SPACE_2))
                         .flex_shrink_0()
                         .child(select_chip(
                             "org-mode-pending",
@@ -860,8 +862,7 @@ fn render_config_body(
             } else {
                 pal().indigo_wash
             }))
-            .p(px(11.))
-            .gap(px(8.))
+            .gap(px(SPACE_GROUP))
             .child(
                 h_flex()
                     .items_center()
@@ -935,12 +936,11 @@ fn render_config_body(
         let trigger = div()
             .id("org-digest-toggle")
             .w_full()
-            .pt(px(2.))
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(8.))
+            .gap(px(SPACE_2))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.organize_preview_open = !this.organize_preview_open;
@@ -949,7 +949,7 @@ fn render_config_body(
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(SPACE_INLINE))
                     .child(
                         Icon::new(if app.organize_preview_open {
                             IconName::ChevronDown
@@ -981,7 +981,7 @@ fn render_config_body(
 
         let digest_well = code_well()
             .id("org-digest-scroll")
-            .mt(px(6.))
+            .mt(px(SPACE_2))
             .max_h(px(160.))
             .overflow_y_scrollbar()
             .bg(rgb(pal().bg_card))
@@ -1020,9 +1020,14 @@ fn render_config_body(
 
     let mut body = v_flex()
         .w_full()
-        .gap(px(12.))
-        .child(engine_row)
-        .child(engine_section)
+        .gap(px(SPACE_SECTION))
+        .child(
+            v_flex()
+                .w_full()
+                .gap(px(SPACE_GROUP))
+                .child(engine_row)
+                .child(engine_section),
+        )
         .child(scope_well)
         .child(preview_box);
 
@@ -1075,7 +1080,7 @@ fn render_config_footer(
         .w_full()
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(SPACE_3))
         .flex_wrap()
         .child(
             div()
@@ -1231,23 +1236,22 @@ fn render_running_body(
         stepper = stepper.child(
             h_flex()
                 .w_full()
-                .px(px(12.))
-                .py(px(10.))
+                .p(px(SPACE_WELL))
                 .rounded(px(9.))
                 .bg(rgb(row_bg))
                 .border_1()
                 .border_color(rgb(if current { pal().indigo_border } else { pal().border_soft }))
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
+                .gap(px(SPACE_3))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(10.))
+                        .gap(px(SPACE_3))
                         .child(marker)
                         .child(
                             v_flex()
-                                .gap(px(2.))
+                                .gap(px(SPACE_1))
                                 .child(
                                     div()
                                         .text_size(px(FONT_CARD_TITLE))
@@ -1297,13 +1301,11 @@ fn render_running_body(
 
     v_flex()
         .w_full()
-        .py(px(6.))
-        .gap(px(14.))
+        .gap(px(SPACE_SECTION))
         .child(
             tonal_well()
                 .bg(rgb(pal().indigo_wash))
-                .p(px(12.))
-                .gap(px(8.))
+                .gap(px(SPACE_GROUP))
                 .child(
                     h_flex()
                         .items_center()
@@ -1371,7 +1373,7 @@ fn render_running_footer(
         .w_full()
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(SPACE_3))
         .child(
             div()
                 .text_size(px(FONT_CAPTION))
@@ -1422,21 +1424,20 @@ fn render_result_body(
         ),
     };
 
-    let mut body = v_flex().w_full().gap(px(12.)).child(
+    let mut body = v_flex().w_full().gap(px(SPACE_SECTION)).child(
         tonal_well()
             .bg(rgb(pal().ok_soft))
-            .p(px(11.))
-            .gap(px(4.))
+            .gap(px(SPACE_1))
             .child(
                 h_flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(px(SPACE_2))
                     .flex_wrap()
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(SPACE_INLINE))
                             .child(Icon::new(IconName::CircleCheck).small().text_color(rgb(pal().ok)))
                             .child(
                                 div()
@@ -1535,7 +1536,7 @@ fn render_result_body(
     }
 
     if !res.cards.is_empty() {
-        let mut cards_col = v_flex().w_full().gap(px(7.));
+        let mut cards_col = v_flex().w_full().gap(px(SPACE_GROUP));
         cards_col = cards_col.child(section_label(format!("提取的长期记忆卡（{}）", res.cards.len())));
         for c in &res.cards {
             let (st_label, st_tone) = match c.status.as_str() {
@@ -1546,12 +1547,11 @@ fn render_result_body(
             cards_col = cards_col.child(
                 tonal_well()
                     .bg(rgb(pal().bg_soft))
-                    .p(px(10.))
-                    .gap(px(4.))
+                    .gap(px(SPACE_1))
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(SPACE_2))
                             .flex_wrap()
                             .child(pill(memory_kind_label(&c.kind), memory_kind_tone(&c.kind)))
                             .child(pill(st_label, st_tone))
@@ -1628,7 +1628,7 @@ fn select_chip(
     div()
         .id(id.into())
         .h(px(26.))
-        .px(px(10.))
+        .px(px(SPACE_3))
         .rounded_full()
         .border_1()
         .border_color(rgb(if active { pal().indigo_border } else { pal().border }))

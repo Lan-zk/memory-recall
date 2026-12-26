@@ -113,13 +113,13 @@ rounded:
   lg: "12px"
   pill: "9999px"
 spacing:
-  xs: "4px"
-  sm: "6px"
-  md: "8px"
-  control: "10px"
-  gutter: "12px"
-  card: "14px"
-  empty: "24px"
+  inline: "4px"
+  group: "8px"
+  well: "12px"
+  section: "16px"
+  card: "16px"
+  wide: "20px"
+  page: "24px"
 components:
   button-primary:
     backgroundColor: "{colors.indigo-primary}"
@@ -163,41 +163,45 @@ components:
     textColor: "{colors.indigo-active}"
     typography: "caption"
     rounded: "{rounded.pill}"
-    padding: "2px 8px"
+    padding: "0 8px"
+    height: "22px"
   pill-teal:
     backgroundColor: "{colors.teal-soft}"
     textColor: "{colors.teal-index}"
     typography: "caption"
     rounded: "{rounded.pill}"
-    padding: "2px 8px"
+    padding: "0 8px"
+    height: "22px"
   pill-ochre:
     backgroundColor: "{colors.ochre-soft}"
     textColor: "{colors.ochre-archive}"
     typography: "caption"
     rounded: "{rounded.pill}"
-    padding: "2px 8px"
+    padding: "0 8px"
+    height: "22px"
   card-surface:
     backgroundColor: "{colors.surface-card-light}"
     textColor: "{colors.ink-body-light}"
     rounded: "{rounded.lg}"
-    padding: "14px"
+    padding: "16px"
   tonal-well:
     backgroundColor: "{colors.surface-soft-light}"
     textColor: "{colors.ink-body-light}"
     rounded: "{rounded.md}"
-    padding: "10px"
+    padding: "12px"
   code-well:
     backgroundColor: "{colors.surface-well-light}"
     textColor: "{colors.ink-secondary-light}"
     typography: "mono-body"
     rounded: "{rounded.md}"
-    padding: "10px"
+    padding: "12px"
   nav-item-active:
     backgroundColor: "{colors.surface-card-light}"
     textColor: "{colors.ink-focal-light}"
     typography: "ui-sm"
     rounded: "{rounded.nav}"
-    padding: "0 10px"
+    padding: "0 8px"
+    height: "28px"
   status-dot:
     backgroundColor: "{colors.emerald-dot}"
     rounded: "{rounded.pill}"
@@ -294,15 +298,18 @@ Memory Recall uses a desktop three-zone shell sized for wide-screen multitasking
   - **TitleBar** (top frosted strip): native OS window controls, `20px` `E · 折翼书签 M` mark, `Memory Recall / <breadcrumb>`, optional busy spinner pill (`同步中…` / `提炼中…` / `迁移中…`), and `⌘K` / `Ctrl+K` command-palette trigger.
   - **Global Busy Beam** (conditional): `2px` indeterminate indigo bar directly beneath the titlebar while background sync/distill/migrate runs.
   - **Left Navigation Rail** (frosted transparent over `chrome_rgba`): `214px` wide (`190px` compact). Primary order is fixed as `实时总览` → `记忆缓存` → `会话与交接`; the middle region adapts strictly to the active view (`Overview`: `已接入回流` vs `仅旁路采集` health groups; `Project`: inline-searchable `项目档案` with `全部项目` and `L0`/`L1·N` badges; `Conversations`/`Transfer`: combinable `按来源筛选` 2-column chip cloud × `按项目筛选` list; `Connect`/`Settings`: clean rail). Pinned bottom rows hold `连接 Agent` and `设置`.
-  - **Floating Inset Workspace**: `flex-1` area padded `pr: 8px`, `py: 6px`, enclosing the rounded (`12px`) `bg_inset_rgba` container with a crisp 1px `border_inset_rgba` frame.
+  - **Floating Inset Workspace**: `flex-1` area padded `pr: 8px`, `py: 8px`, enclosing the rounded (`12px`) `bg_inset_rgba` container with a crisp 1px `border_inset_rgba` frame.
   - **Status Bar** (bottom frosted strip): `28px` high with live listener dot, detected source count, last sync timestamp, and instant sync trigger.
 - **Page Archetypes & Spacing Rhythm**:
   - **Overview (`实时总览`)**: Full-width `实时记忆流转` constellation canvas (`336px` tall + `36px` min-height Focus Inspector Dock), `24h` hit timeline strip, two-column chart rows (collapsing single-column below `1120px`), and compact agent readiness matrix.
   - **Memory Cache (`记忆缓存`)**: Landing view pairs the 2.5D Strata canvas (`436px` tall, `350px` compact) with matched right-side tier summary cards (`L0` / `L1` / `L2`), drilling down directly into tier detail views.
   - **Sessions & Handoff (`会话与交接`)**: Master-detail split with list column `296px` wide (`222px` compact) prioritizing active and interrupted sessions first.
   - **Settings (`设置`)**: Four segmented tabs (`通用与外观`, `AI 与自动整理`, `来源与同步`, `隐私、备份与卸载`).
-  - **Spacing Scale**: `4px` micro gaps, `6px` inset vertical margin and compact button gaps, `8px` inline element spacing and inset right margin, `10px` well padding, `12px` card grid gutters and banner horizontal padding, `14px` card padding (`12px` compact overview padding), `24px` empty-state padding.
-  - **Modals**: Centered floating dialogs (`520px`, `540px`, `560px`, `580px`, `620px`, and `700px` for AI Organize) over a translucent backdrop (`#0f172a5c` Light / `#0206178f` Dark).
+  - **Spacing Scale (`theme.rs` `SPACE_*`)**: Strictly multiples of `4px` decreasing outer→inner: `SPACE_PAGE` `24px` (`16px` compact `<1120px`, matched across view headers and scroll bodies), `SPACE_SECTION` `16px` (sibling cards and distinct groups), `SPACE_CARD` `16px` (primary `card_surface` padding), `SPACE_WELL` `12px` (nested `tonal_well`/`code_well` padding and inside-card sub-blocks), `SPACE_GROUP` `8px` (same-group title + description and related control clusters), `SPACE_INLINE` `4px` (icon/dot + label micro-pairs).
+  - **Modals**: Centered floating dialogs (`520px`, `540px`, `560px`, `580px`, `620px`, and `700px` for AI Organize) over a translucent backdrop (`#0f172a5c` Light / `#0206178f` Dark), using `24px` horizontal padding and `16px` body vertical rhythm.
+
+### Named Rules
+**The 4px Cascading Spacing & Combined-Distance Rule.** Every padding, margin, and gap in `crates/memory-gui/src/**` is an exact multiple of `4px` (`SPACE_1..SPACE_6`), strictly tightening from page (`24px`) → section/card (`16px`) → well/sub-block (`12px`) → group/title+description (`8px`) → icon+label (`4px`). Compute combined visual distance around every element rather than stacking outer padding + child margin + parent gap; hairline dividers must sit dead-center (`gap(G)` + `pt(G)` with zero extra `mt`, or uniform `px(16) py(12)` rows inside a `p(0)` card), and small pills/chips center via explicit height (`h(18/20/22/24/26px)`) instead of sub-4px vertical padding.
 
 ## Elevation & Depth
 Memory Recall is intentionally flat inside the workspace (`theme.shadow = false`). Depth is communicated through material opacity tiers and surface stepping rather than blurred drop shadows:
@@ -340,23 +347,23 @@ Memory Recall favors disciplined geometric rounding that tightens progressively 
 
 ### Buttons (`action_btn`, `spinner_action_btn`, `icon_action_btn`)
 Crisp, non-wrapping single-line controls built for high scanability across toolbars and modal footers.
-- **Geometry**: Standard height `30px`, horizontal padding `12px`, `8px` radius, `12px` Medium UI label; compact height `26px`, horizontal padding `9px`, `6px` radius, `11.5px` label; icon-only square `30×30px`, `8px` radius.
+- **Geometry**: Standard height `30px`, horizontal padding `12px`, `8px` radius, `12px` Medium UI label; compact height `26px`, horizontal padding `8px`, `6px` radius, `11.5px` label; icon-only square `30×30px`, `8px` radius; `4px` icon-to-label gap.
 - **Variants**: `Primary` (solid indigo fill, `#ffffff` Light / `#f8fafc` Dark text), `Secondary` (card fill, standard `border`, `ink` text), `Ghost` (transparent idle fill, `bg_hover` on hover), tinted semantic variants (`Teal`, `Ochre`, `Ok`, `Danger`), and `DangerSolid` (solid rose fill for irreversible confirmations).
 - **States**: Hover shifts background and intensifies border; active steps one shade deeper; disabled renders `bg_well` fill, `border_soft` border, and `ink_disabled` text with default cursor. `spinner_action_btn` swaps the icon for an inline `Spinner` while preserving variant fill during loading.
 
 ### Pills, Agent Chips & Status Dots (`pill`, `pill_with_icon`, `mono_pill`, `agent_chip`, `status_dot`)
 Compact inline markers that carry tier, health, or agent identity without visual clutter.
-- **Pills**: Full-pill radius (`9999px`), `2px 8px` padding, `11.5px` Medium text, `1px` soft border matching tone (`Neutral`, `Accent`, `Teal`, `Ochre`, `Ok`, `Rose`). `mono_pill` switches label text to monospace.
-- **Agent Chips**: Full-pill radius, `1.5px 7px` padding, `11.5px` Semibold text using the fifteen per-agent hue triads.
+- **Pills**: Full-pill radius (`9999px`), `22px` height, `0 8px` padding, `4px` icon gap, `11.5px` Medium text, `1px` soft border matching tone (`Neutral`, `Accent`, `Teal`, `Ochre`, `Ok`, `Rose`). `mono_pill` switches label text to monospace.
+- **Agent Chips**: Full-pill radius, `20px` height, `0 8px` padding, `11.5px` Semibold text using the fifteen per-agent hue triads.
 - **Status Dots**: `7×7px` solid circles indicating active/wired (`emerald-dot`), capture-only (`teal`), warning/override (`ochre`), error/failed (`rose`), or idle (`#64748b`).
 
 ### Cards, Tonal Wells & Notice Banners
 Containment surfaces structured around quiet contrast rather than heavy lines or shadows.
-- **Card Surface (`card_surface`)**: Solid `bg_card`, `1px` `border_soft`, `12px` radius, `14px` padding.
-- **Tonal Well (`tonal_well`)**: Borderless `bg_soft`, `8px` radius, `10px` padding for nested metrics and grouped controls.
-- **Code Well (`code_well`)**: Borderless `bg_well`, `8px` radius, `10px` padding, `12px` monospace body (`18px` line-height), `ink_2` color.
-- **Notice Banner (`notice_banner`)**: Full-perimeter soft tinted fill with `1px` tone border (no thick left side-stripes), `8px` radius, `9px 12px` padding, leading small icon aligned to the first line.
-- **Empty State Card (`empty_state_card`)**: Centered column in `bg_soft`, `1px` `border_soft`, `12px` radius, `24px` padding, `36px` circular `bg_well` icon badge, `13.5px` title, max-width `380px` helper line, and optional action button.
+- **Card Surface (`card_surface`)**: Solid `bg_card`, `1px` `border_soft`, `12px` radius, `16px` padding.
+- **Tonal Well (`tonal_well`)**: Borderless `bg_soft`, `8px` radius, `12px` padding for nested metrics and grouped controls.
+- **Code Well (`code_well`)**: Borderless `bg_well`, `8px` radius, `12px` padding, `12px` monospace body (`18px` line-height), `ink_2` color.
+- **Notice Banner (`notice_banner`)**: Full-perimeter soft tinted fill with `1px` tone border (no thick left side-stripes), `8px` radius, `8px 12px` padding, `8px` icon gap with leading small icon aligned to the first line.
+- **Empty State Card (`empty_state_card`)**: Centered column in `bg_soft`, `1px` `border_soft`, `12px` radius, `24px` padding, `8px` internal rhythm (`16px` before optional CTA), `36px` circular `bg_well` icon badge, `13.5px` title, max-width `380px` helper line, and optional action button.
 
 ### Inputs, Segmented Tabs, Switches & Modals
 Native `gpui-component` controls styled via solid `Theme::colors.background = bg_card` so frosted outer glass never bleeds inside text fields or toggles.
@@ -385,8 +392,10 @@ Minimal persistent chrome that stays visually lighter than the inset workspace.
 - **Do** test both Light and Dark appearances against dark and light wallpapers so luminous milk glass (`rgba(240, 244, 250, 0.80)`) and ink contrast stay crisp.
 - **Do** drive continuous ambient canvas loops with a constant `ElementId` and strictly integer multiples of `TAU` / `1.0`, freezing frames in `--demo` mode.
 - **Do** use full-perimeter `1px` soft bordered `notice_banner` containers for alerts and status notices.
+- **Do** keep every spacing call on the `4px` `SPACE_*` scale (`4 / 8 / 12 / 16 / 20 / 24px`) and match header horizontal padding with the scroll body (`24px` normal, `16px` compact).
 
 ### Don't:
+- **Don't** stack redundant paddings, margins, and gaps across nested containers (compute combined visual distance instead, especially around hairline dividers).
 - **Don't** introduce sci-fi telemetry terminology (`神经能量蒸馏`, `蒸馏核`, `突触`, `会话海洋`, `开场热核`) anywhere in UI headings, labels, tooltips, or empty states.
 - **Don't** use completion-style progress bars for L0 token budgets; low utilization reads visually as an incomplete task.
 - **Don't** paint murky low-opacity light-mode glass (such as 40% gray) behind sidebar navigation text.

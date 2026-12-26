@@ -15,7 +15,8 @@ use crate::state::{
 use crate::theme::{
     action_btn, agent_chip_colors, agent_short_name, empty_state_card, ghost_btn, pal, pill,
     pill_with_icon, BtnKind, PillTone, FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META,
-    FONT_SECTION_TITLE, FONT_UI_SM, MONO_FONT,
+    FONT_SECTION_TITLE, FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_CARD,
+    SPACE_GROUP, SPACE_INLINE, SPACE_PAGE, SPACE_PAGE_COMPACT, SPACE_SECTION, SPACE_WELL,
 };
 
 pub fn render_conversations_view(
@@ -39,7 +40,7 @@ pub fn render_conversations_view(
                 .rounded(px(11.))
                 .bg(rgb(pal().bg_soft))
                 .child(render_session_list_col(app, list_width, cx))
-                .child(render_reader_col(app, cx)),
+                .child(render_reader_col(app, compact, cx)),
         )
 }
 
@@ -57,8 +58,8 @@ fn render_session_list_col(
         .id("conv-list-scroll")
         .flex_1()
         .min_h_0()
-        .p(px(8.))
-        .gap(px(6.))
+        .p(px(SPACE_2))
+        .gap(px(SPACE_1))
         .overflow_y_scrollbar();
 
     if app.snapshot.sessions.is_empty() {
@@ -114,7 +115,7 @@ fn render_session_list_col(
             // Line 2: Agent · Date · Project (L3 quiet slate plain text)
             let mut title_line = h_flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(SPACE_2))
                 .child(
                     div()
                         .flex_1()
@@ -131,7 +132,7 @@ fn render_session_list_col(
                         .child(sess.title.clone()),
                 );
             if let Some((lbl, tone)) = handoff_state_badge(&sess.handoff_state) {
-                title_line = title_line.child(pill(lbl, tone).px(px(6.)).py(px(1.)));
+                title_line = title_line.child(pill(lbl, tone).h(px(18.)).px(px(SPACE_2)));
             }
             if sess.is_starred {
                 title_line = title_line.child(
@@ -144,7 +145,7 @@ fn render_session_list_col(
 
             let mut meta_line = h_flex()
                 .items_center()
-                .gap(px(5.))
+                .gap(px(SPACE_INLINE))
                 .min_w_0()
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(pal().ink_muted))
@@ -175,8 +176,8 @@ fn render_session_list_col(
                     .id(SharedString::from(format!("thread-{}", sess.session_id)))
                     .w_full()
                     .min_w_0()
-                    .px(px(10.))
-                    .py(px(9.))
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
                     .rounded(px(9.))
                     .border_1()
                     .border_color(if active {
@@ -191,7 +192,7 @@ fn render_session_list_col(
                     })
                     .flex()
                     .flex_col()
-                    .gap(px(3.))
+                    .gap(px(SPACE_1))
                     .cursor_pointer()
                     .hover(move |s| {
                         if active {
@@ -210,8 +211,8 @@ fn render_session_list_col(
     }
 
     let mut head = v_flex()
-        .p(px(10.))
-        .gap(px(7.))
+        .p(px(SPACE_WELL))
+        .gap(px(SPACE_GROUP))
         .border_b_1()
         .border_color(rgb(pal().border_soft))
         .child(
@@ -227,13 +228,13 @@ fn render_session_list_col(
     let include_subagents = app.conv_include_subagents;
     let mut filter_row = h_flex()
         .items_center()
-        .gap(px(5.))
+        .gap(px(SPACE_INLINE))
         .flex_wrap()
         .child(
             div()
                 .id("conv-toggle-starred")
-                .px(px(8.))
-                .py(px(3.))
+                .h(px(24.))
+                .px(px(SPACE_2))
                 .rounded_full()
                 .bg(rgb(if app.conv_starred_only {
                     pal().indigo_soft
@@ -249,7 +250,7 @@ fn render_session_list_col(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(SPACE_INLINE))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(pal().bg_hover)))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -281,8 +282,8 @@ fn render_session_list_col(
         .child(
             div()
                 .id("conv-toggle-handoff-first")
-                .px(px(8.))
-                .py(px(3.))
+                .h(px(24.))
+                .px(px(SPACE_2))
                 .rounded_full()
                 .bg(rgb(if handoff_first {
                     pal().indigo_soft
@@ -298,7 +299,7 @@ fn render_session_list_col(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(SPACE_INLINE))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(pal().bg_hover)))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -334,8 +335,8 @@ fn render_session_list_col(
         .child(
             div()
                 .id("conv-toggle-subagents")
-                .px(px(8.))
-                .py(px(3.))
+                .h(px(24.))
+                .px(px(SPACE_2))
                 .rounded_full()
                 .bg(rgb(if include_subagents {
                     pal().indigo_soft
@@ -351,7 +352,7 @@ fn render_session_list_col(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(SPACE_INLINE))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(pal().bg_hover)))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -385,8 +386,8 @@ fn render_session_list_col(
         filter_row = filter_row.child(
             div()
                 .id("conv-chip-clear-source")
-                .px(px(7.))
-                .py(px(2.5))
+                .h(px(24.))
+                .px(px(SPACE_2))
                 .rounded_full()
                 .bg(rgb(chip_bg))
                 .border_1()
@@ -394,7 +395,7 @@ fn render_session_list_col(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(SPACE_INLINE))
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.88))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -419,8 +420,8 @@ fn render_session_list_col(
         filter_row = filter_row.child(
             div()
                 .id("conv-chip-clear-project")
-                .px(px(7.))
-                .py(px(2.5))
+                .h(px(24.))
+                .px(px(SPACE_2))
                 .rounded_full()
                 .bg(rgb(pal().indigo_soft))
                 .border_1()
@@ -428,7 +429,7 @@ fn render_session_list_col(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(4.))
+                .gap(px(SPACE_INLINE))
                 .max_w(px(176.))
                 .cursor_pointer()
                 .hover(|s| s.opacity(0.88))
@@ -486,8 +487,14 @@ fn render_session_list_col(
 
 fn render_reader_col(
     app: &MemoryRecallApp,
+    compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
+    let page_px = if compact {
+        SPACE_PAGE_COMPACT
+    } else {
+        SPACE_PAGE
+    };
     let Some(detail) = app.snapshot.active_detail.as_ref() else {
         return v_flex()
             .flex_1()
@@ -540,28 +547,28 @@ fn render_reader_col(
 
     let header = h_flex()
         .w_full()
-        .px(px(20.))
-        .py(px(14.))
+        .px(px(page_px))
+        .py(px(SPACE_4))
         .rounded_tr(px(11.))
         .bg(rgb(pal().bg_soft))
         .border_b_1()
         .border_color(rgb(pal().border_soft))
         .items_start()
         .justify_between()
-        .gap(px(12.))
+        .gap(px(SPACE_3))
         .flex_wrap()
         .child(
             v_flex()
                 .flex_1()
                 .min_w(px(220.))
-                .gap(px(4.))
+                .gap(px(SPACE_GROUP))
                 .child(title_row)
                 .child(
                     h_flex()
                         .w_full()
                         .min_w_0()
                         .items_center()
-                        .gap(px(5.))
+                        .gap(px(SPACE_INLINE))
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(pal().ink_muted))
                         .child(
@@ -598,7 +605,7 @@ fn render_reader_col(
         .child(
             h_flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(SPACE_2))
                 .flex_wrap()
                 .flex_shrink_0()
                 .child(action_btn(
@@ -656,9 +663,9 @@ fn render_reader_col(
 
     let mut toolbar = h_flex()
         .w_full()
-        .px(px(16.))
-        .py(px(7.))
-        .gap(px(10.))
+        .px(px(page_px))
+        .py(px(SPACE_2))
+        .gap(px(SPACE_3))
         .bg(rgb(pal().bg_card))
         .border_b_1()
         .border_color(rgb(pal().border_soft))
@@ -687,9 +694,9 @@ fn render_reader_col(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(5.))
+                .gap(px(SPACE_INLINE))
                 .h(px(24.))
-                .px(px(9.))
+                .px(px(SPACE_2))
                 .rounded_full()
                 .border_1()
                 .border_color(rgb(if showing { pal().indigo_border } else { pal().border_soft }))
@@ -715,7 +722,7 @@ fn render_reader_col(
         );
     }
 
-    let mut feed = v_flex().max_w(px(760.)).w_full().gap(px(12.));
+    let mut feed = v_flex().max_w(px(760.)).w_full().gap(px(SPACE_SECTION));
     let mut visible_count = 0usize;
     let mut turn_num = 0usize;
 
@@ -821,7 +828,7 @@ fn render_reader_col(
 
         let mut meta_left = h_flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(SPACE_2))
             .text_size(px(FONT_CAPTION))
             .text_color(rgb(meta_color));
         if is_tool_or_empty {
@@ -857,13 +864,13 @@ fn render_reader_col(
             v_flex()
                 .id(SharedString::from(format!("msg-card-{}", ev.id)))
                 .w_full()
-                .px(px(if is_tool_or_empty { 10. } else { 12. }))
-                .py(px(if is_tool_or_empty { 8. } else { 12. }))
+                .px(px(if is_tool_or_empty { SPACE_WELL } else { SPACE_CARD }))
+                .py(px(if is_tool_or_empty { SPACE_2 } else { SPACE_CARD }))
                 .rounded(px(if is_tool_or_empty { 8. } else { 10. }))
                 .bg(rgb(card_bg))
                 .border_1()
                 .border_color(rgb(card_brd))
-                .gap(px(if is_tool_or_empty { 4. } else { 6. }))
+                .gap(px(if is_tool_or_empty { SPACE_1 } else { SPACE_GROUP }))
                 .child(
                     h_flex()
                         .items_center()
@@ -926,8 +933,8 @@ fn render_reader_col(
                 .id("reader-scroll")
                 .flex_1()
                 .min_h_0()
-                .px(px(20.))
-                .py(px(14.))
+                .px(px(page_px))
+                .py(px(SPACE_4))
                 .overflow_y_scrollbar()
                 .child(feed),
         )

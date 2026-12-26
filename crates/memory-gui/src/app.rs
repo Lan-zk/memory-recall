@@ -57,7 +57,7 @@ use crate::state::{
 use crate::theme::{
     apply_mica_quiet_theme, brand_mark, ease_out_expo, pal, parse_theme_preference,
     resolve_is_dark, ThemePreference, FONT_CAPTION, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
-    PALETTE_SHORTCUT_LABEL,
+    PALETTE_SHORTCUT_LABEL, SPACE_2, SPACE_3, SPACE_INLINE,
 };
 use crate::views::{
     connect, conversations, organize, overlays, overview, project, settings, sidebar, transfer,
@@ -5028,15 +5028,15 @@ impl Render for MemoryRecallApp {
         let mut tb_right = h_flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(8.))
-            .pr(px(10.));
+            .gap(px(SPACE_2))
+            .pr(px(SPACE_3));
         if let Some(stage) = busy_label {
             tb_right = tb_right.child(
                 h_flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(SPACE_INLINE))
                     .h(px(22.))
-                    .px(px(8.))
+                    .px(px(SPACE_2))
                     .rounded_full()
                     .bg(rgb(pal().indigo_soft))
                     .border_1()
@@ -5054,9 +5054,9 @@ impl Render for MemoryRecallApp {
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(5.))
+                .gap(px(SPACE_INLINE))
                 .h(px(22.))
-                .px(px(8.))
+                .px(px(SPACE_2))
                 .rounded(px(6.))
                 .bg(rgb(pal().bg_card))
                 .border_1()
@@ -5145,8 +5145,8 @@ impl Render for MemoryRecallApp {
             .min_w_0()
             .min_h_0()
             .h_full()
-            .pr(px(8.))
-            .py(px(6.))
+            .pr(px(SPACE_2))
+            .py(px(SPACE_2))
             .child(
                 div()
                     .size_full()

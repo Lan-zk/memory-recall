@@ -16,7 +16,11 @@ use memory_core::ConnectScope;
 
 use crate::app::MemoryRecallApp;
 use crate::theme::{
-    pal, action_btn, card_surface, empty_state_card, icon_action_btn, notice_banner, pill, pill_with_icon, spinner_action_btn, status_dot, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM, MONO_FONT,
+    action_btn, card_surface, empty_state_card, icon_action_btn, notice_banner, pal, pill,
+    pill_with_icon, spinner_action_btn, status_dot, BtnKind, PillTone, FONT_CAPTION,
+    FONT_CARD_TITLE, FONT_MONO_BODY, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM, MONO_FONT,
+    SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_CARD, SPACE_GROUP, SPACE_INLINE, SPACE_PAGE,
+    SPACE_PAGE_COMPACT, SPACE_SECTION, SPACE_WELL,
 };
 
 pub fn render_connect_view(
@@ -38,22 +42,23 @@ pub fn render_connect_view(
         .count();
     let all_connected = detected > 0 && connected == detected;
 
+    let page_pad = if compact { SPACE_PAGE_COMPACT } else { SPACE_PAGE };
     let header = h_flex()
         .w_full()
         .h(px(56.))
         .flex_shrink_0()
-        .px(px(18.))
+        .px(px(page_pad))
         .rounded_t(px(11.))
         .bg(rgb(pal().bg_soft))
         .border_b_1()
         .border_color(rgb(pal().border))
         .items_center()
         .justify_between()
-        .gap(px(12.))
+        .gap(px(SPACE_3))
         .child(
             h_flex()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(SPACE_2))
                 .child(
                     div()
                         .text_size(px(FONT_PAGE_TITLE))
@@ -95,8 +100,8 @@ pub fn render_connect_view(
         .bg(rgb(pal().bg_list_col))
         .border_r_1()
         .border_color(rgb(pal().border))
-        .p(px(8.))
-        .gap(px(3.))
+        .p(px(SPACE_2))
+        .gap(px(SPACE_1))
         .overflow_y_scrollbar();
 
     let mut sorted_agents: Vec<&memory_core::AgentConnectStatus> =
@@ -151,8 +156,8 @@ pub fn render_connect_view(
             div()
                 .id(SharedString::from(format!("cn-row-{aid}")))
                 .w_full()
-                .px(px(10.))
-                .py(px(8.))
+                .px(px(SPACE_3))
+                .py(px(SPACE_2))
                 .rounded(px(8.))
                 .border_1()
                 .border_color(if active {
@@ -167,7 +172,7 @@ pub fn render_connect_view(
                 })
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(px(SPACE_1))
                 .cursor_pointer()
                 .hover(move |s| {
                     if active {
@@ -185,7 +190,7 @@ pub fn render_connect_view(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(px(SPACE_2))
                         .child(status_dot(dot_color))
                         .child(
                             div()
@@ -215,7 +220,7 @@ pub fn render_connect_view(
                 )
                 .child(
                     div()
-                        .pl(px(14.))
+                        .pl(px(SPACE_4))
                         .truncate()
                         .text_size(px(FONT_CAPTION))
                         .text_color(rgb(if !ag.detected {
@@ -228,7 +233,7 @@ pub fn render_connect_view(
         );
     }
 
-    let detail = render_connect_detail(app, cx);
+    let detail = render_connect_detail(app, compact, cx);
 
     v_flex()
         .size_full()
@@ -249,8 +254,10 @@ pub fn render_connect_view(
 
 fn render_connect_detail(
     app: &MemoryRecallApp,
+    compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
+    let page_pad = if compact { SPACE_PAGE_COMPACT } else { SPACE_PAGE };
     let Some(ag) = app
         .snapshot
         .connect_agents
@@ -357,17 +364,17 @@ fn render_connect_detail(
         .w_full()
         .items_start()
         .justify_between()
-        .gap(px(14.))
+        .gap(px(SPACE_4))
         .flex_wrap()
         .child(
             v_flex()
                 .flex_1()
                 .min_w(px(220.))
-                .gap(px(4.))
+                .gap(px(SPACE_GROUP))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .flex_wrap()
                         .child(
                             div()
@@ -379,7 +386,7 @@ fn render_connect_detail(
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(5.))
+                                .gap(px(SPACE_INLINE))
                                 .text_size(px(FONT_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(if mcp_connected || (is_trae && hook_enabled) {
@@ -466,7 +473,7 @@ fn render_connect_detail(
         let mut diff_view = v_flex()
             .id("connect-diff-scroll")
             .w_full()
-            .p(px(10.))
+            .p(px(SPACE_WELL))
             .rounded(px(8.))
             .bg(rgb(pal().bg_well))
             .font_family(MONO_FONT)
@@ -493,8 +500,7 @@ fn render_connect_detail(
                                 (None, pal().ink_2)
                             };
                             let mut line_el = div()
-                                .px(px(6.))
-                                .py(px(1.))
+                                .px(px(SPACE_2))
                                 .rounded(px(3.))
                                 .text_color(rgb(fg))
                                 .whitespace_nowrap()
@@ -524,7 +530,7 @@ fn render_connect_detail(
                     .child(Skeleton::new().h(px(12.)).w(relative(0.55)).rounded(px(4.)));
             }
         }
-        Some(div().pt(px(10.)).child(diff_view))
+        Some(div().pt(px(SPACE_3)).child(diff_view))
     } else {
         None
     };
@@ -537,8 +543,7 @@ fn render_connect_detail(
         .child(
             v_flex()
                 .w_full()
-                .px(px(16.))
-                .py(px(14.))
+                .p(px(SPACE_CARD))
                 .border_b_1()
                 .border_color(rgb(pal().border_soft))
                 .child(
@@ -546,7 +551,7 @@ fn render_connect_detail(
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.))
+                        .gap(px(SPACE_3))
                         .flex_wrap()
                         .child(
                             h_flex()
@@ -637,17 +642,16 @@ fn render_connect_detail(
         .child(
             h_flex()
                 .w_full()
-                .px(px(16.))
-                .py(px(14.))
+                .p(px(SPACE_CARD))
                 .border_b_1()
                 .border_color(rgb(pal().border_soft))
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(px(SPACE_3))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .child(
                             div()
                                 .text_size(px(FONT_CARD_TITLE))
@@ -672,7 +676,7 @@ fn render_connect_detail(
                 .child(if skill_supported {
                     h_flex()
                         .items_center()
-                        .gap(px(10.))
+                        .gap(px(SPACE_3))
                         .child(
                             div()
                                 .text_size(px(FONT_CAPTION))
@@ -707,11 +711,10 @@ fn render_connect_detail(
         .child(
             h_flex()
                 .w_full()
-                .px(px(16.))
-                .py(px(14.))
+                .p(px(SPACE_CARD))
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(px(SPACE_3))
                 .child(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
@@ -743,16 +746,15 @@ fn render_connect_detail(
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .p(px(20.))
-        .pb(px(24.))
-        .gap(px(14.))
+        .p(px(page_pad))
+        .gap(px(SPACE_SECTION))
         .overflow_y_scrollbar()
         .child(top_bar)
         .child(matrix_card)
         .child(
             h_flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(SPACE_INLINE))
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(pal().ink_muted))
                 .child(

@@ -25,7 +25,8 @@ use crate::theme::{
     action_btn, agent_chip, agent_short_name, card_surface, notice_banner, pal,
     parse_theme_preference, pill, spinner_action_btn, status_dot, tonal_well, BtnKind, PillTone,
     ThemePreference, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM,
-    MONO_FONT,
+    MONO_FONT, SPACE_1, SPACE_2, SPACE_3, SPACE_6, SPACE_CARD, SPACE_GROUP, SPACE_INLINE,
+    SPACE_PAGE, SPACE_PAGE_COMPACT, SPACE_SECTION, SPACE_WELL,
 };
 use crate::views::ai_settings::render_ai_models_card;
 use memory_core::{
@@ -56,18 +57,19 @@ pub fn render_settings_view(
     compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
+    let page_pad = if compact { SPACE_PAGE_COMPACT } else { SPACE_PAGE };
     let header = h_flex()
         .w_full()
         .h(px(56.))
         .flex_shrink_0()
-        .px(px(18.))
+        .px(px(page_pad))
         .rounded_t(px(11.))
         .bg(rgb(pal().bg_soft))
         .border_b_1()
         .border_color(rgb(pal().border))
         .items_center()
         .justify_between()
-        .gap(px(12.))
+        .gap(px(SPACE_3))
         .child(
             div()
                 .text_size(px(FONT_PAGE_TITLE))
@@ -95,14 +97,14 @@ pub fn render_settings_view(
     let category_bar = h_flex()
         .w_full()
         .flex_shrink_0()
-        .px(px(18.))
-        .py(px(10.))
+        .px(px(page_pad))
+        .py(px(if compact { SPACE_2 } else { SPACE_3 }))
         .bg(rgb(pal().bg_soft))
         .border_b_1()
         .border_color(rgb(pal().border_soft))
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(SPACE_3))
         .flex_wrap()
         .child(
             TabBar::new("st-category-tabs")
@@ -123,10 +125,8 @@ pub fn render_settings_view(
         .id("settings-scroll")
         .flex_1()
         .min_h_0()
-        .px(px(18.))
-        .py(px(14.))
-        .pb(px(32.))
-        .gap(px(14.))
+        .p(px(page_pad))
+        .gap(px(SPACE_SECTION))
         .overflow_y_scroll()
         .track_scroll(&app.settings_scroll_handle);
 
@@ -153,14 +153,14 @@ pub fn render_settings_view(
             let split_row = if compact {
                 v_flex()
                     .w_full()
-                    .gap(px(10.))
+                    .gap(px(SPACE_SECTION))
                     .child(privacy_card)
                     .child(backup_card)
             } else {
                 h_flex()
                     .w_full()
                     .items_stretch()
-                    .gap(px(10.))
+                    .gap(px(SPACE_SECTION))
                     .child(privacy_card)
                     .child(backup_card)
             };
@@ -188,14 +188,13 @@ fn render_appearance_card(
     let minimize_to_tray = app.snapshot.config.ui.minimize_to_tray;
 
     card_surface()
-        .p(px(12.))
-        .gap(px(10.))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
+                .gap(px(SPACE_3))
                 .flex_wrap()
                 .child(
                     div()
@@ -222,8 +221,8 @@ fn render_appearance_card(
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
-                .pt(px(8.))
+                .gap(px(SPACE_3))
+                .pt(px(SPACE_WELL))
                 .border_t_1()
                 .border_color(rgb(pal().border_soft))
                 .child(
@@ -264,23 +263,22 @@ fn render_updates_card(
     };
 
     let mut card = card_surface()
-        .p(px(12.))
-        .gap(px(10.))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
+                .gap(px(SPACE_3))
                 .flex_wrap()
                 .child(
                     v_flex()
                         .min_w_0()
-                        .gap(px(2.))
+                        .gap(px(SPACE_1))
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap(px(7.))
+                                .gap(px(SPACE_2))
                                 .child(
                                     div()
                                         .text_size(px(FONT_CARD_TITLE))
@@ -315,8 +313,8 @@ fn render_updates_card(
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
-                .pt(px(8.))
+                .gap(px(SPACE_3))
+                .pt(px(SPACE_WELL))
                 .border_t_1()
                 .border_color(rgb(p.border_soft))
                 .child(
@@ -353,8 +351,8 @@ fn render_updates_card(
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
-                .pt(px(8.))
+                .gap(px(SPACE_3))
+                .pt(px(SPACE_WELL))
                 .border_t_1()
                 .border_color(rgb(p.border_soft))
                 .child(
@@ -389,23 +387,23 @@ fn render_updates_card(
             card = card.child(
                 v_flex()
                     .w_full()
-                    .p(px(10.))
+                    .p(px(SPACE_WELL))
                     .rounded(px(8.))
                     .bg(rgb(p.bg_soft))
                     .border_1()
                     .border_color(rgb(p.indigo_border))
-                    .gap(px(8.))
+                    .gap(px(SPACE_GROUP))
                     .child(
                         h_flex()
                             .w_full()
                             .items_center()
                             .justify_between()
-                            .gap(px(8.))
+                            .gap(px(SPACE_2))
                             .flex_wrap()
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap(px(6.))
+                                    .gap(px(SPACE_2))
                                     .child(
                                         div()
                                             .text_size(px(FONT_UI_SM))
@@ -443,12 +441,12 @@ fn render_updates_card(
                             .w_full()
                             .items_center()
                             .justify_between()
-                            .gap(px(8.))
+                            .gap(px(SPACE_2))
                             .flex_wrap()
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap(px(6.))
+                                    .gap(px(SPACE_2))
                                     .child(action_btn(
                                         "st-update-download",
                                         if has_asset {
@@ -510,10 +508,10 @@ fn render_updates_card(
             card = card.child(
                 v_flex()
                     .w_full()
-                    .p(px(10.))
+                    .p(px(SPACE_WELL))
                     .rounded(px(8.))
                     .bg(rgb(p.bg_soft))
-                    .gap(px(6.))
+                    .gap(px(SPACE_GROUP))
                     .child(
                         h_flex()
                             .w_full()
@@ -571,14 +569,14 @@ fn render_updates_card(
             card = card.child(
                 h_flex()
                     .w_full()
-                    .p(px(10.))
+                    .p(px(SPACE_WELL))
                     .rounded(px(8.))
                     .bg(rgb(p.ok_soft))
                     .border_1()
                     .border_color(rgb(p.ok_border))
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(px(SPACE_2))
                     .flex_wrap()
                     .child(
                         div()
@@ -623,7 +621,7 @@ fn auto_chip(
     let el = div()
         .id(id.into())
         .h(px(26.))
-        .px(px(10.))
+        .px(px(SPACE_3))
         .rounded_full()
         .border_1()
         .border_color(rgb(if active { pal().indigo_border } else { pal().border }))
@@ -670,6 +668,9 @@ fn auto_chip(
 fn auto_row_label(text: &'static str) -> Div {
     div()
         .w(px(62.))
+        .h(px(26.))
+        .flex()
+        .items_center()
         .flex_shrink_0()
         .text_size(px(FONT_CAPTION))
         .font_weight(FontWeight::SEMIBOLD)
@@ -716,12 +717,12 @@ fn cfg_stepper(
     h_flex()
         .w(px(214.))
         .h(px(32.))
-        .px(px(10.))
+        .px(px(SPACE_3))
         .rounded(px(8.))
         .bg(rgb(pal().bg_soft))
         .items_center()
         .justify_between()
-        .gap(px(8.))
+        .gap(px(SPACE_2))
         .child(
             div()
                 .min_w_0()
@@ -733,7 +734,7 @@ fn cfg_stepper(
         .child(
             h_flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(SPACE_2))
                 .flex_shrink_0()
                 .child(step_btn(
                     SharedString::from(format!("{id}-dec")),
@@ -827,12 +828,12 @@ fn render_auto_organize_card(
         .w_full()
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(SPACE_3))
         .flex_wrap()
         .child(
             h_flex()
                 .items_center()
-                .gap(px(7.))
+                .gap(px(SPACE_2))
                 .flex_wrap()
                 .child(
                     div()
@@ -856,7 +857,7 @@ fn render_auto_organize_card(
                 })),
         );
 
-    let mut card = card_surface().p(px(12.)).gap(px(9.)).child(header);
+    let mut card = card_surface().gap(px(SPACE_SECTION)).child(header);
 
     // ---- Quota / auth pause banner ----------------------------------------------------
     if let Some(reason) = cfg
@@ -869,7 +870,7 @@ fn render_auto_organize_card(
             h_flex()
                 .w_full()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(SPACE_3))
                 .child(
                     notice_banner(
                         IconName::TriangleAlert,
@@ -918,7 +919,7 @@ fn render_auto_organize_card(
                 })),
         );
 
-    let mut controls = tonal_well().bg(rgb(pal().bg_soft)).p(px(11.)).gap(px(9.));
+    let mut controls = tonal_well().bg(rgb(pal().bg_soft)).gap(px(SPACE_WELL));
 
     if use_builtin_ui {
         if resolved_builtin.is_none() {
@@ -927,7 +928,7 @@ fn render_auto_organize_card(
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .gap(px(10.))
+                    .gap(px(SPACE_3))
                     .flex_wrap()
                     .child(
                         notice_banner(
@@ -1007,7 +1008,7 @@ fn render_auto_organize_card(
                 .flex_1()
                 .min_w_0()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(SPACE_2))
                 .flex_wrap()
                 .child(auto_chip(
                     "st-auto-ai-default",
@@ -1042,7 +1043,7 @@ fn render_auto_organize_card(
                 let chip = div()
                     .id(SharedString::from(format!("st-auto-ai-{}", item.id)))
                     .h(px(26.))
-                    .px(px(10.))
+                    .px(px(SPACE_3))
                     .rounded_full()
                     .border_1()
                     .border_color(rgb(if is_active {
@@ -1072,7 +1073,7 @@ fn render_auto_organize_card(
                     })
                     .flex()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(SPACE_INLINE))
                     .whitespace_nowrap()
                     .flex_shrink_0()
                     .child(status_dot(dot_color))
@@ -1102,14 +1103,14 @@ fn render_auto_organize_card(
                 h_flex()
                     .w_full()
                     .items_start()
-                    .gap(px(8.))
-                    .child(auto_row_label("内置模型").mt(px(5.)))
+                    .gap(px(SPACE_2))
+                    .child(auto_row_label("内置模型"))
                     .child(profile_row),
             );
         }
         controls = controls.child(scope_control);
     } else {
-        let mut agent_row = h_flex().flex_1().min_w_0().items_center().gap(px(6.)).flex_wrap();
+        let mut agent_row = h_flex().flex_1().min_w_0().items_center().gap(px(SPACE_2)).flex_wrap();
         agent_row = agent_row.child(auto_chip(
             "st-auto-agent-auto",
             "自动选可用",
@@ -1137,7 +1138,7 @@ fn render_auto_organize_card(
         }
 
         let cur_model = cfg.model.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let mut model_row = h_flex().flex_1().min_w_0().items_center().gap(px(6.)).flex_wrap();
+        let mut model_row = h_flex().flex_1().min_w_0().items_center().gap(px(SPACE_2)).flex_wrap();
         model_row = model_row.child(auto_chip(
             "st-auto-model-default",
             "默认高质量",
@@ -1179,12 +1180,12 @@ fn render_auto_organize_card(
         let effort_scope_row = h_flex()
             .w_full()
             .items_center()
-            .gap(px(22.))
+            .gap(px(SPACE_6))
             .flex_wrap()
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(SPACE_2))
                     .child(auto_row_label("思考强度"))
                     .child(
                         TabBar::new("st-auto-effort-tabs")
@@ -1210,16 +1211,16 @@ fn render_auto_organize_card(
                 h_flex()
                     .w_full()
                     .items_start()
-                    .gap(px(8.))
-                    .child(auto_row_label("后台 Agent").mt(px(5.)))
+                    .gap(px(SPACE_2))
+                    .child(auto_row_label("后台 Agent"))
                     .child(agent_row),
             )
             .child(
                 h_flex()
                     .w_full()
                     .items_start()
-                    .gap(px(8.))
-                    .child(auto_row_label("模型").mt(px(5.)))
+                    .gap(px(SPACE_2))
+                    .child(auto_row_label("模型"))
                     .child(model_row),
             )
             .child(effort_scope_row);
@@ -1236,13 +1237,13 @@ fn render_auto_organize_card(
     let adv_trigger = div()
         .id("st-auto-adv-toggle")
         .w_full()
+        .h(px(28.))
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(10.))
-        .px(px(4.))
-        .py(px(5.))
+        .gap(px(SPACE_3))
+        .px(px(SPACE_2))
         .rounded(px(8.))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(pal().bg_hover)))
@@ -1253,7 +1254,7 @@ fn render_auto_organize_card(
         .child(
             h_flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(SPACE_2))
                 .child(
                     Icon::new(if adv_open {
                         IconName::ChevronDown
@@ -1283,8 +1284,8 @@ fn render_auto_organize_card(
     let ratio = usage_ratio(usage);
     let adv_content = v_flex()
         .w_full()
-        .pt(px(6.))
-        .gap(px(9.))
+        .pt(px(SPACE_2))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .w_full()
@@ -1370,7 +1371,7 @@ fn render_auto_organize_card(
         )
         .child(
             v_flex()
-                .gap(px(5.))
+                .gap(px(SPACE_1))
                 .child(
                     h_flex()
                         .items_center()
@@ -1417,11 +1418,11 @@ fn render_auto_organize_card(
 
     // ---- Recent runs ------------------------------------------------------------------
     let runs: Vec<_> = app.snapshot.recent_organize_runs.iter().take(5).collect();
-    let mut runs_col = v_flex().w_full().gap(px(4.));
+    let mut runs_col = v_flex().w_full().gap(px(SPACE_GROUP));
     runs_col = runs_col.child(
         h_flex()
             .items_baseline()
-            .gap(px(7.))
+            .gap(px(SPACE_2))
             .child(
                 div()
                     .text_size(px(FONT_UI_SM))
@@ -1440,8 +1441,8 @@ fn render_auto_organize_card(
     if runs.is_empty() {
         runs_col = runs_col.child(
             div()
-                .px(px(10.))
-                .py(px(8.))
+                .px(px(SPACE_3))
+                .py(px(SPACE_2))
                 .rounded(px(8.))
                 .bg(rgb(pal().bg_soft))
                 .text_size(px(FONT_CAPTION))
@@ -1523,12 +1524,12 @@ fn render_auto_organize_card(
             h_flex()
                 .w_full()
                 .min_h(px(36.))
-                .py(px(6.))
-                .px(px(10.))
+                .px(px(SPACE_3))
+                .py(px(SPACE_2))
                 .rounded(px(8.))
                 .bg(rgb(pal().bg_soft))
                 .items_center()
-                .gap(px(10.))
+                .gap(px(SPACE_3))
                 .child(
                     div()
                         .w(px(78.))
@@ -1603,7 +1604,7 @@ fn render_auto_organize_card(
             .w_full()
             .items_center()
             .justify_between()
-            .gap(px(10.))
+            .gap(px(SPACE_3))
             .flex_wrap()
             .child(
                 div()
@@ -1653,18 +1654,17 @@ fn render_adapters_card(
     }
     detected_agents.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.display_name.cmp(&b.0.display_name)));
 
-    let mut grid = v_flex().gap(px(8.));
+    let mut grid = v_flex().gap(px(SPACE_WELL));
     if detected_agents.is_empty() {
         grid = grid.child(
             div()
-                .px(px(8.))
-                .py(px(10.))
+                .p(px(SPACE_2))
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(pal().ink_muted))
                 .child("暂未检测到本机已安装的 Agent 会话目录。"),
         );
     } else {
-        let mut row = h_flex().w_full().gap(px(8.));
+        let mut row = h_flex().w_full().gap(px(SPACE_WELL));
         for (idx, (ag, sess_cnt)) in detected_agents.iter().enumerate() {
             let stats = app.snapshot.sources.iter().find(|s| s.source == ag.agent);
             let ev_cnt = stats.map(|s| s.event_count).unwrap_or(0);
@@ -1673,21 +1673,20 @@ fn render_adapters_card(
             let cell = tonal_well()
                 .flex_1()
                 .min_w(px(180.))
-                .p(px(8.))
                 .child(
                     h_flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .child(
                             v_flex()
                                 .min_w_0()
                                 .flex_1()
-                                .gap(px(3.))
+                                .gap(px(SPACE_1))
                                 .child(
                                     h_flex()
                                         .items_center()
-                                        .gap(px(6.))
+                                        .gap(px(SPACE_2))
                                         .child(status_dot(pal().ok_dot))
                                         .child(
                                             div()
@@ -1726,7 +1725,7 @@ fn render_adapters_card(
             row = row.child(cell);
             if (idx + 1) % cols == 0 || idx + 1 == detected_agents.len() {
                 grid = grid.child(row);
-                row = h_flex().w_full().gap(px(8.));
+                row = h_flex().w_full().gap(px(SPACE_WELL));
             }
         }
     }
@@ -1744,9 +1743,9 @@ fn render_adapters_card(
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(5.))
-            .px(px(6.))
-            .py(px(4.))
+            .gap(px(SPACE_INLINE))
+            .px(px(SPACE_2))
+            .py(px(SPACE_1))
             .rounded(px(6.))
             .cursor_pointer()
             .hover(|s| s.bg(rgb(pal().bg_hover)))
@@ -1776,8 +1775,8 @@ fn render_adapters_card(
             .child(trigger)
             .content(
                 div()
-                    .px(px(8.))
-                    .py(px(6.))
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
                     .rounded(px(8.))
                     .bg(rgb(pal().bg_soft))
                     .text_size(px(FONT_CAPTION))
@@ -1787,13 +1786,12 @@ fn render_adapters_card(
     });
 
     card_surface()
-        .p(px(11.))
-        .gap(px(8.))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
+                .gap(px(SPACE_3))
                 .flex_wrap()
                 .child(
                     div()
@@ -1805,7 +1803,7 @@ fn render_adapters_card(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(px(SPACE_2))
                         .child(
                             Switch::new("st-watch-switch")
                                 .checked(app.snapshot.config.watch_enabled)
@@ -1831,24 +1829,24 @@ fn render_custom_source_card(
     app: &MemoryRecallApp,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    let mut existing = v_flex().gap(px(6.));
+    let mut existing = v_flex().gap(px(SPACE_2));
     for rs in &app.snapshot.registered_sources {
         let rid = rs.id.clone();
         existing = existing.child(
             h_flex()
-                .px(px(10.))
-                .py(px(6.))
+                .px(px(SPACE_3))
+                .py(px(SPACE_2))
                 .rounded(px(8.))
                 .bg(rgb(pal().bg_soft))
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(px(SPACE_2))
                 .child(
                     h_flex()
                         .min_w_0()
                         .flex_1()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .child(pill(rs.name.clone(), PillTone::Accent))
                         .child(
                             div()
@@ -1863,7 +1861,7 @@ fn render_custom_source_card(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .flex_shrink_0()
                         .child(
                             div()
@@ -1888,8 +1886,7 @@ fn render_custom_source_card(
     }
 
     card_surface()
-        .p(px(11.))
-        .gap(px(7.))
+        .gap(px(SPACE_WELL))
         .child(
             div()
                 .text_size(px(FONT_CARD_TITLE))
@@ -1939,8 +1936,7 @@ fn render_privacy_card(
     card_surface()
         .flex_1()
         .min_w(px(260.))
-        .p(px(11.))
-        .gap(px(9.))
+        .gap(px(SPACE_WELL))
         .child(
             div()
                 .text_size(px(FONT_CARD_TITLE))
@@ -1952,11 +1948,11 @@ fn render_privacy_card(
             h_flex()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
+                .gap(px(SPACE_3))
                 .child(
                     v_flex()
                         .min_w_0()
-                        .gap(px(2.))
+                        .gap(px(SPACE_1))
                         .child(
                             div()
                                 .text_size(px(FONT_UI_SM))
@@ -1984,8 +1980,8 @@ fn render_privacy_card(
             h_flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
-                .pt(px(6.))
+                .gap(px(SPACE_2))
+                .pt(px(SPACE_WELL))
                 .border_t_1()
                 .border_color(rgb(pal().border_soft))
                 .child(
@@ -2008,8 +2004,7 @@ fn render_backup_card(
     card_surface()
         .flex_1()
         .min_w(px(260.))
-        .p(px(11.))
-        .gap(px(7.))
+        .gap(px(SPACE_GROUP))
         .child(
             div()
                 .text_size(px(FONT_CARD_TITLE))
@@ -2026,8 +2021,8 @@ fn render_backup_card(
         )
         .child(
             div()
-                .px(px(9.))
-                .py(px(5.))
+                .px(px(SPACE_3))
+                .py(px(SPACE_2))
                 .rounded(px(6.))
                 .bg(rgb(pal().bg_well))
                 .font_family(MONO_FONT)
@@ -2081,15 +2076,14 @@ fn render_uninstall_section(
     let trigger = div()
         .id("st-uninstall-toggle")
         .w_full()
-        .px(px(14.))
-        .py(px(12.))
+        .p(px(SPACE_CARD))
         .when(open, |el| el.rounded_t(px(11.)))
         .when(!open, |el| el.rounded(px(11.)))
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(12.))
+        .gap(px(SPACE_3))
         .cursor_pointer()
         .hover(|s| s.bg(rgb(pal().bg_hover)))
         .on_click(cx.listener(|this, _, _, cx| {
@@ -2103,7 +2097,7 @@ fn render_uninstall_section(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .gap(px(2.))
+                .gap(px(SPACE_1))
                 .child(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
@@ -2130,7 +2124,7 @@ fn render_uninstall_section(
         );
 
     // Row 1: Agent integrations (clickable to expand exact MCP/Skill/Hook paths)
-    let mut agent_chips = h_flex().items_center().gap(px(5.)).flex_wrap();
+    let mut agent_chips = h_flex().items_center().gap(px(SPACE_1)).flex_wrap();
     if let Some(p) = plan {
         for ag in &p.agents {
             agent_chips = agent_chips.child(agent_chip(&ag.agent));
@@ -2143,13 +2137,13 @@ fn render_uninstall_section(
             div()
                 .id("uninst-agents-toggle")
                 .w_full()
-                .px(px(14.))
-                .py(px(10.))
+                .px(px(SPACE_CARD))
+                .py(px(SPACE_WELL))
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
+                .gap(px(SPACE_3))
                 .flex_wrap()
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(pal().bg_soft)))
@@ -2163,7 +2157,7 @@ fn render_uninstall_section(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(px(SPACE_2))
                         .flex_shrink_0()
                         .child(
                             Icon::new(if app.uninstall_agents_expanded {
@@ -2189,16 +2183,16 @@ fn render_uninstall_section(
             if let Some(p) = plan {
                 let mut detail_rows = v_flex()
                     .w_full()
-                    .px(px(14.))
-                    .pl(px(34.))
-                    .py(px(9.))
+                    .px(px(SPACE_CARD))
+                    .pl(px(36.))
+                    .py(px(SPACE_WELL))
                     .bg(rgb(pal().bg_soft))
                     .border_t_1()
                     .border_color(rgb(pal().border_soft))
-                    .gap(px(8.));
+                    .gap(px(SPACE_GROUP));
 
                 for ag in &p.agents {
-                    let mut paths_col = v_flex().gap(px(3.));
+                    let mut paths_col = v_flex().gap(px(SPACE_1));
                     for (kind, path_opt) in [
                         ("MCP", ag.mcp_config_path.as_deref()),
                         ("Skill", ag.skill_path.as_deref()),
@@ -2268,15 +2262,15 @@ fn render_uninstall_section(
         agents_block = agents_block.child(
             h_flex()
                 .w_full()
-                .px(px(14.))
-                .py(px(10.))
+                .px(px(SPACE_CARD))
+                .py(px(SPACE_WELL))
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(px(SPACE_3))
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .child(Icon::new(IconName::Plug).small().text_color(rgb(pal().ink_muted)))
                         .child(
                             div()
@@ -2303,7 +2297,7 @@ fn render_uninstall_section(
             .child("未检测到")
             .into_any_element()
     } else {
-        let mut col = v_flex().flex_1().min_w_0().items_end().gap(px(2.));
+        let mut col = v_flex().flex_1().min_w_0().items_end().gap(px(SPACE_1));
         for p in cli_paths {
             col = col.child(
                 div()
@@ -2321,17 +2315,17 @@ fn render_uninstall_section(
     };
     let cli_row = h_flex()
         .w_full()
-        .px(px(14.))
-        .py(px(10.))
+        .px(px(SPACE_CARD))
+        .py(px(SPACE_WELL))
         .border_b_1()
         .border_color(rgb(pal().border_soft))
         .items_center()
         .justify_between()
-        .gap(px(12.))
+        .gap(px(SPACE_3))
         .child(
             h_flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(px(SPACE_2))
                 .flex_shrink_0()
                 .child(Icon::new(IconName::Terminal).small().text_color(rgb(pal().ink_2)))
                 .child(
@@ -2346,17 +2340,17 @@ fn render_uninstall_section(
     // Row 3: Background watch status
     let watch_row = h_flex()
         .w_full()
-        .px(px(14.))
-        .py(px(10.))
+        .px(px(SPACE_CARD))
+        .py(px(SPACE_WELL))
         .border_b_1()
         .border_color(rgb(pal().border_soft))
         .items_center()
         .justify_between()
-        .gap(px(12.))
+        .gap(px(SPACE_3))
         .child(
             h_flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(px(SPACE_2))
                 .flex_shrink_0()
                 .child(Icon::new(IconName::Activity).small().text_color(rgb(pal().ink_2)))
                 .child(
@@ -2381,13 +2375,13 @@ fn render_uninstall_section(
     // Checkbox row (unchecked by default)
     let purge_row = h_flex()
         .w_full()
-        .px(px(14.))
-        .py(px(10.))
+        .px(px(SPACE_CARD))
+        .py(px(SPACE_WELL))
         .border_b_1()
         .border_color(rgb(pal().border_soft))
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(SPACE_3))
         .flex_wrap()
         .child(
             Checkbox::new("uninst-purge-chk")
@@ -2424,13 +2418,13 @@ fn render_uninstall_section(
 
     let footer = h_flex()
         .w_full()
-        .px(px(14.))
-        .py(px(11.))
+        .px(px(SPACE_CARD))
+        .py(px(SPACE_WELL))
         .rounded_b(px(11.))
         .bg(rgb(pal().bg_soft))
         .items_center()
         .justify_between()
-        .gap(px(12.))
+        .gap(px(SPACE_3))
         .flex_wrap()
         .child(
             div()
@@ -2470,8 +2464,8 @@ fn render_uninstall_section(
     if let Some(ref hint) = app.uninstall_completed_hint {
         content = content.child(
             div()
-                .px(px(14.))
-                .pt(px(10.))
+                .px(px(SPACE_CARD))
+                .pt(px(SPACE_WELL))
                 .child(notice_banner(IconName::CircleCheck, PillTone::Ok, hint.clone())),
         );
     }

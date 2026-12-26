@@ -26,7 +26,9 @@ use crate::theme::{
     action_btn, agent_chip, agent_short_name, card_surface, code_well, ease_out_expo,
     empty_state_card, is_dark_mode, memory_kind_label, memory_kind_tone, mono_pill, pal, pill,
     pill_with_icon, spinner_action_btn, status_dot, tonal_well, BtnKind, PillTone, FONT_BODY,
-    FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
+    FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2,
+    SPACE_3, SPACE_CARD, SPACE_GROUP, SPACE_INLINE, SPACE_PAGE, SPACE_PAGE_COMPACT, SPACE_SECTION,
+    SPACE_WELL,
 };
 use crate::views::cache_strata_canvas::{
     render_cache_strata_canvas, StrataCanvasData, STRATA_STAGE_H,
@@ -55,8 +57,8 @@ pub fn render_project_view(
 
     let all_scope_seg = div()
         .id("cache-scope-all")
-        .h(px(27.))
-        .px(px(10.))
+        .h(px(24.))
+        .px(px(SPACE_3))
         .rounded(px(7.))
         .bg(if all_active {
             rgb(pal().bg_card).into()
@@ -72,7 +74,7 @@ pub fn render_project_view(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(5.))
+        .gap(px(SPACE_INLINE))
         .cursor_pointer()
         .flex_shrink_0()
         .hover(move |s| {
@@ -114,8 +116,8 @@ pub fn render_project_view(
 
     let single_proj_seg = div()
         .id("btn-project-picker")
-        .h(px(27.))
-        .px(px(10.))
+        .h(px(24.))
+        .px(px(SPACE_3))
         .rounded(px(7.))
         .bg(if single_active {
             rgb(pal().bg_card).into()
@@ -131,7 +133,7 @@ pub fn render_project_view(
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(5.))
+        .gap(px(SPACE_INLINE))
         .cursor_pointer()
         .flex_shrink_0()
         .hover(move |s| {
@@ -193,14 +195,13 @@ pub fn render_project_view(
         );
 
     let scope_segment = h_flex()
-        .h(px(33.))
-        .p(px(2.5))
+        .p(px(SPACE_1))
         .rounded(px(9.))
         .bg(rgb(pal().bg_well))
         .border_1()
         .border_color(rgb(pal().border_soft))
         .items_center()
-        .gap(px(2.))
+        .gap(px(SPACE_1))
         .flex_shrink_0()
         .child(all_scope_seg)
         .child(single_proj_seg);
@@ -209,7 +210,7 @@ pub fn render_project_view(
         .flex_1()
         .min_w_0()
         .items_center()
-        .gap(px(10.))
+        .gap(px(SPACE_3))
         .child(scope_segment);
 
     if !is_all_scope && !proj_path.is_empty() && !compact {
@@ -228,7 +229,7 @@ pub fn render_project_view(
     let right_actions = h_flex()
         .flex_shrink_0()
         .items_center()
-        .gap(px(6.))
+        .gap(px(SPACE_2))
         .child(action_btn(
             "cache-hdr-handoff",
             "交接记录",
@@ -281,18 +282,19 @@ pub fn render_project_view(
             }),
         ));
 
+    let page_pad = if compact { SPACE_PAGE_COMPACT } else { SPACE_PAGE };
     let header = h_flex()
         .w_full()
         .h(px(56.))
         .flex_shrink_0()
-        .px(px(18.))
+        .px(px(page_pad))
         .rounded_t(px(11.))
         .bg(rgb(pal().bg_soft))
         .border_b_1()
         .border_color(rgb(pal().border))
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(SPACE_3))
         .child(left_group)
         .child(right_actions);
 
@@ -316,7 +318,7 @@ pub fn render_project_view(
             .with_animation(
                 SharedString::from(format!("cache-drill-enter-{}", app.cache_drill_gen)),
                 Animation::new(Duration::from_millis(170)).with_easing(ease_out_expo),
-                |el, delta| el.opacity(0.64 + 0.36 * delta).mt(px((1.0 - delta) * 6.0)),
+                |el, delta| el.opacity(0.64 + 0.36 * delta).mt(px((1.0 - delta) * 8.0)),
             )
             .into_any_element()
     } else {
@@ -334,10 +336,7 @@ pub fn render_project_view(
                 .id("project-scroll")
                 .flex_1()
                 .min_h_0()
-                .px(px(18.))
-                .py(px(14.))
-                .pb(px(24.))
-                .gap(px(12.))
+                .p(px(page_pad))
                 .overflow_y_scrollbar()
                 .child(animated_body),
         )
@@ -423,20 +422,20 @@ fn render_ambient_auto_banner(
     Some(
         h_flex()
             .w_full()
-            .px(px(12.))
-            .py(px(7.))
+            .px(px(SPACE_3))
+            .py(px(SPACE_2))
             .rounded(px(9.))
             .bg(rgb(pal().indigo_wash))
             .border_1()
             .border_color(rgb(pal().indigo_border))
             .items_center()
             .justify_between()
-            .gap(px(10.))
+            .gap(px(SPACE_3))
             .child(
                 h_flex()
                     .min_w_0()
                     .items_center()
-                    .gap(px(7.))
+                    .gap(px(SPACE_2))
                     .child(status_dot(pal().indigo))
                     .child(
                         div()
@@ -648,7 +647,7 @@ fn render_strata_landing(
 
     let mut right_cards = v_flex()
         .w_full()
-        .gap(px(11.))
+        .gap(px(SPACE_SECTION))
         .child(card_l0)
         .child(card_l1)
         .child(card_l2);
@@ -659,7 +658,7 @@ fn render_strata_landing(
     let stage_row = if compact {
         v_flex()
             .w_full()
-            .gap(px(12.))
+            .gap(px(SPACE_SECTION))
             .child(left_canvas)
             .child(right_cards)
             .into_any_element()
@@ -667,7 +666,7 @@ fn render_strata_landing(
         h_flex()
             .w_full()
             .items_stretch()
-            .gap(px(14.))
+            .gap(px(SPACE_SECTION))
             .child(div().flex_basis(relative(0.54)).min_w_0().child(left_canvas))
             .child(div().flex_basis(relative(0.46)).min_w_0().child(right_cards))
             .into_any_element()
@@ -686,19 +685,19 @@ fn render_strata_landing(
     };
     let funnel_search_bar = card_surface()
         .w_full()
-        .px(px(14.))
-        .py(px(10.))
+        .px(px(SPACE_CARD))
+        .py(px(SPACE_3))
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(12.))
+                .gap(px(SPACE_3))
                 .flex_wrap()
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(px(SPACE_2))
                         .flex_wrap()
                         .child(render_funnel_pill(
                             "funnel-jump-l2",
@@ -737,7 +736,7 @@ fn render_strata_landing(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(px(SPACE_2))
                         .flex_shrink_0()
                         .child(
                             div().w(px(if compact { 188. } else { 236. })).child(
@@ -797,17 +796,23 @@ fn render_strata_landing(
         ),
     };
 
-    let mut root = v_flex().w_full().max_w(px(1180.)).mx_auto().gap(px(12.));
+    let mut root = v_flex()
+        .w_full()
+        .max_w(px(1180.))
+        .mx_auto()
+        .gap(px(SPACE_SECTION));
     if let Some(strip) = render_ambient_auto_banner(app, cx) {
         root = root.child(strip);
     }
-    root = root
+    let stage_group = v_flex()
+        .w_full()
+        .gap(px(SPACE_GROUP))
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(px(SPACE_2))
                 .flex_wrap()
                 .child(
                     div()
@@ -817,7 +822,9 @@ fn render_strata_landing(
                 )
                 .when_some(remind_pill, |el, p_el| el.child(p_el)),
         )
-        .child(stage_row)
+        .child(stage_row);
+    root = root
+        .child(stage_group)
         .child(funnel_search_bar)
         .child(render_cache_snapshot_deck(
             app,
@@ -865,20 +872,19 @@ fn render_cache_snapshot_deck(
             let mut card = card_surface()
                 .flex_1()
                 .min_w_0()
-                .p(px(14.))
-                .gap(px(10.))
+                .gap(px(SPACE_WELL))
                 .child(
                     h_flex()
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .flex_wrap()
                         .child(
                             h_flex()
                                 .min_w_0()
                                 .items_center()
-                                .gap(px(7.))
+                                .gap(px(SPACE_2))
                                 .child(status_dot(p.indigo))
                                 .child(
                                     div()
@@ -909,11 +915,10 @@ fn render_cache_snapshot_deck(
                 let mut body = v_flex()
                     .w_full()
                     .flex_1()
-                    .px(px(11.))
-                    .py(px(9.))
+                    .p(px(SPACE_WELL))
                     .rounded(px(8.))
                     .bg(rgb(p.bg_soft))
-                    .gap(px(5.));
+                    .gap(px(SPACE_1));
                 for line in brief_lines {
                     body = body.child(
                         div()
@@ -936,13 +941,12 @@ fn render_cache_snapshot_deck(
                     v_flex()
                         .w_full()
                         .flex_1()
-                        .px(px(12.))
-                        .py(px(16.))
+                        .p(px(SPACE_WELL))
                         .rounded(px(8.))
                         .bg(rgb(p.bg_soft))
                         .items_start()
                         .justify_center()
-                        .gap(px(8.))
+                        .gap(px(SPACE_GROUP))
                         .child(
                             div()
                                 .text_size(px(FONT_UI_SM))
@@ -1003,13 +1007,12 @@ fn render_cache_snapshot_deck(
                     .then_with(|| a.0.cmp(&b.0))
             });
 
-            let mut list = v_flex().w_full().flex_1().gap(px(6.));
+            let mut list = v_flex().w_full().flex_1().gap(px(SPACE_2));
             if ranked.is_empty() {
                 list = list.child(
                     v_flex()
                         .w_full()
-                        .px(px(12.))
-                        .py(px(18.))
+                        .p(px(SPACE_WELL))
                         .rounded(px(8.))
                         .bg(rgb(p.bg_soft))
                         .child(
@@ -1033,15 +1036,15 @@ fn render_cache_snapshot_deck(
                         div()
                             .id(SharedString::from(format!("deck-proj-row-{idx}")))
                             .w_full()
-                            .px(px(10.))
-                            .py(px(7.))
+                            .px(px(SPACE_3))
+                            .py(px(SPACE_2))
                             .rounded(px(8.))
                             .bg(rgb(p.bg_soft))
                             .flex()
                             .flex_row()
                             .items_center()
                             .justify_between()
-                            .gap(px(8.))
+                            .gap(px(SPACE_2))
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(pal().bg_hover)))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1082,20 +1085,19 @@ fn render_cache_snapshot_deck(
             card_surface()
                 .flex_1()
                 .min_w_0()
-                .p(px(14.))
-                .gap(px(10.))
+                .gap(px(SPACE_WELL))
                 .child(
                     h_flex()
                         .w_full()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .flex_wrap()
                         .child(
                             h_flex()
                                 .min_w_0()
                                 .items_center()
-                                .gap(px(7.))
+                                .gap(px(SPACE_2))
                                 .child(status_dot(p.indigo))
                                 .child(
                                     div()
@@ -1125,7 +1127,7 @@ fn render_cache_snapshot_deck(
     let mut sorted_l1: Vec<&MemoryRecord> = l1_recs.to_vec();
     sorted_l1.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
 
-    let mut l1_list = v_flex().w_full().flex_1().gap(px(6.));
+    let mut l1_list = v_flex().w_full().flex_1().gap(px(SPACE_2));
     if !sorted_l1.is_empty() {
         for (idx, m) in sorted_l1.into_iter().take(4).enumerate() {
             let right_tag: AnyElement = if let Some(ref src) = m
@@ -1144,15 +1146,15 @@ fn render_cache_snapshot_deck(
                 div()
                     .id(SharedString::from(format!("deck-l1-row-{idx}")))
                     .w_full()
-                    .px(px(10.))
-                    .py(px(7.))
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
                     .rounded(px(8.))
                     .bg(rgb(p.bg_soft))
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(px(SPACE_2))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(pal().bg_hover)))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1164,7 +1166,7 @@ fn render_cache_snapshot_deck(
                             .min_w_0()
                             .flex_1()
                             .items_center()
-                            .gap(px(7.))
+                            .gap(px(SPACE_2))
                             .child(pill(memory_kind_label(&m.kind), memory_kind_tone(&m.kind)))
                             .child(
                                 div()
@@ -1194,15 +1196,15 @@ fn render_cache_snapshot_deck(
                 div()
                     .id(SharedString::from(format!("deck-l1-native-{idx}")))
                     .w_full()
-                    .px(px(10.))
-                    .py(px(7.))
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
                     .rounded(px(8.))
                     .bg(rgb(p.bg_soft))
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(px(SPACE_2))
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(pal().bg_hover)))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1214,7 +1216,7 @@ fn render_cache_snapshot_deck(
                             .min_w_0()
                             .flex_1()
                             .items_center()
-                            .gap(px(7.))
+                            .gap(px(SPACE_2))
                             .child(pill(native_kind_label(&n.kind), native_kind_tone(&n.kind)))
                             .child(
                                 div()
@@ -1235,13 +1237,12 @@ fn render_cache_snapshot_deck(
             v_flex()
                 .w_full()
                 .flex_1()
-                .px(px(12.))
-                .py(px(16.))
+                .p(px(SPACE_WELL))
                 .rounded(px(8.))
                 .bg(rgb(p.bg_soft))
                 .items_start()
                 .justify_center()
-                .gap(px(8.))
+                .gap(px(SPACE_GROUP))
                 .child(
                     div()
                         .text_size(px(FONT_UI_SM))
@@ -1265,20 +1266,19 @@ fn render_cache_snapshot_deck(
     let right_card = card_surface()
         .flex_1()
         .min_w_0()
-        .p(px(14.))
-        .gap(px(10.))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(px(SPACE_2))
                 .flex_wrap()
                 .child(
                     h_flex()
                         .min_w_0()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(px(SPACE_2))
                         .child(status_dot(p.teal))
                         .child(
                             div()
@@ -1307,7 +1307,7 @@ fn render_cache_snapshot_deck(
     if compact {
         v_flex()
             .w_full()
-            .gap(px(12.))
+            .gap(px(SPACE_SECTION))
             .child(left_card)
             .child(right_card)
             .into_any_element()
@@ -1315,7 +1315,7 @@ fn render_cache_snapshot_deck(
         h_flex()
             .w_full()
             .items_stretch()
-            .gap(px(12.))
+            .gap(px(SPACE_SECTION))
             .child(left_card)
             .child(right_card)
             .into_any_element()
@@ -1331,12 +1331,12 @@ fn render_funnel_pill(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .h(px(24.))
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(5.))
-        .px(px(8.))
-        .py(px(3.5))
+        .gap(px(SPACE_INLINE))
+        .px(px(SPACE_2))
         .rounded(px(7.))
         .bg(rgb(pal().bg_soft))
         .border_1()
@@ -1373,10 +1373,10 @@ fn render_l0_health_badge(tokens: usize, budget: usize) -> impl IntoElement {
         _ => pal().dot_idle,
     };
     h_flex()
+        .h(px(24.))
         .items_center()
-        .gap(px(5.))
-        .px(px(9.))
-        .py(px(3.))
+        .gap(px(SPACE_INLINE))
+        .px(px(SPACE_2))
         .rounded_full()
         .bg(rgb(bg))
         .border_1()
@@ -1409,7 +1409,7 @@ fn render_inline_stacked_bar(segments: &[(f32, u32)], dark: bool) -> impl IntoEl
         .rounded_full()
         .bg(track_col)
         .overflow_hidden()
-        .gap(px(1.5))
+        .gap(px(0.))
         .flex_shrink_0();
 
     if !active.is_empty() {
@@ -1468,8 +1468,7 @@ fn render_tier_metric_card(
     let mut card = div()
         .id(id)
         .w_full()
-        .px(px(14.))
-        .py(px(13.))
+        .p(px(SPACE_CARD))
         .rounded(px(12.))
         .bg(rgb(if is_hovered { tint_bg } else { pal().bg_card }))
         .border_1()
@@ -1482,7 +1481,7 @@ fn render_tier_metric_card(
         .flex()
         .flex_col()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(SPACE_GROUP))
         .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
             if *is_over {
                 this.set_cache_hover_tier(Some(tier), cx);
@@ -1512,13 +1511,13 @@ fn render_tier_metric_card(
                     h_flex()
                         .min_w_0()
                         .items_center()
-                        .gap(px(7.))
+                        .gap(px(SPACE_2))
                         .child(
                             h_flex()
+                                .h(px(22.))
                                 .items_center()
-                                .gap(px(4.))
-                                .px(px(7.))
-                                .py(px(2.))
+                                .gap(px(SPACE_INLINE))
+                                .px(px(SPACE_2))
                                 .rounded(px(6.))
                                 .bg(rgb(tint_bg))
                                 .border_1()
@@ -1550,8 +1549,10 @@ fn render_tier_metric_card(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .px(px(7.))
-                        .py(px(2.))
+                        .h(px(22.))
+                        .flex()
+                        .items_center()
+                        .px(px(SPACE_2))
                         .rounded_full()
                         .bg(rgb(pal().bg_well))
                         .font_family(MONO_FONT)
@@ -1566,7 +1567,7 @@ fn render_tier_metric_card(
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
+                .gap(px(SPACE_3))
                 .child(
                     div()
                         .font_family(MONO_FONT)
@@ -1583,8 +1584,8 @@ fn render_tier_metric_card(
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
-                .pt(px(6.))
+                .gap(px(SPACE_2))
+                .pt(px(SPACE_GROUP))
                 .border_t_1()
                 .border_color(rgb(if is_hovered {
                     tint_border
@@ -1639,7 +1640,7 @@ fn render_drill_breadcrumb(
         .w_full()
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(SPACE_3))
         .flex_wrap()
         .child(
             h_flex()
@@ -1767,19 +1768,18 @@ fn render_l0_drill_view(
 
     // Context Footprint Guard Card
     let meter_card = card_surface()
-        .p(px(14.))
-        .gap(px(8.))
+        .gap(px(SPACE_GROUP))
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(px(SPACE_2))
                 .flex_wrap()
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .child(
                             div()
                                 .text_size(px(FONT_CARD_TITLE))
@@ -1792,7 +1792,7 @@ fn render_l0_drill_view(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(6.))
+                        .gap(px(SPACE_2))
                         .child(action_btn(
                             "l0-preview-ctx",
                             "预览注入上下文",
@@ -1848,7 +1848,7 @@ fn render_l0_drill_view(
     // Quick project L0 selector chips when viewing AllProjects
     let project_chips: Option<AnyElement> =
         if app.cache_scope == CacheScope::AllProjects && !all_l0_projects.is_empty() {
-            let mut row = h_flex().w_full().items_center().gap(px(6.)).flex_wrap();
+            let mut row = h_flex().w_full().items_center().gap(px(SPACE_2)).flex_wrap();
             row = row.child(
                 div()
                     .text_size(px(FONT_CAPTION))
@@ -1861,8 +1861,10 @@ fn render_l0_drill_view(
                 row = row.child(
                     div()
                         .id(SharedString::from(format!("l0-proj-chip-{idx}")))
-                        .px(px(9.))
-                        .py(px(3.))
+                        .h(px(24.))
+                        .flex()
+                        .items_center()
+                        .px(px(SPACE_3))
                         .rounded_full()
                         .bg(rgb(if is_cur {
                             pal().indigo_soft
@@ -1900,13 +1902,12 @@ fn render_l0_drill_view(
     // Full Project Brief Card (Read / Edit / Empty)
     let brief_card = if app.brief_editing {
         card_surface()
-            .p(px(14.))
-            .gap(px(10.))
+            .gap(px(SPACE_WELL))
             .child(
                 h_flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(px(SPACE_2))
                     .flex_wrap()
                     .child(
                         div()
@@ -1918,7 +1919,7 @@ fn render_l0_drill_view(
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(SPACE_2))
                             .child(action_btn(
                                 "pj-cancel-brief",
                                 "取消",
@@ -1951,7 +1952,7 @@ fn render_l0_drill_view(
                     .child("支持多行要点（技术栈、构建命令与当前推进），保存时自动脱敏常见密钥。"),
             )
     } else if let Some(text) = brief_body {
-        let mut lines_col = v_flex().w_full().gap(px(5.));
+        let mut lines_col = v_flex().w_full().gap(px(SPACE_1));
         for line in text.lines() {
             let trimmed = line.trim();
             if !trimmed.is_empty() {
@@ -1971,18 +1972,17 @@ fn render_l0_drill_view(
             format!("~{} tok", brief_tok.max(1))
         };
         card_surface()
-            .p(px(14.))
-            .gap(px(10.))
+            .gap(px(SPACE_WELL))
             .child(
                 h_flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(px(SPACE_2))
                     .flex_wrap()
                     .child(
                         h_flex()
                             .items_baseline()
-                            .gap(px(8.))
+                            .gap(px(SPACE_2))
                             .child(
                                 div()
                                     .text_size(px(FONT_CARD_TITLE))
@@ -2001,7 +2001,7 @@ fn render_l0_drill_view(
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(4.))
+                            .gap(px(SPACE_1))
                             .flex_wrap()
                             .child(spinner_action_btn(
                                 "pj-brief-agent-update",
@@ -2060,8 +2060,7 @@ fn render_l0_drill_view(
                     .w_full()
                     .min_h(px(88.))
                     .max_h(px(300.))
-                    .px(px(12.))
-                    .py(px(10.))
+                    .p(px(SPACE_WELL))
                     .rounded(px(8.))
                     .bg(rgb(pal().bg_soft))
                     .overflow_y_scrollbar()
@@ -2069,19 +2068,18 @@ fn render_l0_drill_view(
             )
     } else {
         card_surface()
-            .p(px(14.))
-            .gap(px(10.))
+            .gap(px(SPACE_WELL))
             .child(
                 h_flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(10.))
+                    .gap(px(SPACE_3))
                     .flex_wrap()
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w(px(220.))
-                            .gap(px(3.))
+                            .gap(px(SPACE_1))
                             .child(
                                 div()
                                     .text_size(px(FONT_CARD_TITLE))
@@ -2099,7 +2097,7 @@ fn render_l0_drill_view(
                     .child(
                         h_flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(SPACE_2))
                             .flex_wrap()
                             .child(spinner_action_btn(
                                 "pj-brief-copy-prompt",
@@ -2147,7 +2145,7 @@ fn render_l0_drill_view(
         .w_full()
         .max_w(px(1180.))
         .mx_auto()
-        .gap(px(12.))
+        .gap(px(SPACE_SECTION))
         .child(breadcrumb)
         .child(meter_card);
     if let Some(chips) = project_chips {
@@ -2215,15 +2213,17 @@ fn render_l1_drill_view(
         ("native", "原生记忆"),
         ("handoff", "交接记录"),
     ];
-    let mut cat_row = h_flex().items_center().gap(px(5.)).flex_wrap();
+    let mut cat_row = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
     for (key, label) in cats {
         let active = cat == key;
         let k_owned = key.to_string();
         cat_row = cat_row.child(
             div()
                 .id(SharedString::from(format!("l1-cat-{key}")))
-                .px(px(9.))
-                .py(px(3.5))
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .px(px(SPACE_3))
                 .rounded_full()
                 .bg(rgb(if active {
                     pal().teal_soft
@@ -2257,7 +2257,7 @@ fn render_l1_drill_view(
         .w_full()
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(SPACE_3))
         .flex_wrap()
         .child(cat_row)
         .child(
@@ -2274,7 +2274,7 @@ fn render_l1_drill_view(
             ),
         );
 
-    let mut cards_list = v_flex().w_full().gap(px(8.));
+    let mut cards_list = v_flex().w_full().gap(px(SPACE_SECTION));
     if cat != "native" {
         if filtered.is_empty() {
             cards_list = cards_list.child(empty_state_card(
@@ -2301,7 +2301,7 @@ fn render_l1_drill_view(
 
                 let mut meta_row = h_flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(SPACE_2))
                     .flex_wrap()
                     .child(pill(memory_kind_label(&rec.kind), memory_kind_tone(&rec.kind)));
                 if app.cache_scope == CacheScope::AllProjects && !rec.project.is_empty() {
@@ -2322,7 +2322,7 @@ fn render_l1_drill_view(
 
                 let actions = h_flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(SPACE_2))
                     .flex_shrink_0()
                     .child(
                         Switch::new(SharedString::from(format!("l1-auto-{mid}")))
@@ -2356,8 +2356,7 @@ fn render_l1_drill_view(
                     ));
 
                 let mut card = card_surface()
-                    .p(px(12.))
-                    .gap(px(6.))
+                    .gap(px(SPACE_GROUP))
                     .child(
                         h_flex()
                             .w_full()
@@ -2416,7 +2415,7 @@ fn render_l1_drill_view(
         .w_full()
         .max_w(px(1180.))
         .mx_auto()
-        .gap(px(12.))
+        .gap(px(SPACE_SECTION))
         .child(breadcrumb)
         .child(filter_bar);
 
@@ -2481,15 +2480,17 @@ fn render_l2_drill_view(
         ("opencode", "OpenCode"),
         ("zcode", "ZCode"),
     ];
-    let mut ag_row = h_flex().items_center().gap(px(5.)).flex_wrap();
+    let mut ag_row = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
     for (key, label) in agents {
         let active = ag_filter == key;
         let k_owned = key.to_string();
         ag_row = ag_row.child(
             div()
                 .id(SharedString::from(format!("l2-ag-{key}")))
-                .px(px(9.))
-                .py(px(3.5))
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .px(px(SPACE_3))
                 .rounded_full()
                 .bg(rgb(if active {
                     pal().ochre_soft
@@ -2523,7 +2524,7 @@ fn render_l2_drill_view(
         .w_full()
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(SPACE_3))
         .flex_wrap()
         .child(ag_row)
         .child(
@@ -2558,15 +2559,15 @@ fn render_l2_drill_view(
         };
         h_flex()
             .w_full()
-            .px(px(12.))
-            .py(px(8.))
+            .px(px(SPACE_3))
+            .py(px(SPACE_2))
             .rounded(px(9.))
             .bg(rgb(pal().ochre_soft))
             .border_1()
             .border_color(rgb(pal().ochre_border))
             .items_center()
             .justify_between()
-            .gap(px(8.))
+            .gap(px(SPACE_2))
             .child(
                 div()
                     .min_w_0()
@@ -2590,7 +2591,7 @@ fn render_l2_drill_view(
             .into_any_element()
     });
 
-    let mut list = v_flex().w_full().gap(px(7.));
+    let mut list = v_flex().w_full().gap(px(SPACE_SECTION));
     if sessions.is_empty() {
         list = list.child(empty_state_card(
             IconName::Database,
@@ -2613,21 +2614,20 @@ fn render_l2_drill_view(
 
             list = list.child(
                 card_surface()
-                    .p(px(12.))
-                    .gap(px(6.))
+                    .gap(px(SPACE_GROUP))
                     .child(
                         h_flex()
                             .w_full()
                             .items_center()
                             .justify_between()
-                            .gap(px(8.))
+                            .gap(px(SPACE_2))
                             .flex_wrap()
                             .child(
                                 h_flex()
                                     .min_w_0()
                                     .flex_1()
                                     .items_center()
-                                    .gap(px(7.))
+                                    .gap(px(SPACE_2))
                                     .child(agent_chip(&s.source))
                                     .when(!s.project.is_empty(), |el| {
                                         el.child(mono_pill(s.project.clone()))
@@ -2646,7 +2646,7 @@ fn render_l2_drill_view(
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap(px(5.))
+                                    .gap(px(SPACE_2))
                                     .flex_shrink_0()
                                     .child(action_btn(
                                         SharedString::from(format!("l2-open-{idx}")),
@@ -2718,7 +2718,7 @@ fn render_l2_drill_view(
         .w_full()
         .max_w(px(1180.))
         .mx_auto()
-        .gap(px(12.))
+        .gap(px(SPACE_SECTION))
         .child(breadcrumb)
         .child(filter_bar);
     if let Some(tb) = trace_banner {
@@ -2754,7 +2754,7 @@ fn render_native_memories_section(
         .w_full()
         .items_center()
         .justify_between()
-        .gap(px(10.))
+        .gap(px(SPACE_3))
         .flex_wrap()
         .child(
             div()
@@ -2762,7 +2762,7 @@ fn render_native_memories_section(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(7.))
+                .gap(px(SPACE_2))
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.native_section_open = !this.native_section_open;
@@ -2788,7 +2788,7 @@ fn render_native_memories_section(
         .child(
             h_flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(px(SPACE_2))
                 .child(action_btn(
                     "pj-native-fuse",
                     "AI 融合整合",
@@ -2802,7 +2802,7 @@ fn render_native_memories_section(
                 )),
         );
 
-    let mut wrap = v_flex().w_full().gap(px(9.)).child(header);
+    let mut wrap = v_flex().w_full().gap(px(SPACE_WELL)).child(header);
     if !app.native_section_open {
         return wrap;
     }
@@ -2812,14 +2812,18 @@ fn render_native_memories_section(
         let global_cnt = app.snapshot.global_native_memories.len();
         let body: AnyElement = if all_total > 0 {
             let breakdown = format_native_agent_breakdown(&app.snapshot.all_native_by_agent);
-            let mut box_el = tonal_well().bg(rgb(pal().bg_soft)).p(px(14.)).gap(px(9.)).child(
-                div()
-                    .text_size(px(FONT_UI_SM))
-                    .text_color(rgb(pal().ink_2))
-                    .child(format!(
-                        "当前项目暂无原生记忆；全库已发现 {all_total} 条（{breakdown}）"
-                    )),
-            );
+            let mut box_el = tonal_well()
+                .bg(rgb(pal().bg_soft))
+                .p(px(SPACE_CARD))
+                .gap(px(SPACE_GROUP))
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SM))
+                        .text_color(rgb(pal().ink_2))
+                        .child(format!(
+                            "当前项目暂无原生记忆；全库已发现 {all_total} 条（{breakdown}）"
+                        )),
+                );
             let top_projects: Vec<_> = app
                 .snapshot
                 .native_projects_top
@@ -2829,7 +2833,7 @@ fn render_native_memories_section(
                 .cloned()
                 .collect();
             if !top_projects.is_empty() || global_cnt > 0 {
-                let mut actions_row = h_flex().items_center().gap(px(6.)).flex_wrap();
+                let mut actions_row = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
                 for (proj_name, cnt) in top_projects {
                     let pid = proj_name.clone();
                     actions_row = actions_row.child(action_btn(
@@ -2864,7 +2868,7 @@ fn render_native_memories_section(
         } else {
             tonal_well()
                 .bg(rgb(pal().bg_soft))
-                .p(px(14.))
+                .p(px(SPACE_CARD))
                 .child(
                     div()
                         .text_size(px(FONT_UI_SM))
@@ -2879,7 +2883,7 @@ fn render_native_memories_section(
 
     // Agent filter pills
     let all_active = app.native_agent_filter.is_none();
-    let mut filter_bar = h_flex().items_center().gap(px(6.)).flex_wrap().child(
+    let mut filter_bar = h_flex().items_center().gap(px(SPACE_2)).flex_wrap().child(
         native_filter_pill(
             "nm-flt-all",
             "全部",
@@ -2906,8 +2910,8 @@ fn render_native_memories_section(
     wrap = wrap.child(filter_bar);
 
     let cols = if compact { 2 } else { 3 };
-    let mut grid = v_flex().gap(px(10.));
-    let mut row = h_flex().w_full().items_stretch().gap(px(10.));
+    let mut grid = v_flex().gap(px(SPACE_SECTION));
+    let mut row = h_flex().w_full().items_stretch().gap(px(SPACE_SECTION));
 
     for (idx, nm) in filtered.iter().enumerate() {
         let nid = nm.id.clone();
@@ -2926,7 +2930,7 @@ fn render_native_memories_section(
         let mut card_top = v_flex()
             .id(SharedString::from(format!("nm-body-{nid_expand}")))
             .flex_1()
-            .gap(px(6.))
+            .gap(px(SPACE_GROUP))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.expanded_native_ids.remove(&nid_expand) {
@@ -2937,7 +2941,7 @@ fn render_native_memories_section(
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(SPACE_2))
                     .flex_wrap()
                     .child(agent_chip(&nm.source_agent))
                     .child(pill(native_kind_label(&nm.kind), native_kind_tone(&nm.kind)))
@@ -2997,18 +3001,16 @@ fn render_native_memories_section(
         let card = card_surface()
             .flex_1()
             .min_w(px(230.))
-            .p(px(12.))
-            .gap(px(8.))
+            .gap(px(SPACE_GROUP))
             .child(card_top)
             .child(
                 h_flex()
-                    .pt(px(8.))
-                    .mt(px(2.))
+                    .pt(px(SPACE_GROUP))
                     .border_t_1()
                     .border_color(rgb(pal().border_soft))
                     .items_center()
                     .justify_between()
-                    .gap(px(6.))
+                    .gap(px(SPACE_2))
                     .child(left_action)
                     .child(action_btn(
                         SharedString::from(format!("nm-dismiss-{nid_dismiss}")),
@@ -3026,7 +3028,7 @@ fn render_native_memories_section(
         row = row.child(card);
         if (idx + 1) % cols == 0 || idx + 1 == filtered.len() {
             grid = grid.child(row);
-            row = h_flex().w_full().items_stretch().gap(px(10.));
+            row = h_flex().w_full().items_stretch().gap(px(SPACE_SECTION));
         }
     }
 
@@ -3037,7 +3039,7 @@ fn render_globals_card(
     app: &MemoryRecallApp,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    let mut pref_pills = h_flex().gap(px(6.)).flex_wrap();
+    let mut pref_pills = h_flex().gap(px(SPACE_2)).flex_wrap();
     if app.snapshot.global_prefs.is_empty() {
         pref_pills = pref_pills.child(
             div()
@@ -3062,12 +3064,12 @@ fn render_globals_card(
     let gn_cnt = global_native.len();
 
     let mut card = card_surface()
-        .gap(px(8.))
+        .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
+                .gap(px(SPACE_3))
                 .flex_wrap()
                 .child(
                     div()
@@ -3095,7 +3097,7 @@ fn render_globals_card(
             .collect();
         agent_tags.sort();
         agent_tags.dedup();
-        let mut chips = h_flex().items_center().gap(px(4.)).flex_wrap();
+        let mut chips = h_flex().items_center().gap(px(SPACE_1)).flex_wrap();
         for ag in agent_tags {
             chips = chips.child(agent_chip(&ag));
         }
@@ -3103,15 +3105,14 @@ fn render_globals_card(
         let strip_header = div()
             .id("pj-global-native-toggle")
             .w_full()
-            .pt(px(8.))
-            .mt(px(2.))
+            .pt(px(SPACE_WELL))
             .border_t_1()
             .border_color(rgb(pal().border_soft))
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(8.))
+            .gap(px(SPACE_2))
             .flex_wrap()
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| {
@@ -3121,7 +3122,7 @@ fn render_globals_card(
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(SPACE_2))
                     .child(
                         Icon::new(if app.global_native_strip_open {
                             IconName::ChevronDown
@@ -3144,7 +3145,7 @@ fn render_globals_card(
         card = card.child(strip_header);
 
         if app.global_native_strip_open {
-            let mut list = v_flex().w_full().gap(px(6.)).pt(px(4.));
+            let mut list = v_flex().w_full().gap(px(SPACE_2));
             for gn in global_native {
                 let gid = gn.id.clone();
                 let gid_adopt = gid.clone();
@@ -3171,26 +3172,26 @@ fn render_globals_card(
                 list = list.child(
                     h_flex()
                         .w_full()
-                        .px(px(10.))
-                        .py(px(8.))
+                        .px(px(SPACE_3))
+                        .py(px(SPACE_2))
                         .rounded(px(8.))
                         .bg(rgb(pal().bg_soft))
                         .items_center()
                         .justify_between()
-                        .gap(px(10.))
+                        .gap(px(SPACE_3))
                         .flex_wrap()
                         .child(
                             h_flex()
                                 .flex_1()
                                 .min_w(px(220.))
                                 .items_center()
-                                .gap(px(8.))
+                                .gap(px(SPACE_2))
                                 .child(agent_chip(&gn.source_agent))
                                 .child(
                                     v_flex()
                                         .flex_1()
                                         .min_w_0()
-                                        .gap(px(1.))
+                                        .gap(px(SPACE_1))
                                         .child(
                                             div()
                                                 .text_size(px(FONT_UI_SM))
@@ -3244,7 +3245,7 @@ fn native_filter_pill(
     div()
         .id(id.into())
         .h(px(24.))
-        .px(px(10.))
+        .px(px(SPACE_3))
         .rounded_full()
         .border_1()
         .border_color(rgb(if active { pal().indigo_border } else { pal().border }))
@@ -3287,18 +3288,18 @@ fn render_handoff_tab(
 
     let header = v_flex()
         .w_full()
-        .gap(px(6.))
+        .gap(px(SPACE_GROUP))
         .child(
             h_flex()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(10.))
+                .gap(px(SPACE_3))
                 .flex_wrap()
                 .child(
                     h_flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(SPACE_2))
                         .child(action_btn(
                             "handoff-back-overview",
                             "← 返回三层全景",
@@ -3345,7 +3346,7 @@ fn render_handoff_tab(
         .w_full()
         .max_w(px(1180.))
         .mx_auto()
-        .gap(px(12.))
+        .gap(px(SPACE_SECTION))
         .child(header);
 
     if scoped_handoffs.is_empty() {
@@ -3373,7 +3374,7 @@ fn render_handoff_tab(
         return root;
     }
 
-    let mut list = v_flex().w_full().gap(px(10.));
+    let mut list = v_flex().w_full().gap(px(SPACE_SECTION));
     for (idx, h) in scoped_handoffs.into_iter().enumerate() {
         let is_native = h.mode == "native_migration";
         let mode_pill = if is_native {
@@ -3386,7 +3387,7 @@ fn render_handoff_tab(
         let mut top_left = h_flex()
             .min_w_0()
             .items_center()
-            .gap(px(6.))
+            .gap(px(SPACE_2))
             .flex_wrap()
             .child(mode_pill);
         if h.is_active_next {
@@ -3404,7 +3405,7 @@ fn render_handoff_tab(
         let body_el: AnyElement = if is_native && !h.resume_command.trim().is_empty() {
             let mut box_el = v_flex()
                 .w_full()
-                .gap(px(5.))
+                .gap(px(SPACE_1))
                 .child(code_well().child(h.resume_command.clone()));
             if let Some(ref bak) = h.backup_path.as_deref().filter(|s| !s.trim().is_empty()) {
                 box_el = box_el.child(
@@ -3428,11 +3429,10 @@ fn render_handoff_tab(
                 .collect();
             let mut preview = v_flex()
                 .w_full()
-                .px(px(12.))
-                .py(px(9.))
+                .p(px(SPACE_WELL))
                 .rounded(px(8.))
                 .bg(rgb(p.bg_soft))
-                .gap(px(4.));
+                .gap(px(SPACE_1));
             for line in preview_lines {
                 preview = preview.child(
                     div()
@@ -3447,7 +3447,7 @@ fn render_handoff_tab(
         };
 
         let hid_del = h.id.clone();
-        let mut footer_left = h_flex().items_center().gap(px(7.)).flex_wrap();
+        let mut footer_left = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
         if is_native {
             let cmd_launch = h.resume_command.clone();
             let proj_launch = h.project.clone();
@@ -3531,14 +3531,13 @@ fn render_handoff_tab(
         let card = card_surface()
             .id(SharedString::from(format!("handoff-card-{idx}")))
             .w_full()
-            .p(px(14.))
-            .gap(px(10.))
+            .gap(px(SPACE_WELL))
             .child(
                 h_flex()
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.))
+                    .gap(px(SPACE_2))
                     .flex_wrap()
                     .child(top_left)
                     .child(
@@ -3562,7 +3561,7 @@ fn render_handoff_tab(
             .child(
                 h_flex()
                     .w_full()
-                    .pt(px(9.))
+                    .pt(px(SPACE_WELL))
                     .border_t_1()
                     .border_color(rgb(p.border_soft))
                     .items_center()
@@ -3608,11 +3607,13 @@ fn render_review_tab(
         ReviewScope::AllProjects => all_items.iter().collect(),
     };
 
-    let scope_bar = h_flex().items_center().gap(px(7.)).flex_wrap().child(
+    let scope_bar = h_flex().items_center().gap(px(SPACE_2)).flex_wrap().child(
         div()
             .id("rv-scope-cur")
-            .px(px(10.))
-            .py(px(4.))
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .px(px(SPACE_3))
             .rounded_full()
             .border_1()
             .border_color(rgb(if app.review_scope == ReviewScope::CurrentProject {
@@ -3642,8 +3643,10 @@ fn render_review_tab(
     .child(
         div()
             .id("rv-scope-all")
-            .px(px(10.))
-            .py(px(4.))
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .px(px(SPACE_3))
             .rounded_full()
             .border_1()
             .border_color(rgb(if app.review_scope == ReviewScope::AllProjects {
@@ -3671,7 +3674,7 @@ fn render_review_tab(
             .child(format!("全部项目（{}）", all_items.len())),
     );
 
-    let mut wrap = v_flex().gap(px(10.)).child(scope_bar);
+    let mut wrap = v_flex().gap(px(SPACE_SECTION)).child(scope_bar);
 
     if filtered.is_empty() {
         wrap = wrap.child(empty_state_card(
@@ -3706,11 +3709,11 @@ fn render_review_tab(
         };
 
         let mut card = card_surface()
-            .gap(px(10.))
+            .gap(px(SPACE_WELL))
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(SPACE_2))
                     .flex_wrap()
                     .child(badge)
                     .child(agent_chip(item.source_agent.as_deref().unwrap_or("manual")))
@@ -3768,9 +3771,9 @@ fn render_review_tab(
                         .child(item.body.clone()),
                 );
             let diff_row = if compact {
-                v_flex().gap(px(8.)).child(old_box).child(new_box)
+                v_flex().gap(px(SPACE_GROUP)).child(old_box).child(new_box)
             } else {
-                h_flex().items_stretch().gap(px(10.)).child(old_box).child(new_box)
+                h_flex().items_stretch().gap(px(SPACE_WELL)).child(old_box).child(new_box)
             };
             card = card.child(diff_row);
         } else {
@@ -3783,7 +3786,7 @@ fn render_review_tab(
             );
         }
 
-        let mut actions = h_flex().items_center().gap(px(7.)).flex_wrap();
+        let mut actions = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
         if is_conflict && old_mem.is_some() {
             let m_rep = mid.clone();
             let m_keep = mid.clone();
