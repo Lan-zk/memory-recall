@@ -33,9 +33,9 @@ use crate::state::{
     RouteCanvasTarget,
 };
 use crate::theme::{
-    action_btn, agent_short_name, card_surface, ease_out_expo, is_dark_mode, memory_kind_label,
-    paint_brand_mark_at, pal, pill, status_dot, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE,
-    FONT_MONO_META, MONO_FONT,
+    action_btn, agent_chip_colors, agent_dot_color, agent_short_name, card_surface, ease_out_expo,
+    is_dark_mode, memory_kind_label, paint_brand_mark_at, pal, pill, status_dot, status_ring,
+    BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, MONO_FONT,
 };
 
 const CANVAS_H: f32 = 336.0;
@@ -493,41 +493,61 @@ fn render_arch_agents_overlay(
         let target = RouteCanvasTarget::Agent(idx);
         let is_inspect = model.inspect == Some(target);
         let is_pinned = model.pinned == Some(target);
-        let dot_col = if ag.is_active || ag.wired || is_inspect {
-            ag.accent
-        } else if ag.detected {
-            p.border_strong
+        let is_focus = is_pinned || is_inspect || ag.is_active;
+        let (chip_bg, chip_fg, _chip_brd) = agent_chip_colors(ag.id);
+
+        let bg_col = if is_focus {
+            Hsla::from(rgb(chip_bg))
+        } else if ag.wired {
+            Hsla::from(rgb(p.bg_card))
         } else {
-            p.dot_idle
+            Hsla {
+                a: if dark { 0.78 } else { 0.88 },
+                ..Hsla::from(rgb(p.bg_soft))
+            }
         };
-        let border_col = if is_pinned || is_inspect || ag.is_active {
+        let border_col = if is_focus {
             Hsla::from(rgb(ag.accent))
         } else if ag.wired {
-            Hsla {
-                a: if dark { 0.72 } else { 0.65 },
-                ..Hsla::from(rgb(ag.accent))
-            }
-        } else if ag.detected {
             Hsla::from(rgb(p.border))
         } else {
             Hsla::from(rgb(p.border_soft))
         };
-        let bg_col = if is_pinned || is_inspect || ag.is_active {
+        let indicator: AnyElement = if is_focus {
+            div()
+                .size(px(13.))
+                .rounded_full()
+                .bg(Hsla {
+                    a: if dark { 0.24 } else { 0.16 },
+                    ..Hsla::from(rgb(ag.accent))
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .child(status_dot(ag.accent).size(px(6.5)))
+                .into_any_element()
+        } else if ag.wired {
+            status_dot(ag.accent).into_any_element()
+        } else {
+            status_ring(ag.accent).into_any_element()
+        };
+        let label_col = if is_focus {
+            rgb(chip_fg)
+        } else if ag.wired {
+            rgb(p.ink)
+        } else if ag.detected {
+            rgb(p.ink_2)
+        } else {
+            rgb(p.ink_muted)
+        };
+        let count_col = if is_focus {
             Hsla {
-                a: if dark {
-                    if is_pinned { 0.28 } else { 0.22 }
-                } else if is_pinned {
-                    0.18
-                } else {
-                    0.14
-                },
-                ..Hsla::from(rgb(ag.accent))
+                a: 0.78,
+                ..Hsla::from(rgb(chip_fg))
             }
         } else {
-            Hsla {
-                a: if dark { 0.90 } else { 0.96 },
-                ..Hsla::from(rgb(p.bg_card))
-            }
+            Hsla::from(rgb(p.ink_muted))
         };
 
         let pill_el = div()
@@ -536,7 +556,7 @@ fn render_arch_agents_overlay(
             .px(px(if compact { 8. } else { 12. }))
             .rounded_full()
             .bg(bg_col)
-            .border(px(if is_pinned || is_inspect || ag.is_active || ag.wired {
+            .border(px(if is_focus {
                 if is_pinned { 2.0 } else { 1.5 }
             } else {
                 1.0
@@ -549,7 +569,7 @@ fn render_arch_agents_overlay(
             .gap(px(5.))
             .flex_shrink_0()
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(pal().bg_hover)))
+            .when(!is_focus, |el| el.hover(|s| s.bg(rgb(pal().bg_hover))))
             .active(|s| s.bg(rgb(pal().bg_selected)))
             .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
                 if *is_over {
@@ -561,22 +581,16 @@ fn render_arch_agents_overlay(
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.toggle_route_pinned_target(target, cx);
             }))
-            .child(status_dot(dot_col))
+            .child(indicator)
             .child(
                 div()
                     .text_size(px(FONT_CAPTION))
-                    .font_weight(if is_pinned || is_inspect || ag.is_active || ag.wired {
+                    .font_weight(if is_focus {
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::MEDIUM
                     })
-                    .text_color(rgb(if is_pinned || is_inspect || ag.is_active || ag.wired {
-                        p.ink_focal
-                    } else if ag.detected {
-                        p.ink_2
-                    } else {
-                        p.ink_muted
-                    }))
+                    .text_color(label_col)
                     .whitespace_nowrap()
                     .child(ag.label),
             )
@@ -585,7 +599,7 @@ fn render_arch_agents_overlay(
                     div()
                         .font_family(MONO_FONT)
                         .text_size(px(FONT_MONO_META))
-                        .text_color(rgb(p.ink_muted))
+                        .text_color(count_col)
                         .whitespace_nowrap()
                         .child(format!("{}", ag.calls_7d)),
                 )
@@ -1133,28 +1147,8 @@ fn render_stage_inspector_dock(
 // Data Model Builder
 // ---------------------------------------------------------------------------
 
-fn agent_accent_color(agent_id: &str, dark: bool) -> u32 {
-    let p = pal();
-    match agent_id {
-        "claude" => {
-            if dark { p.ochre } else { p.ochre_border }
-        }
-        "codex" => p.indigo,
-        "antigravity" => p.rose,
-        "opencode" => p.bar_palette[2],
-        "dsh" => p.teal,
-        "cursor" => p.indigo_active,
-        "gemini_cli" => if dark { 0x60a5fa } else { 0x2563eb },
-        "workbuddy" => if dark { 0x2dd4bf } else { 0x0d9488 },
-        "zcode" => p.border_strong,
-        "hermes" => if dark { 0xfb923c } else { 0xea580c },
-        "pi" => if dark { 0xa3e635 } else { 0x65a30d },
-        "omp" => if dark { 0x22d3ee } else { 0x0891b2 },
-        "qwen_work" => if dark { 0xc084fc } else { 0x9333ea },
-        "trae_cn" => if dark { 0xfb7185 } else { 0xe11d48 },
-        "grok_bot" => p.ink_muted,
-        _ => p.border_strong,
-    }
+fn agent_accent_color(agent_id: &str, _dark: bool) -> u32 {
+    agent_dot_color(agent_id)
 }
 
 fn agent_idx_from_str(agent: &str, selected: &[&'static str]) -> Option<usize> {
@@ -1232,7 +1226,11 @@ fn build_l1_orbs(
     for _ in 0..pit_slots.min(12 - fallback_colors.len()) {
         fallback_colors.push(if dark { p.ochre } else { p.ochre_border });
     }
-    let rest_palette = [p.teal, p.bar_palette[2], p.rose];
+    let rest_palette = [
+        p.teal,
+        p.indigo,
+        if dark { p.ochre } else { p.ochre_border },
+    ];
     let mut ri = 0usize;
     while fallback_colors.len() < 12 {
         fallback_colors.push(rest_palette[ri % rest_palette.len()]);
@@ -1723,11 +1721,6 @@ impl StageGeom {
         self.oy + self.layout.top_pad + self.layout.arch_drop_y(idx) + self.layout.agent_h
     }
 
-    /// Center of Agent pill `idx` (used for soft pill halo behind overlay).
-    fn agent_center(&self, idx: usize) -> (f32, f32) {
-        (self.agent_x(idx), self.agent_y(idx) - self.layout.agent_h * 0.5)
-    }
-
     /// Strictly periodic orb float offset (`phase = 0.0` equals `phase = 1.0`).
     fn orb_pos(&self, orb: &L1Orb, phase: f32, animate_live: bool) -> (f32, f32) {
         let float_y = if animate_live {
@@ -2088,7 +2081,7 @@ fn paint_constellation_scene(
     let indigo = Hsla::from(rgb(p.indigo));
     let teal = Hsla::from(rgb(p.teal));
     let sky = Hsla::from(rgb(p.bar_palette[2]));
-    let mist_scale = if dark { 1.0 } else { 0.50 };
+    let mist_scale = if dark { 0.62 } else { 0.36 };
     for (r, a) in [(152.0, 0.018), (122.0, 0.028), (94.0, 0.042), (66.0, 0.058)] {
         paint_disc(
             window,
@@ -2320,30 +2313,23 @@ fn paint_constellation_scene(
         paint_cubic_stroke(window, curve, width, col);
 
         if is_focus || ag.wired {
-            let (ax, ay) = g.agent_center(i);
             paint_disc(
                 window,
-                ax,
-                ay,
-                if is_focus { 27.0 } else { 20.0 },
+                g.agent_x(i),
+                g.agent_y(i),
+                if is_focus { 3.8 } else { 3.2 },
                 Hsla {
-                    a: (if is_focus {
-                        if dark { 0.24 } else { 0.13 }
-                    } else if dark {
-                        0.10
-                    } else {
-                        0.06
-                    }) * dim,
-                    ..ag_hsla
+                    a: dim,
+                    ..Hsla::from(rgb(p.bg_card))
                 },
             );
             paint_disc(
                 window,
                 g.agent_x(i),
                 g.agent_y(i),
-                2.3,
+                if is_focus { 2.3 } else { 1.9 },
                 Hsla {
-                    a: (if is_focus { 0.96 } else { 0.78 }) * dim,
+                    a: (if is_focus { 0.98 } else { 0.82 }) * dim,
                     ..ag_hsla
                 },
             );
@@ -2415,18 +2401,16 @@ fn paint_constellation_scene(
                 );
             }
         } else {
-            for (mul, a) in [(2.6, 0.045), (1.85, 0.09), (1.35, 0.16)] {
-                paint_disc(
-                    window,
-                    ox,
-                    oy,
-                    r * mul,
-                    Hsla {
-                        a: a * orb_glow_scale * dim,
-                        ..orb_hsla
-                    },
-                );
-            }
+            paint_disc(
+                window,
+                ox,
+                oy,
+                r * 1.55,
+                Hsla {
+                    a: 0.08 * orb_glow_scale * dim,
+                    ..orb_hsla
+                },
+            );
         }
         paint_disc(
             window,
@@ -2434,7 +2418,13 @@ fn paint_constellation_scene(
             oy,
             r,
             Hsla {
-                a: (if dark { 0.94 } else { 0.88 }) * dim,
+                a: (if is_focus {
+                    if dark { 0.96 } else { 0.92 }
+                } else if dark {
+                    0.72
+                } else {
+                    0.66
+                }) * dim,
                 ..orb_hsla
             },
         );
@@ -2485,7 +2475,7 @@ fn paint_l2_spectrum(
 
     // Soft continuous horizon wave glow strip unifying all 52 bars into one calm band
     let glow_h = g.layout.l2_max_bar_h * 0.72;
-    let glow_base_a = if emphasize_all { 0.11 } else if dark { 0.055 } else { 0.04 };
+    let glow_base_a = if emphasize_all { 0.08 } else if dark { 0.03 } else { 0.025 };
     window.paint_quad(
         fill(
             Bounds::new(
@@ -2505,27 +2495,33 @@ fn paint_l2_spectrum(
         }),
     );
 
+    let muted_bar = Hsla::from(rgb(if dark { 0x38414e } else { 0xc3ceda }));
     for bar in bars {
         let x_left = bar.cx - bar.bar_w * 0.5;
+        let is_lit = bar.highlighted || emphasize_all;
         let dim = if dim_unfocused && !bar.highlighted {
-            0.42
+            0.46
         } else {
             1.0
         };
         let bar_alpha = (if model.l2_sessions > 0 {
-            if bar.highlighted || emphasize_all {
-                if dark { 0.66 } else { 0.56 }
+            if is_lit {
+                if dark { 0.78 } else { 0.68 }
             } else if dark {
-                0.42
+                0.50
             } else {
-                0.34
+                0.56
             }
         } else if dark {
-            0.18
+            0.22
         } else {
-            0.16
+            0.20
         }) * dim;
-        let bar_hsla = Hsla::from(rgb(bar.color));
+        let bar_hsla = if is_lit {
+            Hsla::from(rgb(bar.color))
+        } else {
+            muted_bar
+        };
         window.paint_quad(
             fill(
                 Bounds::new(point(px(x_left), px(bar.top_y)), size(px(bar.bar_w), px(bar.bar_h))),
@@ -2542,7 +2538,7 @@ fn paint_l2_spectrum(
             }),
         );
         // Subtle vertical luminous core on highlighted bars
-        if (bar.highlighted || emphasize_all) && bar.bar_w >= 3.0 {
+        if is_lit && bar.bar_w >= 3.0 {
             let core_w = (bar.bar_w * 0.36).max(1.2);
             window.paint_quad(fill(
                 Bounds::new(
@@ -2550,7 +2546,7 @@ fn paint_l2_spectrum(
                     size(px(core_w), px((bar.bar_h - 4.0).max(2.0))),
                 ),
                 Hsla {
-                    a: if dark { 0.28 } else { 0.22 },
+                    a: if dark { 0.24 } else { 0.20 },
                     ..Hsla::from(rgb(p.pulse_core))
                 },
             ));
@@ -2562,13 +2558,7 @@ fn paint_l2_spectrum(
                 Bounds::new(point(px(x_left), px(bar.top_y)), size(px(bar.bar_w), px(cap_h))),
                 Hsla {
                     a: (if model.l2_sessions > 0 {
-                        if bar.highlighted || emphasize_all {
-                            0.95
-                        } else if dark {
-                            0.82
-                        } else {
-                            0.68
-                        }
+                        if is_lit { 0.95 } else { 0.78 }
                     } else {
                         0.32
                     }) * dim,

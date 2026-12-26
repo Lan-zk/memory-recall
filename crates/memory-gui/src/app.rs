@@ -97,6 +97,7 @@ pub struct MemoryRecallApp {
     pub conv_include_subagents: bool,
     pub conv_handoff_first: bool,
     pub conv_source_filter: Option<String>,
+    pub conv_project_filter: Option<String>,
     pub active_session_id: Option<String>,
     pub highlight_event_id: Option<i64>,
     pub in_thread_query: String,
@@ -158,8 +159,10 @@ pub struct MemoryRecallApp {
     pub organize_cancel: Option<Arc<AtomicBool>>,
     pub organize_open_gen: u64,
     pub sidebar_sources_open: bool,
+    pub sidebar_sources_expanded: bool,
     pub settings_missing_sources_open: bool,
     pub sidebar_projects_open: bool,
+    pub sidebar_project_query: String,
     pub project_picker_open: bool,
     pub project_picker_tab: ProjectPickerTab,
     pub project_picker_query: String,
@@ -233,6 +236,7 @@ pub struct MemoryRecallApp {
     pub cache_search_input: Entity<InputState>,
     pub palette_input: Entity<InputState>,
     pub project_picker_input: Entity<InputState>,
+    pub sidebar_project_search_input: Entity<InputState>,
     pub add_project_path_input: Entity<InputState>,
     pub organize_model_input: Entity<InputState>,
     pub auto_model_input: Entity<InputState>,
@@ -305,6 +309,7 @@ impl MemoryRecallApp {
             false,
             false,
             true,
+            None,
             None,
             None,
             None,
@@ -407,6 +412,9 @@ impl MemoryRecallApp {
         });
         let project_picker_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("筛选项目名称或目录路径…")
+        });
+        let sidebar_project_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("筛选项目…")
         });
         let org_pref = &initial_snapshot.config.organize;
         let initial_org_agent = if initial_snapshot
@@ -576,6 +584,12 @@ impl MemoryRecallApp {
                 _ => {}
             }
         }));
+        subs.push(cx.subscribe(&sidebar_project_search_input, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.sidebar_project_query = state.read(cx).value().to_string();
+                cx.notify();
+            }
+        }));
 
         subs.push(cx.subscribe(&add_project_path_input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -650,6 +664,7 @@ impl MemoryRecallApp {
             conv_include_subagents: false,
             conv_handoff_first: true,
             conv_source_filter: None,
+            conv_project_filter: None,
             active_session_id: initial_session_id,
             highlight_event_id: None,
             in_thread_query: String::new(),
@@ -712,8 +727,10 @@ impl MemoryRecallApp {
             organize_cancel: None,
             organize_open_gen: if init_cfg.organize_modal_phase.is_some() { 1 } else { 0 },
             sidebar_sources_open: init_cfg.sidebar_sources_open,
+            sidebar_sources_expanded: false,
             settings_missing_sources_open: false,
             sidebar_projects_open: init_cfg.sidebar_projects_open,
+            sidebar_project_query: String::new(),
             project_picker_open: init_cfg.project_picker_open,
             project_picker_tab: init_cfg.project_picker_tab,
             project_picker_query: String::new(),
@@ -776,6 +793,7 @@ impl MemoryRecallApp {
             cache_search_input,
             palette_input,
             project_picker_input,
+            sidebar_project_search_input,
             add_project_path_input,
             organize_model_input,
             auto_model_input,
@@ -818,6 +836,9 @@ impl MemoryRecallApp {
         }
         if init_cfg.organize_modal_phase.is_some() {
             app.refresh_organize_preview(cx);
+        }
+        if !init_cfg.palette_open && !init_cfg.project_picker_open {
+            window.focus(&app.focus_handle, cx);
         }
         app.refresh_connect_preview(cx);
         app.start_auto_organize_heartbeat(cx);
@@ -1262,6 +1283,7 @@ impl MemoryRecallApp {
         let include_subagents = self.conv_include_subagents;
         let handoff_first = self.conv_handoff_first;
         let src = self.conv_source_filter.clone();
+        let proj_filter = self.conv_project_filter.clone();
         let sid = self.active_session_id.clone();
         let proj = Some(self.active_project.clone());
 
@@ -1277,6 +1299,7 @@ impl MemoryRecallApp {
                         include_subagents,
                         handoff_first,
                         src,
+                        proj_filter,
                         sid,
                         proj,
                     )
@@ -1336,6 +1359,7 @@ impl MemoryRecallApp {
         self.conv_search_query.clear();
         self.conv_starred_only = false;
         self.conv_source_filter = None;
+        self.conv_project_filter = None;
         self.conv_search_input.update(cx, |s, cx| {
             s.set_value("", window, cx);
         });
@@ -1349,6 +1373,27 @@ impl MemoryRecallApp {
             self.conv_source_filter = Some(src);
         }
         self.conv_starred_only = false;
+        if self.active_view != ActiveView::Conversations {
+            self.set_view(ActiveView::Conversations);
+        }
+        self.reload_snapshot(cx);
+    }
+
+    pub fn toggle_conv_project_filter(&mut self, project: String, cx: &mut Context<Self>) {
+        if self.conv_project_filter.as_deref() == Some(project.as_str()) {
+            self.conv_project_filter = None;
+        } else {
+            self.conv_project_filter = Some(project);
+        }
+        if self.active_view == ActiveView::Transfer {
+            self.set_view(ActiveView::Conversations);
+        }
+        self.reload_snapshot(cx);
+    }
+
+    pub fn select_conv_project_filter(&mut self, project: String, cx: &mut Context<Self>) {
+        self.conv_project_filter = Some(project);
+        self.project_picker_open = false;
         self.set_view(ActiveView::Conversations);
         self.reload_snapshot(cx);
     }
@@ -1365,6 +1410,7 @@ impl MemoryRecallApp {
         self.set_view(ActiveView::Conversations);
         self.conv_starred_only = false;
         self.conv_source_filter = None;
+        self.conv_project_filter = None;
         self.select_session(sid, eid, cx);
     }
 
@@ -1395,6 +1441,7 @@ impl MemoryRecallApp {
         let include_subagents = self.conv_include_subagents;
         let handoff_first = self.conv_handoff_first;
         let src = self.conv_source_filter.clone();
+        let proj_filter = self.conv_project_filter.clone();
         let sid = self.active_session_id.clone();
         let proj = Some(self.active_project.clone());
         cx.spawn(async move |this, cx| {
@@ -1409,6 +1456,7 @@ impl MemoryRecallApp {
                         include_subagents,
                         handoff_first,
                         src,
+                        proj_filter,
                         sid,
                         proj,
                     )
@@ -3081,6 +3129,7 @@ impl MemoryRecallApp {
     ) {
         self.conv_starred_only = false;
         self.conv_source_filter = Some(source);
+        self.conv_project_filter = None;
         if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
             self.active_session_id = Some(sid);
             self.highlight_event_id = None;
@@ -4776,6 +4825,8 @@ impl MemoryRecallApp {
             let pid = proj.project.clone();
             if self.active_view == ActiveView::Overview {
                 self.focus_overview_project(pid, cx);
+            } else if matches!(self.active_view, ActiveView::Conversations | ActiveView::Transfer) {
+                self.select_conv_project_filter(pid, cx);
             } else {
                 self.open_project(pid, self.project_tab, cx);
             }
@@ -4935,11 +4986,17 @@ impl Render for MemoryRecallApp {
         let breadcrumb = match self.active_view {
             ActiveView::Overview => "实时总览".to_string(),
             ActiveView::Conversations => {
+                let mut parts = vec!["会话与交接".to_string()];
                 if self.conv_starred_only {
-                    "会话与交接 · 收藏".to_string()
-                } else {
-                    "会话与交接".to_string()
+                    parts.push("收藏".to_string());
                 }
+                if let Some(ref src) = self.conv_source_filter {
+                    parts.push(crate::theme::agent_short_name(src).to_string());
+                }
+                if let Some(ref proj) = self.conv_project_filter {
+                    parts.push(proj.clone());
+                }
+                parts.join(" · ")
             }
             ActiveView::Transfer => "跨 Agent 交接".to_string(),
             ActiveView::Project => {
@@ -5264,6 +5321,7 @@ fn load_snapshot_blocking(
     include_subagents: bool,
     handoff_first: bool,
     source_filter: Option<String>,
+    project_filter: Option<String>,
     active_session_id: Option<String>,
     active_project: Option<String>,
 ) -> anyhow::Result<Snapshot> {
@@ -5282,12 +5340,17 @@ fn load_snapshot_blocking(
     })?;
     let all_sessions_count = all_sessions.len();
     let starred_count = all_sessions.iter().filter(|s| s.is_starred).count();
+    let active_session_projects: BTreeSet<String> = all_sessions
+        .iter()
+        .filter(|s| s.handoff_state == "active")
+        .map(|s| s.project.clone())
+        .collect();
 
     let sessions = if let Some(ref q) = search_query {
         let hits = db.search_events(&SearchQuery {
             text: q.clone(),
             source: source_filter.clone(),
-            project: None,
+            project: project_filter.clone(),
             role: None,
             since_epoch: None,
             until_epoch: None,
@@ -5300,7 +5363,11 @@ fn load_snapshot_blocking(
         for h in hits {
             if seen.insert(h.session_id.clone()) {
                 if let Some(s) = all_sessions.iter().find(|s| s.session_id == h.session_id) {
-                    if !starred_only || s.is_starred {
+                    if (!starred_only || s.is_starred)
+                        && project_filter
+                            .as_deref()
+                            .map_or(true, |p| s.project == p)
+                    {
                         matched.push(s.clone());
                     }
                 }
@@ -5309,7 +5376,8 @@ fn load_snapshot_blocking(
         matched
     } else {
         db.list_sessions(&SessionFilter {
-            source: source_filter,
+            source: source_filter.clone(),
+            project: project_filter.clone(),
             starred_only,
             include_private: true,
             include_subagents,
@@ -5319,8 +5387,18 @@ fn load_snapshot_blocking(
         })?
     };
 
+    let has_conv_filter = search_query.is_some()
+        || starred_only
+        || source_filter.is_some()
+        || project_filter.is_some();
     let target_sid = active_session_id
-        .filter(|id| all_sessions.iter().any(|s| &s.session_id == id))
+        .filter(|id| {
+            if has_conv_filter {
+                sessions.iter().any(|s| &s.session_id == id)
+            } else {
+                all_sessions.iter().any(|s| &s.session_id == id)
+            }
+        })
         .or_else(|| sessions.first().map(|s| s.session_id.clone()));
     let active_detail = match target_sid {
         Some(ref id) => db.get_session_detail(id, 500)?,
@@ -5403,6 +5481,7 @@ fn load_snapshot_blocking(
         sessions,
         all_sessions_count,
         starred_count,
+        active_session_projects,
         projects,
         sources,
         active_detail,
@@ -5470,6 +5549,7 @@ fn empty_snapshot() -> Snapshot {
         sessions: vec![],
         all_sessions_count: 0,
         starred_count: 0,
+        active_session_projects: BTreeSet::new(),
         projects: vec![],
         sources: vec![],
         active_detail: None,

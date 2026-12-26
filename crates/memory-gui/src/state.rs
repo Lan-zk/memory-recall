@@ -147,6 +147,7 @@ pub struct Snapshot {
     pub sessions: Vec<SessionRecord>,
     pub all_sessions_count: usize,
     pub starred_count: usize,
+    pub active_session_projects: BTreeSet<String>,
     pub projects: Vec<ProjectSummary>,
     pub sources: Vec<SourceStats>,
     pub active_detail: Option<SessionDetail>,

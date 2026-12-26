@@ -596,7 +596,7 @@ fn render_draft_mode(
                 .rounded(px(8.))
                 .bg(rgb(if checked { pal().indigo_wash } else { pal().bg_soft }))
                 .cursor_pointer()
-                .hover(move |s| s.bg(rgb(if checked { 0xe0e7ff } else { pal().bg_hover })))
+                .hover(move |s| s.bg(rgb(if checked { pal().indigo_soft } else { pal().bg_hover })))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.transfer_picked_events.remove(&ev_id) {
                         this.transfer_picked_events.insert(ev_id);

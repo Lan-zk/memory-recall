@@ -1,68 +1,68 @@
 ---
 name: Memory Recall
-description: Mica Quiet (云母静室 · 外虚内实) Nordic Fog Blue desktop design system for cross-agent memory orchestration and session handoff.
+description: Mica Quiet (云母静室 · 外虚内实) Graphite & Glacier Slate desktop design system for cross-agent memory orchestration and session handoff.
 colors:
-  indigo-primary: "#4f46e5"
-  indigo-hover: "#4338ca"
-  indigo-active: "#3730a3"
-  indigo-soft: "#e0e7ff"
-  indigo-border: "#c7d2fe"
-  indigo-primary-dark: "#6366f1"
-  indigo-hover-dark: "#818cf8"
-  indigo-soft-dark: "#1f254a"
-  indigo-border-dark: "#3b4482"
-  teal-index: "#0f766e"
-  teal-soft: "#ccfbf1"
-  teal-border: "#5eead4"
-  teal-index-dark: "#2dd4bf"
-  teal-soft-dark: "#102e30"
-  teal-border-dark: "#1e5e5a"
-  ochre-archive: "#92400e"
-  ochre-soft: "#fef3c7"
-  ochre-border: "#d97706"
-  ochre-archive-dark: "#fbbf24"
-  ochre-soft-dark: "#332510"
-  ochre-border-dark: "#785216"
-  emerald-live: "#065f46"
-  emerald-dot: "#059669"
-  emerald-soft: "#d1fae5"
-  emerald-border: "#6ee7b7"
-  emerald-live-dark: "#34d399"
-  emerald-dot-dark: "#10b981"
-  emerald-soft-dark: "#0e2d24"
-  emerald-border-dark: "#1c5c46"
-  rose-danger: "#be123c"
-  rose-soft: "#ffe4e6"
-  rose-border: "#fda4af"
-  rose-danger-dark: "#fb7185"
-  rose-soft-dark: "#361520"
-  rose-border-dark: "#7f2239"
-  chrome-frost-light: "rgba(240, 244, 250, 0.80)"
-  inset-glass-light: "rgba(248, 250, 252, 0.86)"
+  indigo-primary: "#2563a8"
+  indigo-hover: "#1e5490"
+  indigo-active: "#1a4678"
+  indigo-soft: "#e6f0fa"
+  indigo-border: "#b8d2ee"
+  indigo-primary-dark: "#356fb0"
+  indigo-hover-dark: "#427ec2"
+  indigo-soft-dark: "#172536"
+  indigo-border-dark: "#2b496d"
+  teal-index: "#1f7a72"
+  teal-soft: "#e2f5f3"
+  teal-border: "#99d9d2"
+  teal-index-dark: "#56b3a7"
+  teal-soft-dark: "#122928"
+  teal-border-dark: "#24524e"
+  ochre-archive: "#8a6235"
+  ochre-soft: "#f9f1e2"
+  ochre-border: "#c49558"
+  ochre-archive-dark: "#c9a26b"
+  ochre-soft-dark: "#2b2216"
+  ochre-border-dark: "#634b2b"
+  emerald-live: "#166e50"
+  emerald-dot: "#1b8a64"
+  emerald-soft: "#e2f4ed"
+  emerald-border: "#a7dcc9"
+  emerald-live-dark: "#42b88d"
+  emerald-dot-dark: "#34b388"
+  emerald-soft-dark: "#102a22"
+  emerald-border-dark: "#215444"
+  rose-danger: "#b83248"
+  rose-soft: "#fce8ec"
+  rose-border: "#f2b8c2"
+  rose-danger-dark: "#e06c7a"
+  rose-soft-dark: "#30181d"
+  rose-border-dark: "#6b2c37"
+  chrome-frost-light: "rgba(242, 244, 248, 0.82)"
+  inset-glass-light: "rgba(247, 249, 251, 0.88)"
   surface-card-light: "#ffffff"
-  surface-soft-light: "#f8fafd"
-  surface-well-light: "#eef3f8"
-  surface-hover-light: "#e6eef7"
-  surface-selected-light: "#dbeafe"
-  border-soft-light: "#e2e8f0"
-  border-light: "#cbd5e1"
-  ink-focal-light: "#0f172a"
-  ink-body-light: "#1e293b"
-  ink-secondary-light: "#334155"
-  ink-muted-light: "#4b5b70"
-  chrome-frost-dark: "rgba(11, 16, 27, 0.60)"
-  inset-glass-dark: "rgba(19, 25, 38, 0.86)"
-  surface-card-dark: "#1a2232"
-  surface-soft-dark: "#161d2b"
-  surface-well-dark: "#202a3d"
-  surface-hover-dark: "#263248"
-  surface-selected-dark: "#1e3354"
-  border-soft-dark: "#263248"
-  border-dark: "#33425c"
-  ink-focal-dark: "#f1f5f9"
-  ink-body-dark: "#e2e8f0"
-  ink-secondary-dark: "#cbd5e1"
-  ink-muted-dark: "#94a3b8"
+  surface-soft-light: "#f8fafc"
+  surface-well-light: "#edf1f5"
+  surface-hover-light: "#e6ecf2"
+  surface-selected-light: "#dfeaf6"
+  border-soft-light: "#e2e7ee"
+  border-light: "#cfd7e1"
+  ink-focal-light: "#11161d"
+  ink-body-light: "#1f2733"
+  ink-secondary-light: "#344052"
+  ink-muted-light: "#556274"
+  chrome-frost-dark: "rgba(16, 19, 23, 0.80)"
+  inset-glass-dark: "rgba(19, 22, 27, 0.88)"
+  surface-card-dark: "#1a1e24"
+  surface-soft-dark: "#161a20"
+  surface-well-dark: "#22272f"
+  surface-hover-dark: "#262c36"
+  surface-selected-dark: "#1b2b3e"
+  border-soft-dark: "#242a33"
+  border-dark: "#2e3540"
+  ink-focal-dark: "#eef1f5"
+  ink-body-dark: "#d8dee7"
+  ink-secondary-dark: "#bcc6d4"
+  ink-muted-dark: "#8b95a5"
 typography:
   page-title:
     fontFamily: ".SystemUIFont, 'Segoe UI', sans-serif"
@@ -217,25 +217,25 @@ The app adapts automatically to OS Light and Dark appearances (`System` default,
 
 **Key Characteristics:**
 - **Outer-frost, inner-clarity**: Frosted outer chrome over native OS blur frames a matte floating inset sheet and solid opaque inner cards.
-- **Nordic Fog Blue palette**: Cool slate neutrals pair with electric indigo (`L0`), deep teal (`L1`), and warm ochre (`L2`) for instant tier recognition.
+- **Graphite & Glacier Slate palette**: Neutral cool graphite neutrals (zero purple cast, OKLCH `C ≤ 0.008` in Dark) pair with restrained Glacier Steel Blue (`L0`), Sea-Teal (`L1`), and Sandstone Gold (`L2`) for long-session eye comfort and instant tier recognition.
 - **Flat tonal layering**: Zero drop shadows on cards; crisp 1px borders and subtle surface steps define hierarchy, reserving shadows exclusively for floating modals and toasts.
 - **Operate-mode restraint**: Compact controls (26–30px height), 11px typographic hard floor, monospace numerals/paths, and minimal prose.
 - **Cohesive live motion**: Fast `ease_out_expo` view/drill transitions (130–220ms) paired with seamless integer-harmonic ambient motion in the constellation flow canvas, frozen in `--demo` mode.
 
 ## Colors
-The Nordic Fog Blue palette pairs high-legibility cool slates with disciplined semantic hues that map directly onto the three-tier memory architecture (`L0` / `L1` / `L2`), connection liveness, and destructive actions. Canonical source of truth lives in `crates/memory-gui/src/theme.rs` (`LIGHT_PALETTE` and `DARK_PALETTE`).
+The **Graphite & Glacier Slate (石墨冰青)** palette pairs low-fatigue neutral graphite surfaces (eliminating blue-violet glare in Dark mode) with disciplined, de-neonized semantic hues that map directly onto the three-tier memory architecture (`L0` / `L1` / `L2`), connection liveness, and destructive actions. Canonical source of truth lives in `crates/memory-gui/src/theme.rs` (`LIGHT_PALETTE` and `DARK_PALETTE`).
 
 ### Primary
-- **Electric Indigo** (`#4f46e5` Light / `#6366f1` Dark): Primary actions, active focus rings, and the **L0 (Hot Brief / 开场热缓存)** memory tier. Hover shifts to `#4338ca` (Light) or `#818cf8` (Dark); soft tinted fills use `#e0e7ff` (Light) or `#1f254a` (Dark) with `#c7d2fe` / `#3b4482` hairline borders.
-- **Indigo Active Ink** (`#3730a3` Light / `#a5b4fc` Dark): High-contrast label text inside soft indigo pills and active links.
+- **Glacier Steel Blue** (`#2563a8` Light / `#356fb0` Dark, WCAG AA+ `#f8fafc` contrast): Primary actions, active focus rings, and the **L0 (Hot Brief / 开场热缓存)** memory tier. Hover shifts to `#1e5490` (Light) or `#427ec2` (Dark); soft tinted fills use `#e6f0fa` (Light) or `#172536` (Dark) with `#b8d2ee` / `#2b496d` hairline borders.
+- **Glacier Active Ink** (`#1a4678` Light / `#7cb2e8` Dark): High-contrast label text inside soft steel-blue pills and active links.
 
 ### Secondary
-- **Deep Teal** (`#0f766e` Light / `#2dd4bf` Dark): Represents the **L1 (Memory Index / 记忆索引)** tier, pitfalls, and personal preferences. Soft pill surfaces use `#ccfbf1` / `#102e30` with `#5eead4` / `#1e5e5a` borders.
-- **Warm Ochre** (`#92400e` Light / `#fbbf24` Dark): Represents the **L2 (Session Archive / 会话归档)** tier, pending verifications, handoffs, and warning notices. Soft surfaces use `#fef3c7` / `#332510` with `#d97706` / `#785216` borders.
+- **Sea-Teal** (`#1f7a72` Light / `#56b3a7` Dark): Represents the **L1 (Memory Index / 记忆索引)** tier, pitfalls, and personal preferences. Soft pill surfaces use `#e2f5f3` / `#122928` with `#99d9d2` / `#24524e` borders.
+- **Sandstone Gold** (`#8a6235` Light / `#c9a26b` Dark): Represents the **L2 (Session Archive / 会话归档)** tier, pending verifications, handoffs, and warning notices. Soft surfaces use `#f9f1e2` / `#2b2216` with `#c49558` / `#634b2b` borders.
 
 ### Tertiary
-- **Emerald Live** (`#065f46` ink, `#059669` dot Light / `#34d399` ink, `#10b981` dot Dark): Active listeners, successful AI connectivity tests, wired agents, and healthy L0 budgets. Soft fills use `#d1fae5` / `#0e2d24` with `#6ee7b7` / `#1c5c46` borders.
-- **Rose Danger** (`#be123c` Light / `#fb7185` Dark): Failed runs, test errors, error dots, and destructive uninstall/delete controls. Soft fills use `#ffe4e6` / `#361520` with `#fda4af` / `#7f2239` borders.
+- **Emerald Live** (`#166e50` ink, `#1b8a64` dot Light / `#42b88d` ink, `#34b388` dot Dark): Active listeners, successful AI connectivity tests, wired agents, and healthy L0 budgets. Soft fills use `#e2f4ed` / `#102a22` with `#a7dcc9` / `#215444` borders.
+- **Rose Danger** (`#b83248` Light / `#e06c7a` Dark): Failed runs, test errors, error dots, and destructive uninstall/delete controls. Soft fills use `#fce8ec` / `#30181d` with `#f2b8c2` / `#6b2c37` borders.
 - **Per-Agent Chip Hues** (`agent_chip_colors`): Distinct low-chroma pill triads identify the 15 local coding agents in both modes:
   - Claude Code: Amber (`#fef3c7` / `#92400e` Light; `#332510` / `#fcd34d` Dark)
   - Codex CLI: Emerald (`#d1fae5` / `#065f46` Light; `#0e2d24` / `#6ee7b7` Dark)
@@ -254,12 +254,12 @@ The Nordic Fog Blue palette pairs high-legibility cool slates with disciplined s
   - Grok Bot: Cool Stone (`#f1f5f9` / `#334155` Light; `#1e293b` / `#e2e8f0` Dark)
 
 ### Neutral
-- **Frosted Outer Chrome** (`rgba(240, 244, 250, 0.80)` Light / `rgba(11, 16, 27, 0.60)` Dark): Single-layer translucent wash over native OS blur. Titlebar and status bar add an ultra-light tint (`#f4f7fc44` Light / `#00000014` Dark) separated by hairline chrome borders (`#0f172a1c` Light / `#ffffff1c` Dark).
-- **Floating Inset Glass** (`rgba(248, 250, 252, 0.86)` Light / `rgba(19, 25, 38, 0.86)` Dark): Main workspace container with subtle inner edge highlight (`#ffffffc4` Light / `#ffffff22` Dark).
-- **Opaque Surfaces**: Cards use pure `#ffffff` (Light) or `#1a2232` (Dark). Soft tonal wells use `#f8fafd` / `#161d2b`; recessed code wells use `#eef3f8` / `#202a3d`; hover surfaces step to `#e6eef7` / `#263248`; selected surfaces use `#dbeafe` / `#1e3354`.
-- **Borders**: Hairline soft borders `#e2e8f0` / `#263248`, standard borders `#cbd5e1` / `#33425c`, control borders `#748499` / `#4f6382`, strong borders `#64748b`.
-- **Three-Tier Ink**: Focal `#0f172a` / `#f1f5f9`, body `#1e293b` / `#e2e8f0`, secondary `#334155` / `#cbd5e1`, muted `#4b5b70` / `#94a3b8`, disabled `#64748b`.
-- **Chart Series Palette**: `[#4f46e5, #0f766e, #0369a1, #7c3aed, #b45309, #64748b]` (Light) and `[#818cf8, #2dd4bf, #38bdf8, #c084fc, #fbbf24, #94a3b8]` (Dark).
+- **Frosted Outer Chrome** (`rgba(242, 244, 248, 0.82)` Light / `rgba(16, 19, 23, 0.80)` Dark): Single-layer neutral graphite translucent wash over native OS blur. Titlebar and status bar add an ultra-light tint (`#f6f8fb44` Light / `#00000018` Dark) separated by hairline chrome borders (`#11161d1a` Light / `#ffffff18` Dark).
+- **Floating Inset Glass** (`rgba(247, 249, 251, 0.88)` Light / `rgba(19, 22, 27, 0.88)` Dark): Main workspace container with subtle inner edge highlight (`#ffffffcc` Light / `#ffffff1c` Dark).
+- **Opaque Surfaces**: Cards use pure `#ffffff` (Light) or `#1a1e24` (Dark). Soft tonal wells use `#f8fafc` / `#161a20`; recessed code wells use `#edf1f5` / `#22272f`; hover surfaces step to `#e6ecf2` / `#262c36`; selected surfaces use `#dfeaf6` / `#1b2b3e`.
+- **Borders**: Hairline soft borders `#e2e7ee` / `#242a33`, standard borders `#cfd7e1` / `#2e3540`, control borders `#738194` / `#454f5e`, strong borders `#627083` / `#5c6778`.
+- **Three-Tier Ink**: Focal `#11161d` / `#eef1f5`, body `#1f2733` / `#d8dee7`, secondary `#344052` / `#bcc6d4`, muted `#556274` / `#8b95a5`, disabled `#788496` / `#5e6775`.
+- **Chart Series Palette**: `[#2563a8, #1f7a72, #3b76b8, #626ca8, #9a7241, #627083]` (Light) and `[#5891cc, #56b3a7, #6ca3de, #8f8bc4, #c9a26b, #7c8798]` (Dark).
 
 ### Named Rules
 **The Outer-Frost, Inner-Clarity Rule.** Never paint translucent glass behind multi-line reading text, session transcripts, or form controls. Native OS blur shines only through outer chrome (`chrome_rgba`); the workspace sheet uses 86% matte glass, and readable cards stay 100% solid (`bg_card`).
@@ -293,7 +293,7 @@ Memory Recall uses a desktop three-zone shell sized for wide-screen multitasking
 - **Shell Anatomy**:
   - **TitleBar** (top frosted strip): native OS window controls, `20px` `E · 折翼书签 M` mark, `Memory Recall / <breadcrumb>`, optional busy spinner pill (`同步中…` / `提炼中…` / `迁移中…`), and `⌘K` / `Ctrl+K` command-palette trigger.
   - **Global Busy Beam** (conditional): `2px` indeterminate indigo bar directly beneath the titlebar while background sync/distill/migrate runs.
-  - **Left Navigation Rail** (frosted transparent over `chrome_rgba`): `214px` wide (`190px` compact). Primary order is fixed as `实时总览` → `记忆缓存` → `会话与交接`, followed by collapsible `本地来源` and `项目档案` groups, plus pinned bottom `连接 Agent` and `设置` rows.
+  - **Left Navigation Rail** (frosted transparent over `chrome_rgba`): `214px` wide (`190px` compact). Primary order is fixed as `实时总览` → `记忆缓存` → `会话与交接`; the middle region adapts strictly to the active view (`Overview`: `已接入回流` vs `仅旁路采集` health groups; `Project`: inline-searchable `项目档案` with `全部项目` and `L0`/`L1·N` badges; `Conversations`/`Transfer`: combinable `按来源筛选` 2-column chip cloud × `按项目筛选` list; `Connect`/`Settings`: clean rail). Pinned bottom rows hold `连接 Agent` and `设置`.
   - **Floating Inset Workspace**: `flex-1` area padded `pr: 8px`, `py: 6px`, enclosing the rounded (`12px`) `bg_inset_rgba` container with a crisp 1px `border_inset_rgba` frame.
   - **Status Bar** (bottom frosted strip): `28px` high with live listener dot, detected source count, last sync timestamp, and instant sync trigger.
 - **Page Archetypes & Spacing Rhythm**:
@@ -367,11 +367,11 @@ Native `gpui-component` controls styled via solid `Theme::colors.background = bg
 
 ### Navigation Rail & Tray Micro-Capsule
 Minimal persistent chrome that stays visually lighter than the inset workspace.
-- **Sidebar Items**: `7px` radius, `12px` Medium UI label; active item receives elevated solid white/card pill contrast over the frosted rail. Collapsible `本地来源` and `项目档案` sections keep long project lists out of the way of local source status.
+- **Sidebar Items**: `7px` radius, `12px` Medium UI label; active item receives elevated solid white/card pill contrast over the frosted rail. The contextual middle rail scopes every control to the active view (solid `status_dot` for wired agents vs hollow `status_ring` for capture-only agents, compact 2-column source chips in `会话与交接`, and inline project search + `L0`/`L1·N` tier badges in `记忆缓存`), eliminating cross-view teleportation.
 - **Tray Micro-Capsule**: Standalone `412×504` frosted popover displaying compact health metrics, recent flow, quick view jumps, and instant sync.
 
 ### Signature Canvases
-- **`实时记忆流转` Constellation Flow (`route_canvas.rs`)**: `336px`-tall GPU canvas dynamically ranking top agent pills from all 15 local agents (`ALL_ROUTE_AGENTS`) by detection, wiring, recent hits, and session activity, alongside the central **E · 折翼书签 M** gateway tile, a 12-orb `L1 · 记忆索引` constellation, and an `L2 · 会话归档` bar strip anchored directly via luminous sockets. Hovering or pinning any node illuminates its optical circuit and populates the reserved `36px` Focus Inspector Dock below without layout shift. Motion runs on a constant animation ID (`"gateway-constellation-live"`) with a `4200ms` linear loop using strictly integer harmonics of `TAU` / `1.0`.
+- **`实时记忆流转` Constellation Flow (`route_canvas.rs`)**: `336px`-tall GPU canvas dynamically ranking top agent pills from all 15 local agents (`ALL_ROUTE_AGENTS`) by detection, wiring, recent hits, and session activity, alongside the central **E · 折翼书签 M** gateway tile, a calm 12-orb `L1 · 记忆索引` constellation (restricted to Glacier / Teal / Sandstone), and a **monochromatic quiet-horizon** `L2 · 会话归档` bar strip (`#38414e` Dark / `#c3ceda` Light idle bars) that illuminates only focused routes. Hovering or pinning any node illuminates its optical circuit and populates the reserved `36px` Focus Inspector Dock below without layout shift. Motion runs on a constant animation ID (`"gateway-constellation-live"`) with a `4200ms` linear loop using strictly integer harmonics of `TAU` / `1.0`.
 - **`记忆缓存` 2.5D Strata (`cache_strata_canvas.rs`)**: `436px`-tall (`350px` compact) layered isometric overview presenting `L0` (Indigo), `L1` (Teal), and `L2` (Ochre) stacked planes side by side with matched summary cards. Hover transitions run at `220ms` (`ease_out_expo`); clicking any plane drills smoothly (`170ms`) into that tier's full contents.
 
 ## Do's and Don'ts

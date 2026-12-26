@@ -190,71 +190,70 @@ pub struct Palette {
 }
 
 pub const LIGHT_PALETTE: Palette = Palette {
-    // ~80% luminous milky glass: stays bright & legible even over a dark wallpaper
-    // (40% tint used to turn murky gray and kill sidebar contrast).
-    chrome_rgba: 0xf0f4facc,
-    titlebar_rgba: 0xf4f7fc44,
+    // ~82% luminous milky neutral glass: zero purple cast, stays crisp over dark wallpapers.
+    chrome_rgba: 0xf2f4f8d2,
+    titlebar_rgba: 0xf6f8fb44,
     sidebar_rgba: 0x00000000,
-    statusbar_rgba: 0xf4f7fc44,
-    chrome_border_rgba: 0x0f172a1c,
+    statusbar_rgba: 0xf6f8fb44,
+    chrome_border_rgba: 0x11161d1a,
 
-    bg_inset_rgba: 0xf8fafcdc,
-    border_inset_rgba: 0xffffffc4,
-    bg_inset: 0xf7f9fc,
-    border_inset: 0xd4dfec,
-    bg_canvas: 0xf7f9fc,
-    bg_list_col: 0xf2f6fb,
+    bg_inset_rgba: 0xf7f9fbe0,
+    border_inset_rgba: 0xffffffcc,
+    bg_inset: 0xf6f8fa,
+    border_inset: 0xd4dce5,
+    bg_canvas: 0xf6f8fa,
+    bg_list_col: 0xf2f5f8,
     bg_card: 0xffffff,
-    bg_soft: 0xf8fafd,
-    bg_well: 0xeef3f8,
-    bg_hover: 0xe6eef7,
-    bg_selected: 0xdbeafe,
-    bg_backdrop: 0x0f172a5c,
+    bg_soft: 0xf8fafc,
+    bg_well: 0xedf1f5,
+    bg_hover: 0xe6ecf2,
+    bg_selected: 0xdfeaf6,
+    bg_backdrop: 0x11161d58,
 
-    border_soft: 0xe2e8f0,
-    border: 0xcbd5e1,
-    border_control: 0x748499,
-    border_strong: 0x64748b,
-    border_focus: 0x4f46e5,
-    border_selected: 0x6366f1,
+    border_soft: 0xe2e7ee,
+    border: 0xcfd7e1,
+    border_control: 0x738194,
+    border_strong: 0x627083,
+    border_focus: 0x2563a8,
+    border_selected: 0x3b76b8,
 
-    ink_focal: 0x0f172a,
-    ink: 0x1e293b,
-    ink_2: 0x334155,
-    ink_muted: 0x4b5b70,
-    ink_disabled: 0x64748b,
+    ink_focal: 0x11161d,
+    ink: 0x1f2733,
+    ink_2: 0x344052,
+    ink_muted: 0x556274,
+    ink_disabled: 0x788496,
     ink_inverse: 0xf8fafc,
 
-    indigo: 0x4f46e5,
-    indigo_hover: 0x4338ca,
-    indigo_active: 0x3730a3,
-    indigo_soft: 0xe0e7ff,
-    indigo_wash: 0xeef2ff,
-    indigo_border: 0xc7d2fe,
-    indigo_meta: 0x3f4f73,
+    indigo: 0x2563a8,
+    indigo_hover: 0x1e5490,
+    indigo_active: 0x1a4678,
+    indigo_soft: 0xe6f0fa,
+    indigo_wash: 0xf0f6fc,
+    indigo_border: 0xb8d2ee,
+    indigo_meta: 0x3b5878,
 
-    teal: 0x0f766e,
-    teal_soft: 0xccfbf1,
-    teal_border: 0x5eead4,
+    teal: 0x1f7a72,
+    teal_soft: 0xe2f5f3,
+    teal_border: 0x99d9d2,
 
-    ochre: 0x92400e,
-    ochre_soft: 0xfef3c7,
-    ochre_border: 0xd97706,
-    ochre_subtle_border: 0xfcd34d,
-    ochre_meta: 0x78350f,
-    star_gold: 0xb45309,
+    ochre: 0x8a6235,
+    ochre_soft: 0xf9f1e2,
+    ochre_border: 0xc49558,
+    ochre_subtle_border: 0xe2c496,
+    ochre_meta: 0x73512b,
+    star_gold: 0xb07d3c,
 
-    ok: 0x065f46,
-    ok_switch: 0x047857,
-    ok_dot: 0x059669,
-    ok_soft: 0xd1fae5,
-    ok_border: 0x6ee7b7,
-    ok_meta: 0x064e3b,
+    ok: 0x166e50,
+    ok_switch: 0x1b8a64,
+    ok_dot: 0x1b8a64,
+    ok_soft: 0xe2f4ed,
+    ok_border: 0xa7dcc9,
+    ok_meta: 0x145941,
 
-    rose: 0xbe123c,
-    rose_soft: 0xffe4e6,
-    rose_border: 0xfda4af,
-    rose_strong_border: 0xe11d48,
+    rose: 0xb83248,
+    rose_soft: 0xfce8ec,
+    rose_border: 0xf2b8c2,
+    rose_strong_border: 0xd44058,
 
     diff_add_bg: 0xdcfce7,
     diff_add_fg: 0x166534,
@@ -263,95 +262,96 @@ pub const LIGHT_PALETTE: Palette = Palette {
 
     dot_idle: 0x64748b,
 
-    teal_hover: 0xb2f5ea,
-    teal_active: 0x99f6e4,
-    ochre_hover: 0xfde68a,
-    ochre_active: 0xfcd34d,
-    ok_hover: 0xa7f3d0,
-    ok_active: 0x6ee7b7,
-    rose_hover: 0xfecdd3,
-    rose_active: 0xfda4af,
-    danger_solid_hover: 0x9f1239,
-    danger_solid_active: 0x881337,
+    teal_hover: 0xccece8,
+    teal_active: 0xb5e3de,
+    ochre_hover: 0xf2e4ca,
+    ochre_active: 0xe8d4ae,
+    ok_hover: 0xcbeadf,
+    ok_active: 0xb2dfd0,
+    rose_hover: 0xf8d4dc,
+    rose_active: 0xf3bfc9,
+    danger_solid_hover: 0xa1293d,
+    danger_solid_active: 0x8a2133,
 
-    tab_bar: 0xe2e8f0,
-    switch_off: 0x94a3b8,
-    scroll_thumb_rgba: 0x47586c52,
-    scroll_thumb_hover_rgba: 0x47586c80,
-    area_fill_1_rgba: 0x4f46e524,
-    area_fill_2_rgba: 0x0f766e22,
-    bar_palette: [0x4f46e5, 0x0f766e, 0x0369a1, 0x7c3aed, 0xb45309, 0x64748b],
+    tab_bar: 0xe4e9f0,
+    switch_off: 0x94a1b2,
+    scroll_thumb_rgba: 0x5562744a,
+    scroll_thumb_hover_rgba: 0x55627478,
+    area_fill_1_rgba: 0x2563a822,
+    area_fill_2_rgba: 0x1f7a7220,
+    bar_palette: [0x2563a8, 0x1f7a72, 0x3b76b8, 0x626ca8, 0x9a7241, 0x627083],
     pulse_core: 0xffffff,
-    toast_undo_bg: 0x334155,
-    toast_undo_hover: 0x475569,
-    link_active: 0x312e81,
-    indigo_tint_strong: 0xdbe3ff,
+    toast_undo_bg: 0x2c3645,
+    toast_undo_hover: 0x3c495c,
+    link_active: 0x163b66,
+    indigo_tint_strong: 0xd6e6f7,
 };
 
 pub const DARK_PALETTE: Palette = Palette {
-    chrome_rgba: 0x0b101b99,
-    titlebar_rgba: 0x00000014,
+    // Pure neutral cool graphite (OKLCH C <= 0.008, zero blue-violet cast) + Glacier Steel Blue.
+    chrome_rgba: 0x101317cc,
+    titlebar_rgba: 0x00000018,
     sidebar_rgba: 0x00000000,
-    statusbar_rgba: 0x00000014,
-    chrome_border_rgba: 0xffffff1c,
+    statusbar_rgba: 0x00000018,
+    chrome_border_rgba: 0xffffff18,
 
-    bg_inset_rgba: 0x131926dc,
-    border_inset_rgba: 0xffffff22,
-    bg_inset: 0x121823,
-    border_inset: 0x253044,
-    bg_canvas: 0x121823,
-    bg_list_col: 0x151c29,
-    bg_card: 0x1a2232,
-    bg_soft: 0x161d2b,
-    bg_well: 0x202a3d,
-    bg_hover: 0x263248,
-    bg_selected: 0x1e3354,
-    bg_backdrop: 0x0206178f,
+    bg_inset_rgba: 0x13161be0,
+    border_inset_rgba: 0xffffff1c,
+    bg_inset: 0x13161b,
+    border_inset: 0x242a33,
+    bg_canvas: 0x13161b,
+    bg_list_col: 0x161a20,
+    bg_card: 0x1a1e24,
+    bg_soft: 0x161a20,
+    bg_well: 0x22272f,
+    bg_hover: 0x262c36,
+    bg_selected: 0x1b2b3e,
+    bg_backdrop: 0x05070a94,
 
-    border_soft: 0x263248,
-    border: 0x33425c,
-    border_control: 0x4f6382,
-    border_strong: 0x64748b,
-    border_focus: 0x818cf8,
-    border_selected: 0x818cf8,
+    border_soft: 0x242a33,
+    border: 0x2e3540,
+    border_control: 0x454f5e,
+    border_strong: 0x5c6778,
+    border_focus: 0x6ca3de,
+    border_selected: 0x568bc4,
 
-    ink_focal: 0xf1f5f9,
-    ink: 0xe2e8f0,
-    ink_2: 0xcbd5e1,
-    ink_muted: 0x94a3b8,
-    ink_disabled: 0x64748b,
-    ink_inverse: 0x0b1120,
+    ink_focal: 0xeef1f5,
+    ink: 0xd8dee7,
+    ink_2: 0xbcc6d4,
+    ink_muted: 0x8b95a5,
+    ink_disabled: 0x5e6775,
+    ink_inverse: 0x0d0f12,
 
-    indigo: 0x6366f1,
-    indigo_hover: 0x818cf8,
-    indigo_active: 0xa5b4fc,
-    indigo_soft: 0x1f254a,
-    indigo_wash: 0x1a2040,
-    indigo_border: 0x3b4482,
-    indigo_meta: 0xa5b4fc,
+    indigo: 0x356fb0,
+    indigo_hover: 0x427ec2,
+    indigo_active: 0x7cb2e8,
+    indigo_soft: 0x172536,
+    indigo_wash: 0x152130,
+    indigo_border: 0x2b496d,
+    indigo_meta: 0x8dbce8,
 
-    teal: 0x2dd4bf,
-    teal_soft: 0x102e30,
-    teal_border: 0x1e5e5a,
+    teal: 0x56b3a7,
+    teal_soft: 0x122928,
+    teal_border: 0x24524e,
 
-    ochre: 0xfbbf24,
-    ochre_soft: 0x332510,
-    ochre_border: 0x785216,
-    ochre_subtle_border: 0x5c4014,
-    ochre_meta: 0xfcd34d,
-    star_gold: 0xfbbf24,
+    ochre: 0xc9a26b,
+    ochre_soft: 0x2b2216,
+    ochre_border: 0x634b2b,
+    ochre_subtle_border: 0x4d3b22,
+    ochre_meta: 0xd9b887,
+    star_gold: 0xd4a96a,
 
-    ok: 0x34d399,
-    ok_switch: 0x10b981,
-    ok_dot: 0x10b981,
-    ok_soft: 0x0e2d24,
-    ok_border: 0x1c5c46,
-    ok_meta: 0x6ee7b7,
+    ok: 0x42b88d,
+    ok_switch: 0x289972,
+    ok_dot: 0x34b388,
+    ok_soft: 0x102a22,
+    ok_border: 0x215444,
+    ok_meta: 0x72cfa9,
 
-    rose: 0xfb7185,
-    rose_soft: 0x361520,
-    rose_border: 0x7f2239,
-    rose_strong_border: 0xe11d48,
+    rose: 0xe06c7a,
+    rose_soft: 0x30181d,
+    rose_border: 0x6b2c37,
+    rose_strong_border: 0xc44b5b,
 
     diff_add_bg: 0x102b1d,
     diff_add_fg: 0x86efac,
@@ -360,29 +360,29 @@ pub const DARK_PALETTE: Palette = Palette {
 
     dot_idle: 0x64748b,
 
-    teal_hover: 0x143e42,
-    teal_active: 0x1a5054,
-    ochre_hover: 0x453214,
-    ochre_active: 0x573e18,
-    ok_hover: 0x133e32,
-    ok_active: 0x194f3f,
-    rose_hover: 0x471c2b,
-    rose_active: 0x592335,
-    danger_solid_hover: 0xf43f5e,
-    danger_solid_active: 0xe11d48,
+    teal_hover: 0x173634,
+    teal_active: 0x1e4442,
+    ochre_hover: 0x382c1c,
+    ochre_active: 0x453622,
+    ok_hover: 0x15372d,
+    ok_active: 0x1b4538,
+    rose_hover: 0x3e1f26,
+    rose_active: 0x4d262f,
+    danger_solid_hover: 0xd65b6b,
+    danger_solid_active: 0xb84353,
 
-    tab_bar: 0x202a3d,
-    switch_off: 0x475569,
-    scroll_thumb_rgba: 0x94a3b84a,
-    scroll_thumb_hover_rgba: 0x94a3b87a,
-    area_fill_1_rgba: 0x818cf830,
-    area_fill_2_rgba: 0x2dd4bf2a,
-    bar_palette: [0x818cf8, 0x2dd4bf, 0x38bdf8, 0xc084fc, 0xfbbf24, 0x94a3b8],
+    tab_bar: 0x22272f,
+    switch_off: 0x454f5e,
+    scroll_thumb_rgba: 0x8b95a544,
+    scroll_thumb_hover_rgba: 0x8b95a570,
+    area_fill_1_rgba: 0x6ca3de28,
+    area_fill_2_rgba: 0x56b3a724,
+    bar_palette: [0x5891cc, 0x56b3a7, 0x6ca3de, 0x8f8bc4, 0xc9a26b, 0x7c8798],
     pulse_core: 0xffffff,
-    toast_undo_bg: 0x334155,
-    toast_undo_hover: 0x475569,
-    link_active: 0xc7d2fe,
-    indigo_tint_strong: 0x2b3466,
+    toast_undo_bg: 0x2e3540,
+    toast_undo_hover: 0x3d4654,
+    link_active: 0x9ec7ef,
+    indigo_tint_strong: 0x1f344d,
 };
 
 #[inline]
@@ -605,7 +605,7 @@ fn paint_brand_mark_glyphs(window: &mut Window, ox: f32, oy: f32, w: f32, h: f32
         window.paint_path(path, Hsla::from(rgb(0x334155)));
     }
 
-    // Right ascending wing (electric indigo)
+    // Right ascending wing (glacier steel blue)
     let mut wing = PathBuilder::fill();
     wing.move_to(pt(0.41, 0.54));
     wing.line_to(pt(0.74, 0.20));
@@ -613,7 +613,7 @@ fn paint_brand_mark_glyphs(window: &mut Window, ox: f32, oy: f32, w: f32, h: f32
     wing.line_to(pt(0.55, 0.67));
     wing.close();
     if let Ok(path) = wing.build() {
-        window.paint_path(path, Hsla::from(rgb(0x4f46e5)));
+        window.paint_path(path, Hsla::from(rgb(0x2b6cb0)));
     }
 
     // Forward bookmark chevron (sky blue)
@@ -819,21 +819,21 @@ pub fn agent_chip_colors(agent: &str) -> (u32, u32, u32) {
     let p = pal();
     if is_dark_mode() {
         match agent.to_ascii_lowercase().as_str() {
-            "claude" | "claude-code" | "claude_code" => (0x332510, 0xfcd34d, 0x785216),
-            "codex" | "codex-cli" | "codex_cli" => (0x0e2d24, 0x6ee7b7, 0x1c5c46),
-            "dsh" | "deepseek_harness" | "deepseek-harness" => (0x0c2940, 0x7dd3fc, 0x1d4e75),
-            "opencode" | "open-code" | "open_code" => (0x251b45, 0xc4b5fd, 0x4c378a),
-            "antigravity" | "agy" | "orca" => (0x3b152a, 0xf9a8d4, 0x732850),
-            "zcode" => (0x202a3d, 0xcbd5e1, 0x3b4c6b),
-            "cursor" => (0x1f254a, 0xa5b4fc, 0x3b4482),
-            "gemini_cli" | "gemini-cli" | "geminicli" => (0x172554, 0x93c5fd, 0x1e40af),
-            "workbuddy" | "work-buddy" | "work_buddy" => (0x102e30, 0x5eead4, 0x1e5e5a),
-            "hermes" => (0x3b1d0d, 0xfdba74, 0x9a3412),
-            "pi" | "pi-cli" | "pi_cli" => (0x1f2e0f, 0xbef264, 0x3f6212),
-            "omp" | "oh-my-pi" | "oh_my_pi" => (0x0e2c36, 0x67e8f9, 0x155e75),
-            "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => (0x2c1640, 0xd8b4fe, 0x6b21a8),
-            "trae_cn" | "trae-cn" | "trae" | "traecn" => (0x361520, 0xfda4af, 0x7f2239),
-            "grok_bot" | "grok-bot" | "grokbot" => (0x1e293b, 0xe2e8f0, 0x475569),
+            "claude" | "claude-code" | "claude_code" => (0x2b2216, 0xe0b97e, 0x634b2b),
+            "codex" | "codex-cli" | "codex_cli" => (0x102a22, 0x6cc9a4, 0x215444),
+            "dsh" | "deepseek_harness" | "deepseek-harness" => (0x132636, 0x7cc0e6, 0x254b6b),
+            "opencode" | "open-code" | "open_code" => (0x211e33, 0xb0a7e0, 0x443d6b),
+            "antigravity" | "agy" | "orca" => (0x2f1925, 0xe299bc, 0x61314b),
+            "zcode" => (0x22272f, 0xbcc6d4, 0x3b4452),
+            "cursor" => (0x172536, 0x8dbce8, 0x2b496d),
+            "gemini_cli" | "gemini-cli" | "geminicli" => (0x15233b, 0x89b4e8, 0x27426e),
+            "workbuddy" | "work-buddy" | "work_buddy" => (0x122928, 0x6cc7bc, 0x24524e),
+            "hermes" => (0x301f15, 0xe6ac80, 0x6b432b),
+            "pi" | "pi-cli" | "pi_cli" => (0x1f2b17, 0xb0d17b, 0x3e592b),
+            "omp" | "oh-my-pi" | "oh_my_pi" => (0x112830, 0x73c7d6, 0x225161),
+            "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => (0x271e36, 0xc4abe0, 0x523e73),
+            "trae_cn" | "trae-cn" | "trae" | "traecn" => (0x30181d, 0xe09aa4, 0x6b2c37),
+            "grok_bot" | "grok-bot" | "grokbot" => (0x1e242c, 0xd8dee7, 0x3e4754),
             _ => (p.bg_well, p.ink_2, p.border_soft),
         }
     } else {
@@ -854,6 +854,69 @@ pub fn agent_chip_colors(agent: &str) -> (u32, u32, u32) {
             "trae_cn" | "trae-cn" | "trae" | "traecn" => (0xffe4e6, 0xbe123c, 0xfda4af),
             "grok_bot" | "grok-bot" | "grokbot" => (0xf1f5f9, 0x334155, 0xcbd5e1),
             _ => (p.bg_well, p.ink_2, p.border_soft),
+        }
+    }
+}
+
+pub fn agent_compact_name(agent: &str) -> &'static str {
+    match agent.to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" | "claude_code" => "Claude",
+        "codex" | "codex-cli" | "codex_cli" => "Codex",
+        "dsh" | "deepseek_harness" | "deepseek-harness" => "DSH",
+        "opencode" | "open-code" | "open_code" => "OpenCode",
+        "antigravity" | "agy" | "orca" => "AGY",
+        "zcode" => "ZCode",
+        "cursor" => "Cursor",
+        "gemini_cli" | "gemini-cli" | "geminicli" => "Gemini",
+        "workbuddy" | "work-buddy" | "work_buddy" => "WorkBuddy",
+        "hermes" => "Hermes",
+        "pi" | "pi-cli" | "pi_cli" => "Pi",
+        "omp" | "oh-my-pi" | "oh_my_pi" => "omp",
+        "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => "千问",
+        "trae_cn" | "trae-cn" | "trae" | "traecn" => "Trae",
+        "grok_bot" | "grok-bot" | "grokbot" => "Grok",
+        _ => agent_short_name(agent),
+    }
+}
+
+pub fn agent_dot_color(agent: &str) -> u32 {
+    if is_dark_mode() {
+        match agent.to_ascii_lowercase().as_str() {
+            "claude" | "claude-code" | "claude_code" => 0xd9a864,
+            "codex" | "codex-cli" | "codex_cli" => 0x3fb88b,
+            "dsh" | "deepseek_harness" | "deepseek-harness" => 0x5aaad6,
+            "opencode" | "open-code" | "open_code" => 0x998fd4,
+            "antigravity" | "agy" | "orca" => 0xd67aa6,
+            "zcode" => 0x8b95a5,
+            "cursor" => 0x6ca3de,
+            "gemini_cli" | "gemini-cli" | "geminicli" => 0x6698d4,
+            "workbuddy" | "work-buddy" | "work_buddy" => 0x56b3a7,
+            "hermes" => 0xd49164,
+            "pi" | "pi-cli" | "pi_cli" => 0x93b864,
+            "omp" | "oh-my-pi" | "oh_my_pi" => 0x58afc2,
+            "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => 0xab8ecc,
+            "trae_cn" | "trae-cn" | "trae" | "traecn" => 0xd97785,
+            "grok_bot" | "grok-bot" | "grokbot" => 0xbcc6d4,
+            _ => pal().dot_idle,
+        }
+    } else {
+        match agent.to_ascii_lowercase().as_str() {
+            "claude" | "claude-code" | "claude_code" => 0xd97706,
+            "codex" | "codex-cli" | "codex_cli" => 0x059669,
+            "dsh" | "deepseek_harness" | "deepseek-harness" => 0x0284c7,
+            "opencode" | "open-code" | "open_code" => 0x7c3aed,
+            "antigravity" | "agy" | "orca" => 0xdb2777,
+            "zcode" => 0x64748b,
+            "cursor" => 0x4f46e5,
+            "gemini_cli" | "gemini-cli" | "geminicli" => 0x2563eb,
+            "workbuddy" | "work-buddy" | "work_buddy" => 0x0d9488,
+            "hermes" => 0xea580c,
+            "pi" | "pi-cli" | "pi_cli" => 0x65a30d,
+            "omp" | "oh-my-pi" | "oh_my_pi" => 0x0891b2,
+            "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => 0x9333ea,
+            "trae_cn" | "trae-cn" | "trae" | "traecn" => 0xe11d48,
+            "grok_bot" | "grok-bot" | "grokbot" => 0x475569,
+            _ => pal().dot_idle,
         }
     }
 }
@@ -882,6 +945,15 @@ pub fn status_dot(color_hex: u32) -> Div {
         .size(px(7.))
         .rounded_full()
         .bg(rgb(color_hex))
+        .flex_shrink_0()
+}
+
+pub fn status_ring(color_hex: u32) -> Div {
+    div()
+        .size(px(7.))
+        .rounded_full()
+        .border(px(1.5))
+        .border_color(rgb(color_hex))
         .flex_shrink_0()
 }
 
@@ -1424,5 +1496,35 @@ pub fn memory_kind_tone(kind: &str) -> PillTone {
         "handoff" | "verify" => PillTone::Ochre,
         "preference" => PillTone::Teal,
         _ => PillTone::Accent,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{agent_compact_name, agent_dot_color};
+
+    #[test]
+    fn canonical_agents_have_compact_names_and_dot_colors() {
+        let canonical = [
+            "codex",
+            "claude",
+            "cursor",
+            "gemini_cli",
+            "workbuddy",
+            "opencode",
+            "antigravity",
+            "dsh",
+            "zcode",
+            "hermes",
+            "pi",
+            "omp",
+            "qwen_work",
+            "trae_cn",
+            "grok_bot",
+        ];
+        for id in canonical {
+            assert!(!agent_compact_name(id).is_empty(), "empty compact name for {id}");
+            assert_ne!(agent_dot_color(id), 0, "zero dot color for {id}");
+        }
     }
 }

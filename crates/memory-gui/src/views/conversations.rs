@@ -13,7 +13,9 @@ use crate::state::{
     ProjectTab,
 };
 use crate::theme::{
-    pal, action_btn, agent_short_name, empty_state_card, ghost_btn, pill, pill_with_icon, BtnKind, PillTone, FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_SECTION_TITLE, FONT_UI_SM, MONO_FONT,
+    action_btn, agent_chip_colors, agent_short_name, empty_state_card, ghost_btn, pal, pill,
+    pill_with_icon, BtnKind, PillTone, FONT_BODY, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META,
+    FONT_SECTION_TITLE, FONT_UI_SM, MONO_FONT,
 };
 
 pub fn render_conversations_view(
@@ -48,6 +50,7 @@ fn render_session_list_col(
 ) -> impl IntoElement {
     let has_filters = app.conv_starred_only
         || app.conv_source_filter.is_some()
+        || app.conv_project_filter.is_some()
         || !app.conv_search_query.trim().is_empty();
 
     let mut list_body = v_flex()
@@ -63,7 +66,7 @@ fn render_session_list_col(
             empty_state_card(
                 IconName::Search,
                 "没有匹配的对话",
-                "请尝试调整搜索词，或清空当前来源与收藏筛选。",
+                "请尝试调整搜索词，或清空当前来源、项目与收藏筛选。",
                 Some(
                     action_btn(
                         "conv-empty-clear",
@@ -378,9 +381,83 @@ fn render_session_list_col(
                 ),
         );
     if let Some(ref src) = app.conv_source_filter {
-        filter_row = filter_row.child(pill(agent_short_name(src), PillTone::Accent));
+        let (chip_bg, chip_fg, chip_brd) = agent_chip_colors(src);
+        filter_row = filter_row.child(
+            div()
+                .id("conv-chip-clear-source")
+                .px(px(7.))
+                .py(px(2.5))
+                .rounded_full()
+                .bg(rgb(chip_bg))
+                .border_1()
+                .border_color(rgb(chip_brd))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.88))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.conv_source_filter = None;
+                    this.reload_snapshot(cx);
+                }))
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(chip_fg))
+                        .child(agent_short_name(src)),
+                )
+                .child(
+                    Icon::new(IconName::X)
+                        .xsmall()
+                        .text_color(rgb(chip_fg)),
+                ),
+        );
     }
-    if app.conv_starred_only || app.conv_source_filter.is_some() {
+    if let Some(ref proj) = app.conv_project_filter {
+        filter_row = filter_row.child(
+            div()
+                .id("conv-chip-clear-project")
+                .px(px(7.))
+                .py(px(2.5))
+                .rounded_full()
+                .bg(rgb(pal().indigo_soft))
+                .border_1()
+                .border_color(rgb(pal().indigo_border))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .max_w(px(176.))
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.88))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.conv_project_filter = None;
+                    this.reload_snapshot(cx);
+                }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal().indigo_active))
+                        .child(proj.clone()),
+                )
+                .child(
+                    Icon::new(IconName::X)
+                        .xsmall()
+                        .text_color(rgb(pal().indigo_active))
+                        .flex_shrink_0(),
+                ),
+        );
+    }
+    if app.conv_starred_only
+        || app.conv_source_filter.is_some()
+        || app.conv_project_filter.is_some()
+    {
         filter_row = filter_row.child(ghost_btn(
             "conv-clear-chips",
             "清空",

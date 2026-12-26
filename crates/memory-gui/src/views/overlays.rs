@@ -278,7 +278,14 @@ pub fn render_project_picker(
     } else {
         for (idx, proj) in filtered.iter().enumerate() {
             let is_sel = idx == selected;
-            let is_cur = proj.project == app.active_project;
+            let is_cur = if matches!(
+                app.active_view,
+                crate::state::ActiveView::Conversations | crate::state::ActiveView::Transfer
+            ) {
+                app.conv_project_filter.as_deref() == Some(proj.project.as_str())
+            } else {
+                proj.project == app.active_project
+            };
             let is_pinned = is_pinned_project(&proj.project, &app.snapshot.config);
             let is_hidden = is_hidden_project(&proj.project, &app.snapshot.config);
             let is_noise = is_noise_project_path(&proj.project_path);
@@ -418,6 +425,12 @@ pub fn render_project_picker(
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.active_view == crate::state::ActiveView::Overview {
                             this.focus_overview_project(pid.clone(), cx);
+                        } else if matches!(
+                            this.active_view,
+                            crate::state::ActiveView::Conversations
+                                | crate::state::ActiveView::Transfer
+                        ) {
+                            this.select_conv_project_filter(pid.clone(), cx);
                         } else {
                             this.open_project(pid.clone(), this.project_tab, cx);
                         }

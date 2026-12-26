@@ -1,15 +1,20 @@
-//! Persistent left navigation rail and symmetric 28px bottom status bar.
+//! Persistent left navigation rail (Contextual Rail / 方案 D) and symmetric 28px status bar.
 //!
 //! Visual hierarchy rules:
-//! - Single-layer frosted chrome (inherited from outer root), zero bordered unselected items.
-//! - Plain tabular muted numerals for routine counts (no pill soup); tinted pills
-//!   reserved strictly for attention badges (`待审 N`).
-//! - Compact vertical rhythm fits 8 recent projects + "全部 N 个项目…" + all 6 sources
-//!   at 860px window height without clipping.
+//! - Single-layer frosted chrome (inherited from outer root), zero bordered unselected nav items.
+//! - Primary nav stays fixed (`实时总览` / `记忆缓存` / `会话与交接`), while the middle rail
+//!   adapts strictly to the active view so every click operates on the current page:
+//!   - `Overview`: `已接入回流` vs `仅旁路采集` source health groups.
+//!   - `Project` (`记忆缓存`): inline-searchable project archive with `全部项目` + `L0`/`L1·N` badges.
+//!   - `Conversations` / `Transfer`: combinable `按来源筛选` 2-col chip cloud × `按项目筛选` list.
+//!   - `Connect` / `Settings`: clean rail (no redundant lists alongside page-local controls).
+//! - Hard floor 11px (`FONT_MONO_META`) and plain tabular muted numerals for routine counts.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable};
@@ -17,33 +22,73 @@ use gpui_kit::*;
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    count_wired_agents, is_curated_project, is_hidden_project, is_pinned_project,
-    merge_projects_with_custom, remind_pending_for, short_hhmm, ActiveView, CacheScope, ProjectTab,
-    SettingsTab, UpdateUiState,
+    count_wired_agents, is_agent_wired, is_curated_project, is_hidden_project, is_pinned_project,
+    merge_projects_with_custom, remind_pending_for, short_hhmm, ActiveView, CacheDrillLevel,
+    CacheScope, ProjectTab, SettingsTab, UpdateUiState,
 };
 use crate::theme::{
-    pal, agent_short_name, status_dot, FONT_CAPTION, FONT_UI_SM, MONO_FONT,
+    agent_chip_colors, agent_compact_name, agent_dot_color, agent_short_name, is_dark_mode, pal,
+    status_dot, status_ring, FONT_CAPTION, FONT_MONO_META, FONT_UI_SM, MONO_FONT,
 };
+
+const CANONICAL_SOURCE_ORDER: [&str; 15] = [
+    "codex",
+    "claude",
+    "cursor",
+    "gemini_cli",
+    "workbuddy",
+    "opencode",
+    "antigravity",
+    "dsh",
+    "zcode",
+    "hermes",
+    "pi",
+    "omp",
+    "qwen_work",
+    "trae_cn",
+    "grok_bot",
+];
 
 fn quiet_count(text: impl Into<SharedString>, muted: bool) -> AnyElement {
     div()
-        .text_size(px(FONT_CAPTION))
-        .text_color(rgb(if muted { pal().ink_disabled } else { pal().ink_muted }))
+        .font_family(MONO_FONT)
+        .text_size(px(FONT_MONO_META))
+        .text_color(rgb(if muted {
+            pal().ink_disabled
+        } else {
+            pal().ink_muted
+        }))
         .flex_shrink_0()
         .child(text.into())
         .into_any_element()
 }
 
-fn nav_row(
+fn nav_row_styled(
     id: impl Into<ElementId>,
     active: bool,
     disabled: bool,
+    secondary: bool,
+    muted_label: bool,
     leading: AnyElement,
     label: impl Into<SharedString>,
     mono: bool,
     trailing: Option<AnyElement>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let dark = is_dark_mode();
+    let (bg_col, bd_col) = if active {
+        if secondary {
+            if dark {
+                (rgba(0x3b76b830).into(), rgba(0x6ca3de56).into())
+            } else {
+                (rgb(pal().indigo_soft).into(), rgb(pal().indigo_border).into())
+            }
+        } else {
+            (rgb(pal().bg_card).into(), rgb(pal().border).into())
+        }
+    } else {
+        (gpui::transparent_black(), gpui::transparent_black())
+    };
     let mut row = div()
         .id(id.into())
         .w_full()
@@ -55,17 +100,9 @@ fn nav_row(
         .px(px(8.))
         .py(px(4.5))
         .rounded(px(7.))
-        .bg(if active {
-            rgb(pal().bg_card).into()
-        } else {
-            gpui::transparent_black()
-        })
+        .bg(bg_col)
         .border_1()
-        .border_color(if active {
-            rgb(pal().border).into()
-        } else {
-            gpui::transparent_black()
-        })
+        .border_color(bd_col)
         .child(leading);
 
     let mut text = div()
@@ -82,6 +119,8 @@ fn nav_row(
             pal().ink_disabled
         } else if active {
             pal().indigo_active
+        } else if muted_label {
+            pal().ink_muted
         } else {
             pal().ink_2
         }))
@@ -103,104 +142,453 @@ fn nav_row(
                 if active {
                     s
                 } else {
-                    s.bg(rgb(pal().bg_hover)).text_color(rgb(pal().ink))
+                    s.bg(rgb(pal().bg_hover)).text_color(rgb(if muted_label {
+                        pal().ink_2
+                    } else {
+                        pal().ink
+                    }))
                 }
             })
             .on_click(on_click)
     }
 }
 
-pub fn render_sidebar(
-    app: &MemoryRecallApp,
-    compact: bool,
-    cx: &mut Context<MemoryRecallApp>,
-) -> impl IntoElement {
-    let width = if compact { px(190.) } else { px(214.) };
+fn nav_row(
+    id: impl Into<ElementId>,
+    active: bool,
+    disabled: bool,
+    leading: AnyElement,
+    label: impl Into<SharedString>,
+    mono: bool,
+    trailing: Option<AnyElement>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    nav_row_styled(id, active, disabled, false, false, leading, label, mono, trailing, on_click)
+}
 
-    let all_conv_cnt = app.snapshot.all_sessions_count;
-    let (connected_cnt, detected_cnt) = count_wired_agents(&app.snapshot.connect_agents);
+fn sub_nav_row(
+    id: impl Into<ElementId>,
+    active: bool,
+    muted_label: bool,
+    leading: AnyElement,
+    label: impl Into<SharedString>,
+    mono: bool,
+    trailing: Option<AnyElement>,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    nav_row_styled(id, active, false, true, muted_label, leading, label, mono, trailing, on_click)
+}
 
-    let is_all_active = matches!(app.active_view, ActiveView::Conversations | ActiveView::Transfer)
-        && app.conv_source_filter.is_none();
+fn section_label(title: &'static str, right_text: String, accent_right: bool) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(6.))
+        .px(px(6.))
+        .pt(px(2.))
+        .pb(px(3.))
+        .child(
+            div()
+                .text_size(px(FONT_CAPTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(pal().ink_muted))
+                .child(title),
+        )
+        .child(
+            div()
+                .font_family(MONO_FONT)
+                .text_size(px(FONT_MONO_META))
+                .font_weight(if accent_right {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(rgb(if accent_right {
+                    pal().indigo_active
+                } else {
+                    pal().ink_muted
+                }))
+                .flex_shrink_0()
+                .child(right_text),
+        )
+}
 
-    // Merge discovered DB projects with custom_projects, keeping pinned first.
-    let all_merged = merge_projects_with_custom(&app.snapshot.projects, &app.snapshot.config);
-    let total_projects = all_merged.len();
-    let curated_pool: Vec<&memory_core::ProjectSummary> = {
-        let curated: Vec<_> = all_merged
-            .iter()
-            .filter(|p| is_curated_project(p, &app.snapshot.config))
-            .collect();
-        if curated.is_empty() {
-            all_merged
+fn collapsible_header(
+    id: &'static str,
+    title: &'static str,
+    open: bool,
+    right_text: String,
+    accent_right: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(6.))
+        .px(px(6.))
+        .py(px(3.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(pal().bg_hover)))
+        .on_click(on_click)
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    Icon::new(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .xsmall()
+                    .text_color(rgb(pal().ink_muted)),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal().ink_muted))
+                        .child(title),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_CAPTION))
+                .font_weight(if accent_right {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(rgb(if accent_right {
+                    pal().indigo_active
+                } else {
+                    pal().ink_muted
+                }))
+                .flex_shrink_0()
+                .child(right_text),
+        )
+}
+
+fn collect_visible_sources(app: &MemoryRecallApp) -> Vec<(&'static str, i64, bool, bool, bool)> {
+    // (src_id, session_count, wired, connectable, rank)
+    let mut rows: Vec<(&'static str, i64, bool, bool, usize)> = CANONICAL_SOURCE_ORDER
+        .iter()
+        .enumerate()
+        .filter_map(|(rank, &src_id)| {
+            let status = app.snapshot.connect_agents.iter().find(|a| a.agent == src_id);
+            let detected = status.map(|a| a.detected).unwrap_or(false);
+            let wired = status.is_some_and(is_agent_wired);
+            let connectable = status
+                .map(|a| a.detected && (a.mcp_supported || a.skill_supported || a.hook_supported))
+                .unwrap_or(false);
+            let sess_cnt = app
+                .snapshot
+                .sources
                 .iter()
-                .filter(|p| !is_hidden_project(&p.project, &app.snapshot.config))
-                .collect()
+                .find(|s| s.source == src_id)
+                .map(|s| s.session_count)
+                .unwrap_or(0);
+            let is_filtered = app.conv_source_filter.as_deref() == Some(src_id);
+            let has_data = detected || sess_cnt > 0;
+            (has_data || is_filtered).then_some((src_id, sess_cnt, wired, connectable, rank))
+        })
+        .collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.4.cmp(&b.4)));
+    rows.into_iter()
+        .map(|(src_id, sess_cnt, wired, connectable, _)| (src_id, sess_cnt, wired, connectable, true))
+        .collect()
+}
+
+fn tier_badge(label: String, is_l0: bool) -> AnyElement {
+    div()
+        .px(px(5.))
+        .py(px(1.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(rgb(if is_l0 {
+            pal().indigo_border
         } else {
-            curated
+            pal().teal_border
+        }))
+        .bg(rgb(if is_l0 {
+            pal().indigo_soft
+        } else {
+            pal().teal_soft
+        }))
+        .font_family(MONO_FONT)
+        .text_size(px(FONT_MONO_META))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(if is_l0 {
+            pal().indigo_active
+        } else {
+            pal().teal
+        }))
+        .flex_shrink_0()
+        .child(label)
+        .into_any_element()
+}
+
+fn render_overview_sources_section(
+    app: &MemoryRecallApp,
+    cx: &mut Context<MemoryRecallApp>,
+) -> AnyElement {
+    let sources = collect_visible_sources(app);
+    if sources.is_empty() {
+        return v_flex()
+            .gap(px(2.))
+            .child(section_label("本地来源", "0 活跃".to_string(), false))
+            .child(nav_row(
+                "sb-src-empty",
+                false,
+                false,
+                status_dot(pal().dot_idle).into_any_element(),
+                "暂未检出本地来源",
+                false,
+                None,
+                cx.listener(|this, _, _, cx| {
+                    this.settings_tab = SettingsTab::Sources;
+                    this.set_view(ActiveView::Settings);
+                    cx.notify();
+                }),
+            ))
+            .into_any_element();
+    }
+
+    let wired: Vec<_> = sources.iter().copied().filter(|s| s.2).collect();
+    let unwired: Vec<_> = sources.iter().copied().filter(|s| !s.2).collect();
+
+    let mut container = v_flex().gap(px(14.));
+
+    if !wired.is_empty() {
+        let mut group = v_flex()
+            .gap(px(1.))
+            .child(section_label("已接入回流", wired.len().to_string(), false));
+        for (src_id, sess_cnt, _, _, _) in wired {
+            let sid = src_id.to_string();
+            group = group.child(sub_nav_row(
+                SharedString::from(format!("sb-ov-wired-{src_id}")),
+                false,
+                false,
+                status_dot(agent_dot_color(src_id)).into_any_element(),
+                agent_short_name(src_id),
+                false,
+                Some(quiet_count(sess_cnt.to_string(), sess_cnt == 0)),
+                cx.listener(move |this, _, _, cx| {
+                    this.open_agent_conversations(sid.clone(), None, cx);
+                }),
+            ));
         }
-    };
-    let mut visible_projects: Vec<&memory_core::ProjectSummary> =
-        curated_pool.iter().copied().take(6).collect();
-    if !app.active_project.is_empty()
-        && !visible_projects.iter().any(|p| p.project == app.active_project)
-    {
-        if let Some(extra) = all_merged.iter().find(|p| p.project == app.active_project) {
-            visible_projects.push(extra);
+        container = container.child(group);
+    }
+
+    if !unwired.is_empty() {
+        let dark = is_dark_mode();
+        let mut group = v_flex()
+            .gap(px(1.))
+            .child(section_label("仅旁路采集", unwired.len().to_string(), false));
+        for (src_id, sess_cnt, _, connectable, _) in unwired {
+            let sid = src_id.to_string();
+            let trailing = if connectable {
+                div()
+                    .px(px(5.5))
+                    .py(px(1.))
+                    .rounded(px(5.))
+                    .bg(rgba(if dark { 0xffffff0e } else { 0x0f172a0a }))
+                    .border_1()
+                    .border_color(rgba(pal().chrome_border_rgba))
+                    .text_size(px(FONT_MONO_META))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(pal().ink_muted))
+                    .flex_shrink_0()
+                    .child("待接入")
+                    .into_any_element()
+            } else {
+                quiet_count(sess_cnt.to_string(), sess_cnt == 0)
+            };
+            group = group.child(sub_nav_row(
+                SharedString::from(format!("sb-ov-cap-{src_id}")),
+                false,
+                true,
+                status_ring(agent_dot_color(src_id)).into_any_element(),
+                agent_short_name(src_id),
+                false,
+                Some(trailing),
+                cx.listener(move |this, _, _, cx| {
+                    if connectable {
+                        this.open_connect_agent(sid.clone(), cx);
+                    } else {
+                        this.open_agent_conversations(sid.clone(), None, cx);
+                    }
+                }),
+            ));
+        }
+        container = container.child(group);
+    }
+
+    container.into_any_element()
+}
+
+fn render_cache_projects_section(
+    app: &MemoryRecallApp,
+    all_merged: &[memory_core::ProjectSummary],
+    curated_pool: &[&memory_core::ProjectSummary],
+    cx: &mut Context<MemoryRecallApp>,
+) -> AnyElement {
+    let total_projects = all_merged.len();
+    let projects_open = app.sidebar_projects_open;
+    let query = app.sidebar_project_query.trim().to_lowercase();
+
+    let header = collapsible_header(
+        "sb-toggle-projects",
+        "项目档案",
+        projects_open,
+        format!("{}/{}", curated_pool.len(), total_projects),
+        false,
+        cx.listener(|this, _, _, cx| {
+            this.sidebar_projects_open = !this.sidebar_projects_open;
+            cx.notify();
+        }),
+    );
+
+    if !projects_open {
+        return v_flex().gap(px(2.)).child(header).into_any_element();
+    }
+
+    // Precompute per-project (has_l0, l1_count) across active project-scoped memories.
+    let mut tier_stats: BTreeMap<&str, (bool, usize)> = BTreeMap::new();
+    for m in &app.snapshot.all_memories {
+        if m.scope == "project" && m.status == "active" {
+            let entry = tier_stats.entry(m.project.as_str()).or_insert((false, 0));
+            if m.tier == "l0" {
+                entry.0 = true;
+            } else if m.tier == "l1" {
+                entry.1 += 1;
+            }
         }
     }
 
-    let mut project_rows = v_flex().gap(px(1.));
+    let mut body = v_flex().gap(px(2.)).child(
+        div().px(px(2.)).pb(px(3.)).child(
+            Input::new(&app.sidebar_project_search_input)
+                .h(px(26.))
+                .cleanable(true)
+                .aria_label("筛选项目")
+                .prefix(
+                    Icon::new(IconName::Search)
+                        .xsmall()
+                        .text_color(rgb(pal().ink_muted)),
+                ),
+        ),
+    );
+
+    if query.is_empty() {
+        let all_active =
+            app.cache_scope == CacheScope::AllProjects && app.project_tab == ProjectTab::Context;
+        body = body.child(sub_nav_row(
+            "sb-cache-all-projects",
+            all_active,
+            false,
+            Icon::new(IconName::Layers)
+                .xsmall()
+                .text_color(rgb(if all_active {
+                    pal().indigo_active
+                } else {
+                    pal().ink_muted
+                }))
+                .flex_shrink_0()
+                .into_any_element(),
+            "全部项目",
+            false,
+            Some(quiet_count(total_projects.to_string(), total_projects == 0)),
+            cx.listener(|this, _, _, cx| {
+                this.project_tab = ProjectTab::Context;
+                this.cache_scope = CacheScope::AllProjects;
+                this.cache_drill = CacheDrillLevel::Overview;
+                cx.notify();
+            }),
+        ));
+    }
+
+    let mut visible_projects: Vec<&memory_core::ProjectSummary> = if !query.is_empty() {
+        all_merged
+            .iter()
+            .filter(|p| !is_hidden_project(&p.project, &app.snapshot.config))
+            .filter(|p| {
+                p.project.to_lowercase().contains(&query)
+                    || p.project_path.to_lowercase().contains(&query)
+            })
+            .take(12)
+            .collect()
+    } else {
+        let mut list: Vec<&memory_core::ProjectSummary> =
+            curated_pool.iter().copied().take(10).collect();
+        if app.cache_scope == CacheScope::SingleProject
+            && !app.active_project.is_empty()
+            && !list.iter().any(|p| p.project == app.active_project)
+        {
+            if let Some(extra) = all_merged.iter().find(|p| p.project == app.active_project) {
+                list.push(extra);
+            }
+        }
+        list
+    };
+
     if visible_projects.is_empty() {
-        project_rows = project_rows.child(
+        body = body.child(
             div()
                 .px(px(9.))
-                .py(px(3.))
+                .py(px(4.))
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(pal().ink_muted))
-                .child("暂无常用项目"),
+                .child(if query.is_empty() {
+                    "暂无常用项目"
+                } else {
+                    "未找到匹配项目"
+                }),
         );
     } else {
-        for proj in visible_projects {
+        for proj in visible_projects.drain(..) {
             let pid = proj.project.clone();
             let pid_click = pid.clone();
-            let pr_cnt = 0usize;
             let pinned = is_pinned_project(&proj.project, &app.snapshot.config);
-            let active = app.active_view == ActiveView::Project
-                && app.cache_scope == CacheScope::SingleProject
+            let active = app.cache_scope == CacheScope::SingleProject
                 && app.active_project == proj.project;
+            let (has_l0, l1_count) = tier_stats
+                .get(proj.project.as_str())
+                .copied()
+                .unwrap_or((false, 0));
             let remind_pending = remind_pending_for(
                 &app.snapshot.auto_organize_candidates,
                 &app.snapshot.config,
                 &proj.project,
             )
             .is_some();
-            let trailing = if pr_cnt > 0 || remind_pending {
-                let mut t = h_flex().items_center().gap(px(6.)).flex_shrink_0();
-                if remind_pending {
-                    // Calm ambient dot: new conversations are waiting to be organized.
-                    t = t.child(
-                        div()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(rgb(pal().indigo))
-                            .flex_shrink_0(),
-                    );
-                }
-                if pr_cnt > 0 {
-                    t = t.child(
-                        div()
-                            .text_size(px(FONT_CAPTION))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(pal().ochre))
-                            .flex_shrink_0()
-                            .child(pr_cnt.to_string()),
-                    );
-                }
-                Some(t.into_any_element())
+
+            let mut trailing_row = h_flex().items_center().gap(px(4.)).flex_shrink_0();
+            if remind_pending {
+                trailing_row = trailing_row.child(
+                    div()
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(rgb(pal().indigo))
+                        .flex_shrink_0(),
+                );
+            }
+            let badge = if has_l0 {
+                tier_badge("L0".to_string(), true)
+            } else if l1_count > 0 {
+                tier_badge(format!("L1·{l1_count}"), false)
             } else {
-                None
+                quiet_count(proj.session_count.to_string(), proj.session_count == 0)
             };
+            trailing_row = trailing_row.child(badge);
+
             let leading = if pinned {
                 Icon::new(IconName::Star)
                     .xsmall()
@@ -208,23 +596,30 @@ pub fn render_sidebar(
                     .flex_shrink_0()
                     .into_any_element()
             } else {
-                status_dot(if active { pal().indigo } else { 0x94a3b8 }).into_any_element()
+                status_dot(if active || has_l0 {
+                    pal().indigo
+                } else {
+                    pal().dot_idle
+                })
+                .into_any_element()
             };
-            project_rows = project_rows.child(nav_row(
+
+            body = body.child(sub_nav_row(
                 SharedString::from(format!("sb-proj-{pid}")),
                 active,
                 false,
                 leading,
                 pid,
                 true,
-                trailing,
+                Some(trailing_row.into_any_element()),
                 cx.listener(move |this, _, _, cx| {
                     this.open_project(pid_click.clone(), ProjectTab::Context, cx);
                 }),
             ));
         }
     }
-    project_rows = project_rows.child(nav_row(
+
+    body = body.child(nav_row(
         "sb-proj-all",
         false,
         false,
@@ -241,176 +636,436 @@ pub fn render_sidebar(
         }),
     ));
 
-    let canonical_order = [
-        "codex",
-        "claude",
-        "cursor",
-        "gemini_cli",
-        "workbuddy",
-        "opencode",
-        "antigravity",
-        "dsh",
-        "zcode",
-        "hermes",
-        "pi",
-        "omp",
-        "qwen_work",
-        "trae_cn",
-        "grok_bot",
-    ];
-    let mut visible_sources: Vec<(&str, i64, bool, usize)> = canonical_order
-        .iter()
-        .enumerate()
-        .filter_map(|(rank, &src_id)| {
-            let detected = app
-                .snapshot
-                .connect_agents
-                .iter()
-                .find(|a| a.agent == src_id)
-                .map(|a| a.detected)
-                .unwrap_or(false);
-            let sess_cnt = app
-                .snapshot
-                .sources
-                .iter()
-                .find(|s| s.source == src_id)
-                .map(|s| s.session_count)
-                .unwrap_or(0);
-            let is_filtered = app.conv_source_filter.as_deref() == Some(src_id);
-            let has_data = detected || sess_cnt > 0;
-            (has_data || is_filtered).then_some((src_id, sess_cnt, has_data, rank))
-        })
-        .collect();
-    visible_sources.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.3.cmp(&b.3)));
-    let active_sources_cnt = visible_sources.len();
+    v_flex().gap(px(3.)).child(header).child(body).into_any_element()
+}
 
-    let mut source_rows = v_flex().gap(px(1.));
-    if visible_sources.is_empty() {
-        source_rows = source_rows.child(nav_row(
-            "sb-src-empty",
-            false,
-            false,
-            status_dot(pal().dot_idle).into_any_element(),
-            "暂未检出本地来源",
-            false,
-            None,
-            cx.listener(|this, _, _, cx| {
-                this.settings_tab = SettingsTab::Sources;
-                this.set_view(ActiveView::Settings);
-                cx.notify();
-            }),
-        ));
-    } else {
-        for (src_id, sess_cnt, has_data, _) in visible_sources {
-            let active = app.active_view == ActiveView::Conversations
-                && app.conv_source_filter.as_deref() == Some(src_id);
-            let sid = src_id.to_string();
-            source_rows = source_rows.child(nav_row(
-                SharedString::from(format!("sb-src-{src_id}")),
-                active,
-                false,
-                status_dot(if has_data { pal().ok_dot } else { pal().dot_idle }).into_any_element(),
-                agent_short_name(src_id),
-                false,
-                Some(quiet_count(sess_cnt.to_string(), sess_cnt == 0)),
-                cx.listener(move |this, _, _, cx| {
-                    this.toggle_source_filter(sid.clone(), cx);
-                }),
-            ));
-        }
-    }
-
+fn render_conv_filters_section(
+    app: &MemoryRecallApp,
+    all_merged: &[memory_core::ProjectSummary],
+    curated_pool: &[&memory_core::ProjectSummary],
+    cx: &mut Context<MemoryRecallApp>,
+) -> AnyElement {
+    let sources = collect_visible_sources(app);
+    let active_sources_cnt = sources.len();
+    let total_projects = all_merged.len();
     let sources_open = app.sidebar_sources_open;
     let projects_open = app.sidebar_projects_open;
 
-    let sources_header = div()
-        .id("sb-toggle-sources")
-        .w_full()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(6.))
-        .px(px(6.))
-        .py(px(3.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(pal().bg_hover)))
-        .on_click(cx.listener(|this, _, _, cx| {
+    let src_right = if app.conv_source_filter.is_some() {
+        "已选 1".to_string()
+    } else {
+        format!("{active_sources_cnt} 活跃")
+    };
+    let sources_header = collapsible_header(
+        "sb-toggle-sources",
+        "按来源筛选",
+        sources_open,
+        src_right,
+        app.conv_source_filter.is_some(),
+        cx.listener(|this, _, _, cx| {
             this.sidebar_sources_open = !this.sidebar_sources_open;
             cx.notify();
-        }))
-        .child(
-            h_flex()
-                .items_center()
-                .gap(px(4.))
-                .child(
-                    Icon::new(if sources_open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .xsmall()
-                    .text_color(rgb(pal().ink_muted)),
-                )
-                .child(
-                    div()
-                        .text_size(px(FONT_CAPTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(pal().ink_muted))
-                        .child("本地来源"),
-                ),
-        )
-        .child(quiet_count(format!("{active_sources_cnt} 活跃"), active_sources_cnt == 0));
+        }),
+    );
 
-    let projects_header = div()
-        .id("sb-toggle-projects")
-        .w_full()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .gap(px(6.))
-        .px(px(6.))
-        .py(px(3.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(pal().bg_hover)))
-        .on_click(cx.listener(|this, _, _, cx| {
+    let mut sources_section = v_flex().gap(px(4.)).child(sources_header);
+    if sources_open {
+        if sources.is_empty() {
+            sources_section = sources_section.child(
+                div()
+                    .px(px(8.))
+                    .py(px(3.))
+                    .text_size(px(FONT_CAPTION))
+                    .text_color(rgb(pal().ink_muted))
+                    .child("暂未检出本地来源"),
+            );
+        } else {
+            let mut shown: Vec<_> = if app.sidebar_sources_expanded {
+                sources.clone()
+            } else {
+                let mut slice: Vec<_> = sources.iter().copied().take(8).collect();
+                if let Some(ref active_src) = app.conv_source_filter {
+                    if !slice.iter().any(|s| s.0 == active_src.as_str()) {
+                        if let Some(extra) = sources.iter().copied().find(|s| s.0 == active_src.as_str()) {
+                            slice.push(extra);
+                        }
+                    }
+                }
+                slice
+            };
+
+            let dark = is_dark_mode();
+            let mut cloud = v_flex().gap(px(5.));
+            for pair in shown.chunks(2) {
+                let mut row = h_flex().w_full().gap(px(5.));
+                for &(src_id, sess_cnt, wired, _, _) in pair {
+                    let selected = app.conv_source_filter.as_deref() == Some(src_id);
+                    let (chip_bg, chip_fg, chip_brd) = agent_chip_colors(src_id);
+                    let dot_hex = agent_dot_color(src_id);
+                    let sid = src_id.to_string();
+                    let dot_el = if wired {
+                        status_dot(dot_hex).size(px(6.5)).into_any_element()
+                    } else {
+                        status_ring(dot_hex).size(px(6.5)).into_any_element()
+                    };
+                    let (bg_col, bd_col, hover_bg, hover_bd): (Rgba, Rgba, Rgba, Rgba) = if selected {
+                        (rgb(chip_bg), rgb(chip_brd), rgb(chip_bg), rgb(chip_brd))
+                    } else if dark {
+                        (
+                            rgba(0xffffff0d),
+                            rgba(0xffffff1a),
+                            rgba(0xffffff1a),
+                            rgba(0xffffff2e),
+                        )
+                    } else {
+                        (
+                            rgba(0x0f172a0b),
+                            rgba(0x0f172a16),
+                            rgb(pal().bg_hover),
+                            rgb(pal().border),
+                        )
+                    };
+                    let count_col: Hsla = if selected {
+                        Hsla {
+                            a: 0.80,
+                            ..Hsla::from(rgb(chip_fg))
+                        }
+                    } else {
+                        Hsla::from(rgb(pal().ink_muted))
+                    };
+
+                    row = row.child(
+                        div()
+                            .id(SharedString::from(format!("sb-src-chip-{src_id}")))
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(26.))
+                            .px(px(7.))
+                            .rounded(px(7.))
+                            .border_1()
+                            .bg(bg_col)
+                            .border_color(bd_col)
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.5))
+                            .cursor_pointer()
+                            .hover(move |s| {
+                                if selected {
+                                    s
+                                } else {
+                                    s.bg(hover_bg).border_color(hover_bd)
+                                }
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_source_filter(sid.clone(), cx);
+                            }))
+                            .child(dot_el)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(FONT_MONO_META))
+                                    .font_weight(if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(rgb(if selected { chip_fg } else { pal().ink_2 }))
+                                    .child(agent_compact_name(src_id)),
+                            )
+                            .child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(FONT_MONO_META))
+                                    .text_color(count_col)
+                                    .flex_shrink_0()
+                                    .child(sess_cnt.to_string()),
+                            ),
+                    );
+                }
+                if pair.len() == 1 {
+                    row = row.child(div().flex_1().min_w_0());
+                }
+                cloud = cloud.child(row);
+            }
+            sources_section = sources_section.child(cloud);
+
+            if sources.len() > 8 {
+                let expanded = app.sidebar_sources_expanded;
+                sources_section = sources_section.child(
+                    div()
+                        .id("sb-src-toggle-expand")
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(6.))
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(pal().indigo_active))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(pal().bg_hover)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sidebar_sources_expanded = !this.sidebar_sources_expanded;
+                            cx.notify();
+                        }))
+                        .child(if expanded {
+                            "收起".to_string()
+                        } else {
+                            format!("展开全部 {} 个来源", sources.len())
+                        }),
+                );
+            }
+            shown.clear();
+        }
+    }
+
+    let proj_right = if app.conv_project_filter.is_some() {
+        "已选 1".to_string()
+    } else {
+        format!("{}/{}", curated_pool.len(), total_projects)
+    };
+    let projects_header = collapsible_header(
+        "sb-toggle-projects",
+        "按项目筛选",
+        projects_open,
+        proj_right,
+        app.conv_project_filter.is_some(),
+        cx.listener(|this, _, _, cx| {
             this.sidebar_projects_open = !this.sidebar_projects_open;
             cx.notify();
-        }))
-        .child(
-            h_flex()
-                .items_center()
-                .gap(px(4.))
-                .child(
-                    Icon::new(if projects_open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .xsmall()
-                    .text_color(rgb(pal().ink_muted)),
-                )
-                .child(
-                    div()
-                        .text_size(px(FONT_CAPTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(pal().ink_muted))
-                        .child("项目档案"),
-                ),
-        )
-        .child(quiet_count(format!("{}/{}", curated_pool.len(), total_projects), false));
-
-    let mut sources_section = v_flex().gap(px(2.)).child(sources_header);
-    if sources_open {
-        sources_section = sources_section.child(source_rows);
-    }
+        }),
+    );
 
     let mut projects_section = v_flex().gap(px(2.)).child(projects_header);
     if projects_open {
-        projects_section = projects_section.child(project_rows);
+        let mut visible_projects: Vec<&memory_core::ProjectSummary> =
+            curated_pool.iter().copied().take(8).collect();
+        if let Some(ref pf) = app.conv_project_filter {
+            if !visible_projects.iter().any(|p| p.project == *pf) {
+                if let Some(extra) = all_merged.iter().find(|p| p.project == *pf) {
+                    visible_projects.push(extra);
+                }
+            }
+        }
+
+        if visible_projects.is_empty() {
+            projects_section = projects_section.child(
+                div()
+                    .px(px(9.))
+                    .py(px(3.))
+                    .text_size(px(FONT_CAPTION))
+                    .text_color(rgb(pal().ink_muted))
+                    .child("暂无常用项目"),
+            );
+        } else {
+            for proj in visible_projects {
+                let pid = proj.project.clone();
+                let pid_click = pid.clone();
+                let pinned = is_pinned_project(&proj.project, &app.snapshot.config);
+                let has_active_sess = app.snapshot.active_session_projects.contains(&proj.project);
+                let active = app.conv_project_filter.as_deref() == Some(proj.project.as_str());
+
+                let leading = if has_active_sess {
+                    status_dot(pal().ok_dot).into_any_element()
+                } else if pinned {
+                    Icon::new(IconName::Star)
+                        .xsmall()
+                        .text_color(rgb(pal().star_gold))
+                        .flex_shrink_0()
+                        .into_any_element()
+                } else {
+                    status_dot(if active {
+                        pal().indigo
+                    } else {
+                        pal().dot_idle
+                    })
+                    .into_any_element()
+                };
+
+                projects_section = projects_section.child(sub_nav_row(
+                    SharedString::from(format!("sb-conv-proj-{pid}")),
+                    active,
+                    false,
+                    leading,
+                    pid,
+                    true,
+                    Some(quiet_count(
+                        proj.session_count.to_string(),
+                        proj.session_count == 0,
+                    )),
+                    cx.listener(move |this, _, _, cx| {
+                        this.toggle_conv_project_filter(pid_click.clone(), cx);
+                    }),
+                ));
+            }
+        }
+
+        projects_section = projects_section.child(nav_row(
+            "sb-conv-proj-all",
+            false,
+            false,
+            Icon::new(IconName::Folder)
+                .xsmall()
+                .text_color(rgb(pal().ink_muted))
+                .flex_shrink_0()
+                .into_any_element(),
+            format!("按全部 {total_projects} 个项目筛选…"),
+            false,
+            None,
+            cx.listener(|this, _, window, cx| {
+                this.open_project_picker(window, cx);
+            }),
+        ));
+    }
+
+    v_flex()
+        .gap(px(14.))
+        .child(sources_section)
+        .child(projects_section)
+        .into_any_element()
+}
+
+pub fn render_sidebar(
+    app: &MemoryRecallApp,
+    compact: bool,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let width = if compact { px(190.) } else { px(214.) };
+
+    let all_conv_cnt = app.snapshot.all_sessions_count;
+    let (connected_cnt, detected_cnt) = count_wired_agents(&app.snapshot.connect_agents);
+    let is_conv_active = matches!(app.active_view, ActiveView::Conversations | ActiveView::Transfer);
+
+    // Merge discovered DB projects with custom_projects, keeping pinned first.
+    let all_merged = merge_projects_with_custom(&app.snapshot.projects, &app.snapshot.config);
+    let curated_pool: Vec<&memory_core::ProjectSummary> = {
+        let curated: Vec<_> = all_merged
+            .iter()
+            .filter(|p| is_curated_project(p, &app.snapshot.config))
+            .collect();
+        if curated.is_empty() {
+            all_merged
+                .iter()
+                .filter(|p| !is_hidden_project(&p.project, &app.snapshot.config))
+                .collect()
+        } else {
+            curated
+        }
+    };
+
+    let contextual_section: Option<AnyElement> = match app.active_view {
+        ActiveView::Overview => Some(render_overview_sources_section(app, cx)),
+        ActiveView::Project => Some(render_cache_projects_section(
+            app,
+            &all_merged,
+            &curated_pool,
+            cx,
+        )),
+        ActiveView::Conversations | ActiveView::Transfer => Some(render_conv_filters_section(
+            app,
+            &all_merged,
+            &curated_pool,
+            cx,
+        )),
+        ActiveView::Connect | ActiveView::Settings => None,
+    };
+
+    let mut scroll_col = v_flex()
+        .id("sidebar-nav-scroll")
+        .flex_1()
+        .min_h_0()
+        .gap(px(12.))
+        .overflow_y_scrollbar()
+        // Primary workspace nav (fixed order across all views)
+        .child(
+            v_flex()
+                .gap(px(1.))
+                .child(nav_row(
+                    "nav-overview",
+                    app.active_view == ActiveView::Overview,
+                    false,
+                    Icon::new(IconName::Layers)
+                        .small()
+                        .text_color(rgb(if app.active_view == ActiveView::Overview {
+                            pal().indigo_active
+                        } else {
+                            pal().ink_2
+                        }))
+                        .flex_shrink_0()
+                        .into_any_element(),
+                    "实时总览",
+                    false,
+                    if app.snapshot.cache_telemetry.total_hits_7d > 0 {
+                        Some(quiet_count(
+                            format!("{} 命中", app.snapshot.cache_telemetry.total_hits_7d),
+                            false,
+                        ))
+                    } else {
+                        None
+                    },
+                    cx.listener(|this, _, _, cx| {
+                        this.set_view(ActiveView::Overview);
+                        this.reload_snapshot(cx);
+                        cx.notify();
+                    }),
+                ))
+                .child(nav_row(
+                    "nav-project",
+                    app.active_view == ActiveView::Project,
+                    false,
+                    Icon::new(IconName::BookOpen)
+                        .small()
+                        .text_color(rgb(if app.active_view == ActiveView::Project {
+                            pal().indigo_active
+                        } else {
+                            pal().ink_2
+                        }))
+                        .flex_shrink_0()
+                        .into_any_element(),
+                    "记忆缓存",
+                    false,
+                    None,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_view(ActiveView::Project);
+                        this.reload_snapshot(cx);
+                    }),
+                ))
+                .child(nav_row(
+                    "nav-all-conv",
+                    is_conv_active,
+                    false,
+                    Icon::new(IconName::MessageSquare)
+                        .small()
+                        .text_color(rgb(if is_conv_active {
+                            pal().indigo_active
+                        } else {
+                            pal().ink_2
+                        }))
+                        .flex_shrink_0()
+                        .into_any_element(),
+                    "会话与交接",
+                    false,
+                    Some(quiet_count(all_conv_cnt.to_string(), false)),
+                    cx.listener(|this, _, _, cx| {
+                        this.conv_starred_only = false;
+                        this.conv_source_filter = None;
+                        this.conv_project_filter = None;
+                        this.set_view(ActiveView::Conversations);
+                        this.refresh_sessions_async(cx);
+                        cx.notify();
+                    }),
+                )),
+        );
+
+    if let Some(section) = contextual_section {
+        scroll_col = scroll_col.child(
+            div()
+                .pt(px(10.))
+                .border_t_1()
+                .border_color(rgba(pal().chrome_border_rgba))
+                .child(section),
+        );
     }
 
     v_flex()
@@ -421,93 +1076,7 @@ pub fn render_sidebar(
         .px(px(10.))
         .pb(px(8.))
         .gap(px(8.))
-        .child(
-            v_flex()
-                .id("sidebar-nav-scroll")
-                .flex_1()
-                .min_h_0()
-                .gap(px(12.))
-                .overflow_y_scrollbar()
-                // Primary workspace nav (plain-Chinese autonomous gateway navigation)
-                .child(
-                    v_flex()
-                        .gap(px(1.))
-                        .child(nav_row(
-                            "nav-overview",
-                            app.active_view == ActiveView::Overview,
-                            false,
-                            Icon::new(IconName::Layers)
-                                .small()
-                                .text_color(rgb(if app.active_view == ActiveView::Overview {
-                                    pal().indigo_active
-                                } else {
-                                    pal().ink_2
-                                }))
-                                .flex_shrink_0()
-                                .into_any_element(),
-                            "实时总览",
-                            false,
-                            if app.snapshot.cache_telemetry.total_hits_7d > 0 {
-                                Some(quiet_count(
-                                    format!("{} 命中", app.snapshot.cache_telemetry.total_hits_7d),
-                                    false,
-                                ))
-                            } else {
-                                None
-                            },
-                            cx.listener(|this, _, _, cx| {
-                                this.set_view(ActiveView::Overview);
-                                this.reload_snapshot(cx);
-                                cx.notify();
-                            }),
-                        ))
-                        .child(nav_row(
-                            "nav-project",
-                            app.active_view == ActiveView::Project,
-                            false,
-                            Icon::new(IconName::BookOpen)
-                                .small()
-                                .text_color(rgb(if app.active_view == ActiveView::Project {
-                                    pal().indigo_active
-                                } else {
-                                    pal().ink_2
-                                }))
-                                .flex_shrink_0()
-                                .into_any_element(),
-                            "记忆缓存",
-                            false,
-                            None,
-                            cx.listener(|this, _, _, cx| {
-                                this.set_view(ActiveView::Project);
-                                this.reload_snapshot(cx);
-                            }),
-                        ))
-                        .child(nav_row(
-                            "nav-all-conv",
-                            is_all_active,
-                            false,
-                            Icon::new(IconName::MessageSquare)
-                                .small()
-                                .text_color(rgb(if is_all_active { pal().indigo_active } else { pal().ink_2 }))
-                                .flex_shrink_0()
-                                .into_any_element(),
-                            "会话与交接",
-                            false,
-                            Some(quiet_count(all_conv_cnt.to_string(), false)),
-                            cx.listener(|this, _, _, cx| {
-                                this.conv_starred_only = false;
-                                this.conv_source_filter = None;
-                                this.set_view(ActiveView::Conversations);
-                                this.refresh_sessions_async(cx);
-                                cx.notify();
-                            }),
-                        )),
-                )
-                // Local sources list FIRST (6 fixed items, always visible without scrolling)
-                .child(sources_section)
-                // Curated projects list (pinned first + active + manage/all trigger)
-                .child(projects_section),
-        )
+        .child(scroll_col)
         // Footer utility nav
         .child(
             v_flex()
@@ -731,7 +1300,11 @@ pub fn render_status_bar(
                         .px(px(7.))
                         .rounded(px(5.))
                         .cursor_pointer()
-                        .text_color(rgb(if app.is_syncing { pal().indigo_active } else { pal().ink_2 }))
+                        .text_color(rgb(if app.is_syncing {
+                            pal().indigo_active
+                        } else {
+                            pal().ink_2
+                        }))
                         .text_size(px(FONT_CAPTION))
                         .font_weight(FontWeight::MEDIUM)
                         .whitespace_nowrap()
