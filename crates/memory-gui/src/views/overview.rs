@@ -203,15 +203,28 @@ pub fn render_overview_view(
 
     let hero = route_canvas::render_route_canvas(app, compact, &active_l0_all, &active_l1_all, cx);
 
+    let total_writes = if is_7d {
+        app.snapshot.cache_telemetry.total_writes_7d
+    } else {
+        app.snapshot.cache_telemetry.total_writes_all
+    };
     let trend_card = render_trend_area_card(app, is_7d);
-    let agent_bar_card = render_agent_bar_card(app, is_7d);
+    let agent_bar_card = render_agent_bar_card(app, is_7d, wired_cnt, total_writes);
     let tier_donut_card = render_tier_donut_card(
         app,
         is_7d,
         active_l0_all.len(),
         active_l1_all.len(),
+        wired_cnt,
+        total_writes,
     );
-    let sankey_card = render_flow_sankey_card(app, active_l0_all.len(), active_l1_all.len());
+    let sankey_card = render_flow_sankey_card(
+        app,
+        active_l0_all.len(),
+        active_l1_all.len(),
+        wired_cnt,
+        total_writes,
+    );
 
     let charts_row_1 = if compact {
         v_flex().w_full().gap(px(12.)).child(trend_card).child(agent_bar_card).into_any_element()
@@ -281,10 +294,10 @@ pub fn render_overview_view(
 
 fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElement {
     let t = &app.snapshot.cache_telemetry;
-    let (total_calls, total_hits) = if is_7d {
-        (t.total_calls_7d, t.total_hits_7d)
+    let (total_calls, total_hits, total_writes) = if is_7d {
+        (t.total_calls_7d, t.total_hits_7d, t.total_writes_7d)
     } else {
-        (t.total_calls_all, t.total_hits_all)
+        (t.total_calls_all, t.total_hits_all, t.total_writes_all)
     };
     let rate = hit_rate_pct(total_hits, total_calls).unwrap_or(0);
     let rows: Vec<DailyRow> = t
@@ -365,13 +378,25 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
                                 } else {
                                     "命中 0".to_string()
                                 }),
-                        ),
+                        )
+                        .children((total_calls == 0 && total_writes > 0).then(|| {
+                            h_flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(status_dot(pal().ochre))
+                                .child(format!("写入 {total_writes}"))
+                        })),
                 ),
         )
         .child(div().w_full().h(px(158.)).child(chart))
 }
 
-fn render_agent_bar_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElement {
+fn render_agent_bar_card(
+    app: &MemoryRecallApp,
+    is_7d: bool,
+    wired_cnt: usize,
+    total_writes: i64,
+) -> impl IntoElement {
     let palette = pal().bar_palette;
     let bars: Vec<AgentBarRow> = app
         .snapshot
@@ -405,17 +430,26 @@ fn render_agent_bar_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElement
         .collect();
 
     let body: AnyElement = if bars.is_empty() {
+        let empty_msg = if wired_cnt > 0 && total_writes > 0 {
+            format!("已接入 {wired_cnt} 个 Agent（已有 {total_writes} 次写入），暂未收到读取召回 — 重启或新开 Agent 会话触发开场 Hook / MCP 检索后自动统计。")
+        } else if wired_cnt > 0 {
+            format!("已接入 {wired_cnt} 个 Agent，暂未收到读取召回 — 重启或新开 Agent 会话后自动统计。")
+        } else {
+            "暂无 Agent 调用数据 — 接入后将自动按来源对比。".to_string()
+        };
         tonal_well()
             .bg(rgb(pal().bg_soft))
             .w_full()
             .h(px(176.))
+            .px(px(18.))
             .items_center()
             .justify_center()
             .child(
                 div()
                     .text_size(px(FONT_CAPTION))
                     .text_color(rgb(pal().ink_muted))
-                    .child("暂无 Agent 调用数据 — 接入后将自动按来源对比。"),
+                    .text_center()
+                    .child(empty_msg),
             )
             .into_any_element()
     } else {
@@ -478,6 +512,8 @@ fn render_tier_donut_card(
     is_7d: bool,
     l0_cnt: usize,
     l1_cnt: usize,
+    wired_cnt: usize,
+    total_writes: i64,
 ) -> impl IntoElement {
     let find = |k: &str| -> Option<&TierHitStats> {
         app.snapshot.cache_telemetry.tiers.iter().find(|t| t.tier == k)
@@ -522,17 +558,26 @@ fn render_tier_donut_card(
     ];
 
     let body: AnyElement = if total_hits <= 0 {
+        let empty_msg = if wired_cnt > 0 && total_writes > 0 {
+            format!("已接入 {wired_cnt} 个 Agent（已有 {total_writes} 次写入），暂未收到读取召回 — 重启或新开 Agent 会话触发开场 Hook / MCP 检索后自动统计。")
+        } else if wired_cnt > 0 {
+            format!("已接入 {wired_cnt} 个 Agent，暂未收到读取召回 — 重启或新开 Agent 会话后自动统计。")
+        } else {
+            "暂无命中分布 — 产生缓存读取后自动绘出占比。".to_string()
+        };
         tonal_well()
             .bg(rgb(pal().bg_soft))
             .w_full()
             .h(px(172.))
+            .px(px(18.))
             .items_center()
             .justify_center()
             .child(
                 div()
                     .text_size(px(FONT_CAPTION))
                     .text_color(rgb(pal().ink_muted))
-                    .child("暂无命中分布 — 产生缓存读取后自动绘出占比。"),
+                    .text_center()
+                    .child(empty_msg),
             )
             .into_any_element()
     } else {
@@ -644,20 +689,31 @@ fn render_flow_sankey_card(
     app: &MemoryRecallApp,
     l0_cnt: usize,
     l1_cnt: usize,
+    wired_cnt: usize,
+    total_writes: i64,
 ) -> impl IntoElement {
     let flows = &app.snapshot.cache_telemetry.tier_agent_flows;
     let body: AnyElement = if flows.is_empty() {
+        let empty_msg = if wired_cnt > 0 && total_writes > 0 {
+            format!("已接入 {wired_cnt} 个 Agent（已有 {total_writes} 次写入），暂未收到读取召回 — 重启或新开 Agent 会话触发开场 Hook / MCP 检索后自动统计。")
+        } else if wired_cnt > 0 {
+            format!("已接入 {wired_cnt} 个 Agent，暂未收到读取召回 — 重启或新开 Agent 会话后自动统计。")
+        } else {
+            "暂无流向数据 — 产生跨层级读写后绘出完整路径。".to_string()
+        };
         tonal_well()
             .bg(rgb(pal().bg_soft))
             .w_full()
             .h(px(172.))
+            .px(px(18.))
             .items_center()
             .justify_center()
             .child(
                 div()
                     .text_size(px(FONT_CAPTION))
                     .text_color(rgb(pal().ink_muted))
-                    .child("暂无流向数据 — 产生跨层级读写后绘出完整路径。"),
+                    .text_center()
+                    .child(empty_msg),
             )
             .into_any_element()
     } else {

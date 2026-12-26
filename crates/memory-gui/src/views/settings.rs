@@ -11,6 +11,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::MemoryRecallApp;
@@ -18,7 +19,7 @@ use crate::state::{
     auto_mode_from_index, auto_mode_index, format_bytes, format_run_time, format_tokens_k,
     format_usage_label, organize_run_can_rollback, organize_run_status, organize_run_summary,
     step_value, uninstall_agent_artifact_tags, uninstall_has_removable, uninstall_summary_subtitle,
-    usage_ratio, ActiveView, SettingsTab,
+    usage_ratio, ActiveView, SettingsTab, UpdateUiState,
 };
 use crate::theme::{
     action_btn, agent_chip, agent_short_name, card_surface, notice_banner, pal,
@@ -27,7 +28,9 @@ use crate::theme::{
     MONO_FONT,
 };
 use crate::views::ai_settings::render_ai_models_card;
-use memory_core::{AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeScope, OrganizeEngine};
+use memory_core::{
+    AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeScope, OrganizeEngine, CURRENT_APP_VERSION,
+};
 
 fn settings_tab_index(tab: SettingsTab) -> usize {
     match tab {
@@ -127,7 +130,9 @@ pub fn render_settings_view(
 
     match app.settings_tab {
         SettingsTab::General => {
-            scroll_col = scroll_col.child(render_appearance_card(app, cx));
+            scroll_col = scroll_col
+                .child(render_appearance_card(app, cx))
+                .child(render_updates_card(app, cx));
         }
         SettingsTab::AiAndAuto => {
             // NOTE: child order matches `AI_CARD_SCROLL_IX` (= 0) and `AUTO_CARD_SCROLL_IX` (= 1).
@@ -258,6 +263,330 @@ fn render_appearance_card(
                         })),
                 ),
         )
+}
+
+fn render_updates_card(
+    app: &MemoryRecallApp,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let p = pal();
+    let auto_check = app.snapshot.config.ui.auto_check_updates;
+    let is_checking = matches!(app.update_state, UpdateUiState::Checking);
+
+    let (badge_label, badge_tone) = match &app.update_state {
+        UpdateUiState::Idle => (format!("v{CURRENT_APP_VERSION}"), PillTone::Neutral),
+        UpdateUiState::Checking => ("检查中…".to_string(), PillTone::Accent),
+        UpdateUiState::UpToDate => ("已是最新".to_string(), PillTone::Ok),
+        UpdateUiState::Available(info) => (format!("发现 v{}", info.version), PillTone::Ochre),
+        UpdateUiState::Downloading { info, .. } => (format!("下载 v{}…", info.version), PillTone::Accent),
+        UpdateUiState::ReadyToInstall { info, .. } => (format!("v{} 已就绪", info.version), PillTone::Ok),
+        UpdateUiState::Error(_) => ("检查失败".to_string(), PillTone::Rose),
+    };
+
+    let mut card = card_surface()
+        .p(px(12.))
+        .gap(px(10.))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .flex_wrap()
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .gap(px(2.))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(7.))
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_CARD_TITLE))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.ink_focal))
+                                        .child("应用版本与更新"),
+                                )
+                                .child(pill(badge_label, badge_tone)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(p.ink_muted))
+                                .child(format!(
+                                    "当前版本 v{CURRENT_APP_VERSION} · 自动检测 GitHub Releases 并校验 SHA-256"
+                                )),
+                        ),
+                )
+                .child(spinner_action_btn(
+                    "st-update-check",
+                    if is_checking { "检查中…" } else { "检查更新" },
+                    BtnKind::Secondary,
+                    Some(IconName::RefreshCw),
+                    true,
+                    is_checking,
+                    matches!(app.update_state, UpdateUiState::Downloading { .. }),
+                    cx.listener(|this, _, _, cx| {
+                        this.check_for_updates_action(false, cx);
+                    }),
+                )),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .pt(px(8.))
+                .border_t_1()
+                .border_color(rgb(p.border_soft))
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SM))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.ink))
+                        .child("启动时自动检查新版本"),
+                )
+                .child(
+                    Switch::new("st-auto-check-updates")
+                        .checked(auto_check)
+                        .color(Hsla::from(rgb(p.ok_switch)))
+                        .accessibility_label("启动时自动检查新版本")
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            this.set_auto_check_updates(*checked, cx);
+                        })),
+                ),
+        );
+
+    match &app.update_state {
+        UpdateUiState::Available(info) => {
+            let notes_preview = if info.notes.trim().is_empty() {
+                "查看 GitHub Release 页面了解完整更新说明。".to_string()
+            } else {
+                memory_core::truncate_chars(info.notes.trim(), 320)
+            };
+            let info_dl = info.clone();
+            let skip_ver = info.version.clone();
+            let url_open = info.html_url.clone();
+            let has_asset = info.asset.is_some();
+            card = card.child(
+                v_flex()
+                    .w_full()
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .bg(rgb(p.bg_soft))
+                    .border_1()
+                    .border_color(rgb(p.indigo_border))
+                    .gap(px(8.))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .text_size(px(FONT_UI_SM))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.ink_focal))
+                                    .child(format!("发现新版本：{}", info.title)),
+                            )
+                            .when_some(info.asset.as_ref(), |el, asset| {
+                                el.child(
+                                    div()
+                                        .font_family(MONO_FONT)
+                                        .text_size(px(FONT_MONO_META))
+                                        .text_color(rgb(p.ink_muted))
+                                        .child(format!(
+                                            "{} · {}",
+                                            asset.name,
+                                            format_bytes(asset.size)
+                                        )),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .line_height(px(17.))
+                            .text_color(rgb(p.ink_2))
+                            .child(notes_preview),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .flex_wrap()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(action_btn(
+                                        "st-update-download",
+                                        if has_asset {
+                                            "下载并校验更新"
+                                        } else {
+                                            "当前平台暂无安装包"
+                                        },
+                                        BtnKind::Primary,
+                                        Some(IconName::Download),
+                                        true,
+                                        !has_asset,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.download_update_action(info_dl.clone(), cx);
+                                        }),
+                                    ))
+                                    .when(!url_open.is_empty(), |el| {
+                                        el.child(action_btn(
+                                            "st-update-open-gh",
+                                            "查看 Release",
+                                            BtnKind::Ghost,
+                                            Some(IconName::ExternalLink),
+                                            true,
+                                            false,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.open_external_url(url_open.clone(), cx);
+                                            }),
+                                        ))
+                                    }),
+                            )
+                            .child(action_btn(
+                                "st-update-skip",
+                                "跳过此版本",
+                                BtnKind::Ghost,
+                                None,
+                                true,
+                                false,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.skip_update_version(skip_ver.clone(), cx);
+                                }),
+                            )),
+                    ),
+            );
+        }
+        UpdateUiState::Downloading { info, progress } => {
+            let ratio = if progress.total_bytes > 0 {
+                (progress.downloaded_bytes as f32 / progress.total_bytes as f32).clamp(0.03, 1.0)
+            } else {
+                0.25
+            };
+            let pct = if progress.total_bytes > 0 {
+                format!(
+                    "{}%",
+                    ((progress.downloaded_bytes as f64 / progress.total_bytes as f64) * 100.0)
+                        .round() as u32
+                )
+            } else {
+                "下载中".to_string()
+            };
+            card = card.child(
+                v_flex()
+                    .w_full()
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .bg(rgb(p.bg_soft))
+                    .gap(px(6.))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_CAPTION))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.ink))
+                                    .child(format!(
+                                        "正在下载 v{} · {} / {} ({pct})",
+                                        info.version,
+                                        format_bytes(progress.downloaded_bytes),
+                                        format_bytes(progress.total_bytes)
+                                    )),
+                            )
+                            .child(action_btn(
+                                "st-update-cancel-dl",
+                                "取消",
+                                BtnKind::Ghost,
+                                None,
+                                true,
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    this.cancel_update_download(cx);
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(rgb(p.bg_well))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(ratio))
+                                    .rounded_full()
+                                    .bg(rgb(p.indigo)),
+                            ),
+                    ),
+            );
+        }
+        UpdateUiState::ReadyToInstall { info, staged } => {
+            let staged_apply = staged.clone();
+            let sha_note = if staged.sha256_verified {
+                "SHA-256 校验已通过"
+            } else {
+                "已下载完成（该 Release 未附校验文件）"
+            };
+            card = card.child(
+                h_flex()
+                    .w_full()
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .bg(rgb(p.ok_soft))
+                    .border_1()
+                    .border_color(rgb(p.ok_border))
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.ok))
+                            .child(format!("v{} 已准备就绪 · {sha_note}", info.version)),
+                    )
+                    .child(action_btn(
+                        "st-update-install",
+                        "安装并重启",
+                        BtnKind::Ok,
+                        Some(IconName::Check),
+                        true,
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            this.apply_update_action(staged_apply.clone(), cx);
+                        }),
+                    )),
+            );
+        }
+        UpdateUiState::Error(msg) => {
+            card = card.child(notice_banner(
+                IconName::TriangleAlert,
+                PillTone::Rose,
+                msg.clone(),
+            ));
+        }
+        _ => {}
+    }
+
+    card
 }
 
 fn auto_chip(
@@ -1061,8 +1390,10 @@ fn render_auto_organize_card(
         let (status_label, status_tone) = organize_run_status(run);
         let rolled_back = app.rolled_back_runs.contains(&run.id);
         let can_rollback = organize_run_can_rollback(run) && !rolled_back;
+        let is_retryable = matches!(run.status.as_str(), "failed" | "cancelled");
         let rid = run.id.clone();
         let proj = run.project.clone();
+        let proj_retry = run.project.clone();
         let summary = organize_run_summary(run);
         let trigger_prefix = if run.trigger == "auto" { "" } else { "手动 · " };
 
@@ -1076,6 +1407,19 @@ fn render_auto_organize_card(
                 false,
                 cx.listener(move |this, _, _, cx| {
                     this.rollback_auto_run_brief(rid.clone(), proj.clone(), cx);
+                }),
+            )
+            .into_any_element()
+        } else if is_retryable {
+            action_btn(
+                SharedString::from(format!("st-auto-retry-{rid}")),
+                "重试",
+                BtnKind::Secondary,
+                Some(IconName::RefreshCw),
+                true,
+                running,
+                cx.listener(move |this, _, _, cx| {
+                    this.retry_failed_organize_run(proj_retry.clone(), cx);
                 }),
             )
             .into_any_element()

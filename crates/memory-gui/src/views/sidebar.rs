@@ -19,6 +19,7 @@ use crate::app::MemoryRecallApp;
 use crate::state::{
     count_wired_agents, is_curated_project, is_hidden_project, is_pinned_project,
     merge_projects_with_custom, remind_pending_for, short_hhmm, ActiveView, CacheScope, ProjectTab,
+    SettingsTab, UpdateUiState,
 };
 use crate::theme::{
     pal, agent_short_name, status_dot, FONT_CAPTION, FONT_UI_SM, MONO_FONT,
@@ -654,6 +655,39 @@ pub fn render_status_bar(
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(10.))
+                .children(
+                    match &app.update_state {
+                        UpdateUiState::Available(info)
+                        | UpdateUiState::ReadyToInstall { info, .. } => Some(info.version.clone()),
+                        _ => None,
+                    }
+                    .map(|ver| {
+                        div()
+                            .id("sb-update-pill")
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.))
+                            .h(px(20.))
+                            .px(px(7.))
+                            .rounded_full()
+                            .bg(rgb(pal().ochre_soft))
+                            .border_1()
+                            .border_color(rgb(pal().ochre_subtle_border))
+                            .text_color(rgb(pal().ochre))
+                            .text_size(px(FONT_CAPTION))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .whitespace_nowrap()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(pal().ochre_hover)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_tab = SettingsTab::General;
+                                this.set_view(ActiveView::Settings);
+                                cx.notify();
+                            }))
+                            .child(format!("新版本 v{ver}"))
+                    }),
+                )
                 .child(
                     div()
                         .whitespace_nowrap()

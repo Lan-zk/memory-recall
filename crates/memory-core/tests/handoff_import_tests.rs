@@ -9,10 +9,11 @@ use memory_core::{
     delete_handoff, discover_cc_switch_configs, discover_magpie_configs,
     format_terminal_launch_command, launch_resume_in_terminal, list_handoffs,
     migrate_session_native, migrate_session_native_with_options, parse_magpie_providers_json,
-    resolve_auto_organize_ai_config, run_auto_organize_tick, set_handoff_active_next, write_l0,
-    AiApiStyle, AiAuthMethod, AiConfigItem, AiProvider, AppConfig, AutoOrganizeConfig,
-    AutoOrganizeMode, MemoryDb, MemoryHome, MigrationRequest, MigrationSupport, OrganizeEngine,
-    TargetRoots, MAGPIE_GATEWAY_IMPORT_ID,
+    resolve_auto_organize_ai_config, retry_auto_organize_project_with_builtin_invoker,
+    run_auto_organize_tick, set_handoff_active_next, write_l0, AiApiStyle, AiAuthMethod,
+    AiConfigItem, AiProvider, AppConfig, AutoOrganizeConfig, AutoOrganizeMode, BuiltinLlmResponse,
+    MemoryDb, MemoryHome, MigrationRequest, MigrationSupport, OrganizeEngine, TargetRoots,
+    MAGPIE_GATEWAY_IMPORT_ID,
 };
 
 #[test]
@@ -676,4 +677,70 @@ fn handoff_active_next_toggle_and_delete() {
     assert!(delete_handoff(&db, "h1").unwrap());
     assert_eq!(delete_handoff(&db, "h1").unwrap(), false);
     assert_eq!(list_handoffs(&db, Some("proj-a")).unwrap().len(), 1);
+}
+
+#[test]
+fn retry_auto_organize_project_clears_backoff_and_succeeds() {
+    let tmp = TempDir::new().unwrap();
+    let home = MemoryHome::from_path(tmp.path().join("home"));
+    home.ensure_dirs().unwrap();
+    let db = MemoryDb::open(&home.db_path()).unwrap();
+
+    // Seed an active session + event and a backed-off failed watermark far in the future.
+    let (_, now_epoch) = memory_core::now_iso_and_epoch();
+    db.conn()
+        .execute(
+            "INSERT INTO sessions (session_id, source, project, project_path, title, first_ts, last_ts, last_ts_epoch, turn_count, event_count)
+             VALUES ('s-retry', 'claude', 'proj-r', '/tmp/proj-r', 'Retry test', '2026-12-25T10:00:00Z', '2026-12-25T10:05:00Z', ?1, 1, 1)",
+            rusqlite::params![now_epoch - 60],
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO events (event_uid, source, session_id, project, project_path, title, role, content, search_text, search_title, ts, ts_epoch)
+             VALUES ('ev-retry-1', 'claude', 's-retry', 'proj-r', '/tmp/proj-r', 'Retry test', 'user', 'We decided to use Rust for updater verification.', 'We decided to use Rust for updater verification.', 'Retry test', '2026-12-25T10:00:00Z', ?1)",
+            rusqlite::params![now_epoch - 60],
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO organize_watermarks (project, last_event_id, last_event_epoch, last_native_mtime, last_run_at, last_run_epoch, last_status, consecutive_failures, next_retry_epoch)
+             VALUES ('proj-r', 0, 0, 0, '2026-12-25T10:00:00Z', ?1, 'failed', 3, ?2)",
+            rusqlite::params![now_epoch - 10, now_epoch + 86_400],
+        )
+        .unwrap();
+
+    let mut ai = AiConfigItem::from_provider("Test API", AiProvider::Openai);
+    ai.is_default = true;
+    ai.config.api_key = "sk-test-ready".into();
+    let cfg = AppConfig::default();
+
+    let report = retry_auto_organize_project_with_builtin_invoker(
+        &db,
+        &home,
+        &cfg,
+        "proj-r",
+        &ai,
+        now_epoch,
+        Arc::new(AtomicBool::new(false)),
+        |_cfg, _sys, _usr, _cancel| {
+            Ok(BuiltinLlmResponse {
+                text: r#"{"brief":"Rust desktop app with verified updater.","cards":[],"obsolete_ids":[]}"#.into(),
+                model_used: "gpt-4o-mini".into(),
+                input_tokens: Some(120),
+                output_tokens: Some(40),
+                latency_ms: 12,
+            })
+        },
+        |_| {},
+    )
+    .unwrap();
+
+    let run = report.executed_run.expect("retry should bypass backoff and execute");
+    assert_eq!(run.status, "ok");
+    let wm = memory_core::get_organize_watermark(&db, "proj-r")
+        .unwrap()
+        .unwrap();
+    assert_eq!(wm.consecutive_failures, 0);
+    assert_eq!(wm.next_retry_epoch, 0);
 }

@@ -258,11 +258,13 @@ EOF
 
 DMG_NAME="Memory-Recall-${VERSION}-macos-${ARCH}.dmg"
 DMG_PATH="${DIST_DIR}/${DMG_NAME}"
+TAR_NAME="Memory-Recall-${VERSION}-macos-${ARCH}.tar.gz"
+TAR_PATH="${DIST_DIR}/${TAR_NAME}"
 SUMS_PATH="${DIST_DIR}/SHA256SUMS-macos-${ARCH}.txt"
 
 echo "==> Creating DMG: ${DMG_PATH}"
 mkdir -p "$DIST_DIR"
-rm -f "$DMG_PATH"
+rm -f "$DMG_PATH" "$TAR_PATH"
 hdiutil create \
     -volname "Memory Recall" \
     -srcfolder "$DMG_STAGE" \
@@ -274,13 +276,17 @@ hdiutil create \
 echo "==> Verifying DMG"
 hdiutil verify "$DMG_PATH"
 
+echo "==> Creating auto-update archive: ${TAR_PATH}"
+COPYFILE_DISABLE=1 tar -C "${DIST_DIR}/macos" -czf "$TAR_PATH" "$APP_NAME"
+
 (
     cd "$DIST_DIR"
-    shasum -a 256 "$DMG_NAME" > "$(basename "$SUMS_PATH")"
+    shasum -a 256 "$DMG_NAME" "$TAR_NAME" > "$(basename "$SUMS_PATH")"
 )
 
 echo "==> Done:"
 echo "    App:      ${BUNDLE_DIR}"
 echo "    DMG:      ${DMG_PATH}"
+echo "    Tarball:  ${TAR_PATH}"
 echo "    Checksum: ${SUMS_PATH}"
 cat "$SUMS_PATH"

@@ -240,6 +240,10 @@ pub struct UiPreferences {
     pub redact_on_export: bool,
     #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub skipped_update_version: Option<String>,
 }
 
 impl Default for UiPreferences {
@@ -251,6 +255,8 @@ impl Default for UiPreferences {
             last_selected_project: None,
             redact_on_export: true,
             minimize_to_tray: true,
+            auto_check_updates: true,
+            skipped_update_version: None,
         }
     }
 }

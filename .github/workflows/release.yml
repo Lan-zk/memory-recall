@@ -19,8 +19,18 @@ env:
 
 jobs:
   build-macos:
-    name: Build macOS (arm64 DMG)
+    name: Build macOS (${{ matrix.arch }})
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+            run_tests: true
+          - arch: x86_64
+            target: x86_64-apple-darwin
+            run_tests: false
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -29,11 +39,15 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.101.0'
+          targets: ${{ matrix.target }}
 
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-${{ matrix.arch }}
 
       - name: Run workspace tests
+        if: matrix.run_tests
         run: cargo test --workspace
 
       - name: Resolve release version
@@ -51,21 +65,22 @@ jobs:
           fi
           echo "value=${VER#v}" >> "$GITHUB_OUTPUT"
 
-      - name: Build & package macOS .app and .dmg
+      - name: Build & package macOS (.app, .dmg, .tar.gz)
         shell: bash
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
         run: |
-          bash packaging/macos/build-macos.sh --arch arm64 --version "${{ steps.version.outputs.value }}"
+          bash packaging/macos/build-macos.sh --arch "${{ matrix.arch }}" --version "${{ steps.version.outputs.value }}"
 
       - name: Upload macOS release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: macos-arm64
+          name: macos-${{ matrix.arch }}
           if-no-files-found: error
           path: |
-            dist/Memory-Recall-*-macos-arm64.dmg
-            dist/SHA256SUMS-macos-arm64.txt
+            dist/Memory-Recall-*-macos-${{ matrix.arch }}.dmg
+            dist/Memory-Recall-*-macos-${{ matrix.arch }}.tar.gz
+            dist/SHA256SUMS-macos-${{ matrix.arch }}.txt
 
   build-windows:
     name: Build Windows (x86_64 Setup + Portable)
@@ -142,14 +157,73 @@ jobs:
             dist/Memory-Recall-*-windows-x86_64-portable.zip
             dist/SHA256SUMS-windows-x86_64.txt
 
+  build-linux:
+    name: Build Linux (x86_64 deb + tar.gz)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan-dev libfontconfig1-dev \
+            libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libssl-dev
+
+      - name: Install Rust 1.101.0
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.101.0'
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Resolve release version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ -n "${INPUT_VERSION}" ]]; then
+            VER="${INPUT_VERSION}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="$(python3 -c "import re, pathlib; t=pathlib.Path('Cargo.toml').read_text(); s=re.search(r'(?ms)^\[workspace\.package\]\s*(.*?)(?=^\[|\Z)', t).group(1); print(re.search(r'(?m)^version\s*=\s*\"([^\"]+)\"', s).group(1))")"
+          fi
+          echo "value=${VER#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build & package Linux (.tar.gz and .deb)
+        run: bash packaging/linux/build-linux.sh --version "${{ steps.version.outputs.value }}"
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          if-no-files-found: error
+          path: |
+            dist/Memory-Recall-*-linux-x86_64.tar.gz
+            dist/Memory-Recall-*-linux-x86_64.deb
+            dist/SHA256SUMS-linux-x86_64.txt
+
   release:
     name: Publish GitHub Release
-    needs: [build-macos, build-windows]
+    needs: [build-macos, build-windows, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - name: Checkout (for CHANGELOG.md)
+        uses: actions/checkout@v4
+
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
@@ -166,8 +240,43 @@ jobs:
           cat SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
 
+      - name: Build release notes
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VER="${TAG#v}"
+          python3 - "$VER" <<'PY'
+          import pathlib, re, sys, textwrap
+          ver = sys.argv[1]
+          notes = []
+          cl = pathlib.Path("CHANGELOG.md")
+          if cl.is_file():
+              text = cl.read_text(encoding="utf-8")
+              pat = re.compile(rf"(?ms)^## \[?v?{re.escape(ver)}\]?[^\n]*\n(.*?)(?=^## |\Z)")
+              m = pat.search(text)
+              if m and m.group(1).strip():
+                  notes.append(m.group(1).strip())
+          table = textwrap.dedent(f"""\
+          ## 下载 / Downloads
+
+          | 平台 / Platform | 安装包 / Installer | 便携 / 自动更新包 / Archive |
+          |---|---|---|
+          | macOS (Apple Silicon `arm64`) | `Memory-Recall-{ver}-macos-arm64.dmg` | `Memory-Recall-{ver}-macos-arm64.tar.gz` |
+          | macOS (Intel `x86_64`) | `Memory-Recall-{ver}-macos-x86_64.dmg` | `Memory-Recall-{ver}-macos-x86_64.tar.gz` |
+          | Windows (`x86_64`) | `Memory-Recall-{ver}-windows-x86_64-setup.exe` | `Memory-Recall-{ver}-windows-x86_64-portable.zip` |
+          | Linux (`x86_64`) | `Memory-Recall-{ver}-linux-x86_64.deb` | `Memory-Recall-{ver}-linux-x86_64.tar.gz` |
+
+          > 校验文件：`SHA256SUMS.txt` · 应用内更新会自动下载对应平台安装包并校验 SHA-256。
+          > macOS 首次打开未公证版本如提示无法验证，可执行：`xattr -cr "/Applications/Memory Recall.app"`
+          """).strip()
+          notes.append(table)
+          pathlib.Path("release-body.md").write_text("\n\n".join(notes).strip() + "\n", encoding="utf-8")
+          PY
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body_path: release-body.md
           files: release-assets/*

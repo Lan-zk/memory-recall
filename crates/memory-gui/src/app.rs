@@ -36,10 +36,12 @@ use memory_core::{
 };
 
 use memory_core::{
+    apply_staged_update_and_relaunch, check_for_update, download_and_verify_update,
     evaluate_auto_organize_candidates, get_daily_organize_usage, list_organize_runs,
-    now_iso_and_epoch, rollback_organize_run_brief, run_auto_organize_tick, sync_native_memories,
+    now_iso_and_epoch, open_url_in_browser, retry_auto_organize_project,
+    rollback_organize_run_brief, run_auto_organize_tick, sync_native_memories,
     AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeTickReport, DailyOrganizeUsage,
-    UninstallPlan,
+    StagedUpdate, UninstallPlan, UpdateInfo,
 };
 
 use crate::demo::{ensure_demo_skill_source, fake_home_if_seeded};
@@ -50,7 +52,7 @@ use crate::state::{
     summarize_native_memories, ActiveView, CacheDrillLevel, CacheScope, ConnectPreviewData,
     OrganizeModalPhase, SettingsTab,
     OverviewContentScope, OverviewStatsWindow, PaletteAction, ProjectPickerTab, ProjectTab,
-    ReviewScope, Snapshot, ToastState, ToastTone, TransferMode, TransferReceipt,
+    ReviewScope, Snapshot, ToastState, ToastTone, TransferMode, TransferReceipt, UpdateUiState,
 };
 use crate::theme::{
     apply_mica_quiet_theme, brand_mark, ease_out_expo, pal, parse_theme_preference,
@@ -256,6 +258,8 @@ pub struct MemoryRecallApp {
     pub auto_advanced_open: bool,
     pub dismissed_auto_runs: BTreeSet<String>,
     pub rolled_back_runs: BTreeSet<String>,
+    pub update_state: UpdateUiState,
+    pub update_cancel: Option<Arc<AtomicBool>>,
     auto_check_gen: u64,
     uninstall_plan_stale: bool,
     _subscriptions: Vec<Subscription>,
@@ -797,6 +801,8 @@ impl MemoryRecallApp {
             auto_advanced_open: false,
             dismissed_auto_runs: BTreeSet::new(),
             rolled_back_runs: BTreeSet::new(),
+            update_state: UpdateUiState::Idle,
+            update_cancel: None,
             auto_check_gen: 0,
             uninstall_plan_stale: false,
             _subscriptions: subs,
@@ -815,6 +821,7 @@ impl MemoryRecallApp {
         app.start_auto_organize_heartbeat(cx);
         app.start_live_cache_poller(cx);
         app.sync_native_memories_on_startup(cx);
+        app.start_startup_update_check(cx);
         app._subscriptions.push(
             window.observe_window_appearance({
                 let this_weak = cx.entity().downgrade();
@@ -837,6 +844,301 @@ impl MemoryRecallApp {
             }),
         );
         app
+    }
+
+    fn start_startup_update_check(&mut self, cx: &mut Context<Self>) {
+        if self.is_demo_mode || !self.snapshot.config.ui.auto_check_updates {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(4)).await;
+            let _ = this.update(cx, |app, cx| {
+                app.check_for_updates_action(true, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn set_auto_check_updates(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.snapshot.config.ui.auto_check_updates = enabled;
+        let _ = self.home.save_config(&self.snapshot.config);
+        cx.notify();
+    }
+
+    pub fn check_for_updates_action(&mut self, silent: bool, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_state,
+            UpdateUiState::Checking | UpdateUiState::Downloading { .. }
+        ) {
+            return;
+        }
+        if self.is_demo_mode {
+            if !silent {
+                self.update_state = UpdateUiState::UpToDate;
+                self.show_toast_tone("演示模式：当前版本已是最新", ToastTone::Info, cx);
+                cx.notify();
+            }
+            return;
+        }
+        if !silent {
+            self.update_state = UpdateUiState::Checking;
+            cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { check_for_update() })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(check) => {
+                    if check.has_update {
+                        if let Some(info) = check.latest {
+                            let skipped = app
+                                .snapshot
+                                .config
+                                .ui
+                                .skipped_update_version
+                                .as_deref()
+                                == Some(info.version.as_str());
+                            if silent && skipped {
+                                return;
+                            }
+                            if !silent {
+                                app.show_toast_tone(
+                                    format!("发现新版本 v{}", info.version),
+                                    ToastTone::Ok,
+                                    cx,
+                                );
+                            }
+                            app.update_state = UpdateUiState::Available(info);
+                        }
+                    } else if !silent {
+                        app.update_state = UpdateUiState::UpToDate;
+                        app.show_toast_tone("当前已是最新版本", ToastTone::Ok, cx);
+                    }
+                    cx.notify();
+                }
+                Err(e) => {
+                    if !silent {
+                        let msg = e.to_string();
+                        app.update_state = UpdateUiState::Error(msg.clone());
+                        app.show_toast_tone(msg, ToastTone::Error, cx);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn skip_update_version(&mut self, version: String, cx: &mut Context<Self>) {
+        self.snapshot.config.ui.skipped_update_version = Some(version.clone());
+        let _ = self.home.save_config(&self.snapshot.config);
+        self.update_state = UpdateUiState::Idle;
+        self.show_toast(format!("已跳过 v{version} 的自动提示"), cx);
+        cx.notify();
+    }
+
+    pub fn cancel_update_download(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref cancel) = self.update_cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.update_cancel = None;
+        cx.notify();
+    }
+
+    pub fn download_update_action(&mut self, info: UpdateInfo, cx: &mut Context<Self>) {
+        if matches!(self.update_state, UpdateUiState::Downloading { .. }) {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = cancel.clone();
+        self.update_cancel = Some(cancel);
+        let init_total = info.asset.as_ref().map(|a| a.size).unwrap_or(0);
+        self.update_state = UpdateUiState::Downloading {
+            info: info.clone(),
+            progress: memory_core::UpdateDownloadProgress {
+                downloaded_bytes: 0,
+                total_bytes: init_total,
+            },
+        };
+        cx.notify();
+
+        let (tx, rx) = mpsc::channel();
+        let home = self.home.clone();
+        let info_bg = info.clone();
+        cx.spawn(async move |this, cx| {
+            let task = cx.background_executor().spawn(async move {
+                download_and_verify_update(&home, &info_bg, cancel_bg, |p| {
+                    let _ = tx.send(p);
+                })
+            });
+            let drain_weak = this.clone();
+            let drain_task = cx.spawn(async move |cx| loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                let mut latest = None;
+                while let Ok(p) = rx.try_recv() {
+                    latest = Some(p);
+                }
+                if let Some(prog) = latest {
+                    let keep = drain_weak
+                        .update(cx, |app, cx| {
+                            if let UpdateUiState::Downloading { progress, .. } =
+                                &mut app.update_state
+                            {
+                                *progress = prog;
+                                cx.notify();
+                                true
+                            } else {
+                                false
+                            }
+                        })
+                        .unwrap_or(false);
+                    if !keep {
+                        break;
+                    }
+                } else {
+                    let still = drain_weak
+                        .read_with(cx, |app, _| {
+                            matches!(app.update_state, UpdateUiState::Downloading { .. })
+                        })
+                        .unwrap_or(false);
+                    if !still {
+                        break;
+                    }
+                }
+            });
+            let res = task.await;
+            drop(drain_task);
+            let _ = this.update(cx, |app, cx| {
+                app.update_cancel = None;
+                match res {
+                    Ok(staged) => {
+                        app.update_state = UpdateUiState::ReadyToInstall {
+                            info: info.clone(),
+                            staged,
+                        };
+                        app.show_toast_tone(
+                            format!("v{} 下载并校验完成，点击「安装并重启」完成更新", info.version),
+                            ToastTone::Ok,
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        if msg.contains("已取消") {
+                            app.update_state = UpdateUiState::Available(info.clone());
+                            app.show_toast("已取消下载更新", cx);
+                        } else {
+                            app.update_state = UpdateUiState::Error(msg.clone());
+                            app.show_toast_tone(msg, ToastTone::Error, cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_update_action(&mut self, staged: StagedUpdate, cx: &mut Context<Self>) {
+        let home = self.home.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { apply_staged_update_and_relaunch(&home, &staged) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(outcome) => {
+                    app.show_toast_tone(outcome.message, ToastTone::Ok, cx);
+                    if outcome.should_quit {
+                        cx.quit();
+                    }
+                }
+                Err(e) => {
+                    app.show_toast_tone(format!("安装更新失败：{e}"), ToastTone::Error, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_external_url(&mut self, url: String, cx: &mut Context<Self>) {
+        if let Err(e) = open_url_in_browser(&url) {
+            self.show_toast_tone(format!("打开链接失败：{e}"), ToastTone::Error, cx);
+        }
+    }
+
+    pub fn retry_failed_organize_run(&mut self, project: String, cx: &mut Context<Self>) {
+        if self.is_demo_mode {
+            self.show_toast_tone(
+                format!("演示模式：已模拟重跑 {project}"),
+                ToastTone::Info,
+                cx,
+            );
+            return;
+        }
+        if self.auto_running_project.is_some() {
+            self.show_toast_tone("后台已有整理任务正在运行，请稍候", ToastTone::Warn, cx);
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = cancel.clone();
+        self.auto_running_project = Some(project.clone());
+        self.auto_cancel = Some(cancel);
+        cx.notify();
+
+        let home = self.home.clone();
+        let cfg = self.snapshot.config.clone();
+        let proj_bg = project.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home)?;
+                    retry_auto_organize_project(&db, &home, &cfg, &proj_bg, cancel_bg, |_| {})
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.auto_running_project = None;
+                app.auto_cancel = None;
+                match res {
+                    Ok(report) => {
+                        if let Some(run) = report.executed_run {
+                            let summary = organize_run_summary(&run);
+                            let tone = match run.status.as_str() {
+                                "ok" | "noop" => ToastTone::Ok,
+                                "cancelled" => ToastTone::Info,
+                                _ => ToastTone::Error,
+                            };
+                            app.show_toast_tone(
+                                format!("{project} 重跑结果：{summary}"),
+                                tone,
+                                cx,
+                            );
+                        } else if let Some(reason) = report.skipped_reason {
+                            app.show_toast_tone(
+                                format!("{project} 暂未执行：{reason}"),
+                                ToastTone::Warn,
+                                cx,
+                            );
+                        }
+                        app.reload_snapshot(cx);
+                    }
+                    Err(e) => {
+                        app.show_toast_tone(
+                            format!("重跑 {project} 失败：{e}"),
+                            ToastTone::Error,
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn start_live_cache_poller(&self, cx: &mut Context<Self>) {

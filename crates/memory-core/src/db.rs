@@ -1605,6 +1605,8 @@ impl MemoryDb {
         let mut total_hits_7d = 0i64;
         let mut total_calls_all = 0i64;
         let mut total_hits_all = 0i64;
+        let mut total_writes_7d = 0i64;
+        let mut total_writes_all = 0i64;
         let mut tokens_served_7d = 0i64;
 
         let mut agent_map: std::collections::BTreeMap<String, (AgentCacheUsage, BTreeSet<String>)> =
@@ -1709,10 +1711,16 @@ impl MemoryDb {
             }
 
             // Read metrics strictly reflect cache reads so autonomous writes/syncs don't skew hit rates.
+            let in_7d = created_epoch >= cutoff_7d;
             if !is_read {
+                if operation == "write" || operation == "sync" {
+                    total_writes_all += 1;
+                    if in_7d {
+                        total_writes_7d += 1;
+                    }
+                }
                 continue;
             }
-            let in_7d = created_epoch >= cutoff_7d;
             total_calls_all += 1;
             if hit {
                 total_hits_all += 1;
@@ -1848,6 +1856,8 @@ impl MemoryDb {
             total_hits_7d,
             total_calls_all,
             total_hits_all,
+            total_writes_7d,
+            total_writes_all,
             tokens_served_7d,
             tiers,
             by_agent,

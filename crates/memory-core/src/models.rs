@@ -706,6 +706,10 @@ pub struct CacheTelemetrySummary {
     pub total_hits_7d: i64,
     pub total_calls_all: i64,
     pub total_hits_all: i64,
+    #[serde(default)]
+    pub total_writes_7d: i64,
+    #[serde(default)]
+    pub total_writes_all: i64,
     pub tokens_served_7d: i64,
     pub tiers: Vec<TierHitStats>,
     pub by_agent: Vec<AgentCacheUsage>,

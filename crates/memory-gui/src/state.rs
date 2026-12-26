@@ -7,7 +7,8 @@ use memory_core::{
     CliAgentInfo, ConfigPatchPreview, ConnectScope, DailyOrganizeUsage, EventRecord,
     HandoffRecord, MemoryRecord, NativeMemoryRecord, OrganizeRunRecord, OrganizeStage,
     OverviewStats, ProjectDeltaCandidate, ProjectSummary, RegisteredSourceRecord, SessionDetail,
-    SessionRecord, SourceStats, UninstallAgentItem, UninstallPlan,
+    SessionRecord, SourceStats, StagedUpdate, UninstallAgentItem, UninstallPlan,
+    UpdateDownloadProgress, UpdateInfo,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +102,24 @@ pub enum ToastTone {
     Ok,
     Warn,
     Error,
+}
+
+#[derive(Clone, Debug, Default)]
+pub enum UpdateUiState {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available(UpdateInfo),
+    Downloading {
+        info: UpdateInfo,
+        progress: UpdateDownloadProgress,
+    },
+    ReadyToInstall {
+        info: UpdateInfo,
+        staged: StagedUpdate,
+    },
+    Error(String),
 }
 
 #[derive(Clone, Debug)]

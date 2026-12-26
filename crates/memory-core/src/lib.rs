@@ -21,6 +21,7 @@ pub mod text;
 pub mod tokenizer;
 pub mod transfer;
 pub mod uninstall;
+pub mod updater;
 pub mod watcher;
 
 pub use adapters::generic::{discover_by_needle, NeedleMatch};
@@ -38,10 +39,12 @@ pub use ai_provider::{
 pub use auto_organize::{
     evaluate_auto_organize_candidates, get_daily_organize_usage, get_organize_watermark,
     is_quota_or_auth_error, list_organize_runs, resolve_auto_organize_ai_config,
-    rollback_organize_run_brief, run_auto_organize_tick,
-    run_auto_organize_tick_with_builtin_invoker, run_auto_organize_tick_with_runner,
-    try_acquire_organize_lock, AutoOrganizeTickReport, DailyOrganizeUsage, OrganizeLockGuard,
-    OrganizeRunRecord, OrganizeWatermarkRecord, ProjectDeltaCandidate,
+    clear_project_retry_backoff, retry_auto_organize_project,
+    retry_auto_organize_project_with_builtin_invoker, rollback_organize_run_brief,
+    run_auto_organize_tick, run_auto_organize_tick_with_builtin_invoker,
+    run_auto_organize_tick_with_runner, try_acquire_organize_lock, AutoOrganizeTickReport,
+    DailyOrganizeUsage, OrganizeLockGuard, OrganizeRunRecord, OrganizeWatermarkRecord,
+    ProjectDeltaCandidate,
 };
 pub use config::{
     atomic_write, backup_file, configure_background_command, AppConfig, AutoOrganizeConfig,
@@ -94,5 +97,12 @@ pub use transfer::{
 pub use uninstall::{
     execute_uninstall, inspect_uninstall_plan, UninstallAgentItem, UninstallOptions, UninstallPlan,
     UninstallReport,
+};
+pub use updater::{
+    apply_staged_update_and_relaunch, check_for_update, check_for_update_from_url,
+    download_and_verify_update, is_newer_version, open_url_in_browser, parse_sha256sums,
+    select_release_asset_for_platform, ReleaseAssetInfo, StagedUpdate, UpdateApplyOutcome,
+    UpdateCheckResult, UpdateDownloadProgress, UpdateInfo, CURRENT_APP_VERSION,
+    UPDATE_GITHUB_REPO,
 };
 pub use watcher::MemoryWatcher;

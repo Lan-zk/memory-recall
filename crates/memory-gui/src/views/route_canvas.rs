@@ -529,8 +529,9 @@ fn render_edge_tier_pills(
     );
 
     let make_left_pill = |id: &'static str,
-                          label: &'static str,
+                          label: String,
                           accent: u32,
+                          wash: u32,
                           is_active: bool,
                           tier: CacheDrillLevel,
                           cx: &mut Context<MemoryRecallApp>| {
@@ -542,12 +543,20 @@ fn render_edge_tier_pills(
                 ..Hsla::from(rgb(accent))
             }
         };
+        let bg = if is_active {
+            Hsla {
+                a: if dark { 0.90 } else { 0.94 },
+                ..Hsla::from(rgb(wash))
+            }
+        } else {
+            pill_bg
+        };
         div()
             .id(id)
             .h(px(24.))
             .px(px(9.))
             .rounded_full()
-            .bg(pill_bg)
+            .bg(bg)
             .border_1()
             .border_color(brd)
             .flex()
@@ -594,9 +603,13 @@ fn render_edge_tier_pills(
             )
     };
 
-    let l0_label = if compact { "L0 · 热缓存" } else { "L0 · 开场热缓存" };
-    let l1_label = "L1 · 记忆索引";
-    let l2_label = "L2 · 会话归档";
+    let l0_label = if compact {
+        format!("L0 · 热缓存 {l0_pct}%")
+    } else {
+        format!("L0 · 开场热缓存 · {l0_pct}%")
+    };
+    let l1_label = "L1 · 记忆索引".to_string();
+    let l2_label = "L2 · 会话归档".to_string();
 
     div()
         .absolute()
@@ -611,6 +624,7 @@ fn render_edge_tier_pills(
                     "rc-pill-l0",
                     l0_label,
                     p.indigo,
+                    p.indigo_wash,
                     active_tier == Some(0),
                     CacheDrillLevel::L0,
                     cx,
@@ -625,6 +639,7 @@ fn render_edge_tier_pills(
                     "rc-pill-l1",
                     l1_label,
                     p.teal,
+                    p.teal_soft,
                     active_tier == Some(1),
                     CacheDrillLevel::L1,
                     cx,
@@ -639,6 +654,7 @@ fn render_edge_tier_pills(
                     "rc-pill-l2",
                     l2_label,
                     p.ochre,
+                    p.ochre_soft,
                     active_tier == Some(2),
                     CacheDrillLevel::L2,
                     cx,
@@ -1354,22 +1370,45 @@ fn paint_constellation_scene(
         let pos = orb_positions[i];
         let is_focus_orb = active_orb_idx == Some(i) && matches!(active_tier, Some(1 | 2));
         let l2_curve = g.orb_to_l2(orb, pos);
+        let l2_hsla = Hsla::from(rgb(orb.color));
+        if is_focus_orb {
+            paint_cubic_stroke(
+                window,
+                l2_curve,
+                5.2,
+                Hsla {
+                    a: if dark { 0.15 } else { 0.10 },
+                    ..l2_hsla
+                },
+            );
+        }
         let l2_col = Hsla {
             a: if is_focus_orb {
-                if dark { 0.72 } else { 0.65 }
+                if dark { 0.78 } else { 0.70 }
             } else if dark {
                 0.22
             } else {
                 0.20
             },
-            ..Hsla::from(rgb(orb.color))
+            ..l2_hsla
         };
-        paint_cubic_stroke(window, l2_curve, if is_focus_orb { 1.7 } else { 1.0 }, l2_col);
+        paint_cubic_stroke(window, l2_curve, if is_focus_orb { 1.9 } else { 1.0 }, l2_col);
 
         let hub_curve = g.hub_to_orb(pos);
+        if is_focus_orb {
+            paint_cubic_stroke(
+                window,
+                hub_curve,
+                5.2,
+                Hsla {
+                    a: if dark { 0.15 } else { 0.10 },
+                    ..indigo
+                },
+            );
+        }
         let hub_col = Hsla {
             a: if is_focus_orb {
-                if dark { 0.78 } else { 0.70 }
+                if dark { 0.82 } else { 0.74 }
             } else if dark {
                 0.22
             } else {
@@ -1377,7 +1416,7 @@ fn paint_constellation_scene(
             },
             ..indigo
         };
-        paint_cubic_stroke(window, hub_curve, if is_focus_orb { 1.8 } else { 1.0 }, hub_col);
+        paint_cubic_stroke(window, hub_curve, if is_focus_orb { 1.95 } else { 1.0 }, hub_col);
     }
 
     // Subtle intra-cluster neighbor constellation links
@@ -1407,22 +1446,31 @@ fn paint_constellation_scene(
         }
     }
 
-    // 5. Top Curved Splines: Center Hub <-> 5 Arch Agents + subtle halo behind wired/active pills
+    // 5. Top Curved Splines: Center Hub <-> 5 Arch Agents + optical bloom + pin-port dots
     for (i, ag) in model.agents.iter().enumerate() {
         let curve = g.agent_to_hub(i);
         let is_active = active_agent_idx == Some(i);
+        let ag_hsla = Hsla::from(rgb(ag.accent));
+        if is_active {
+            paint_cubic_stroke(
+                window,
+                curve,
+                5.2,
+                Hsla {
+                    a: if dark { 0.16 } else { 0.10 },
+                    ..ag_hsla
+                },
+            );
+        }
         let (width, alpha) = if is_active {
-            (2.1, if dark { 0.90 } else { 0.82 })
+            (2.05, if dark { 0.92 } else { 0.84 })
         } else if ag.wired {
             (1.4, if dark { 0.54 } else { 0.48 })
         } else {
             (1.0, if dark { 0.22 } else { 0.28 })
         };
         let col = if is_active || ag.wired {
-            Hsla {
-                a: alpha,
-                ..Hsla::from(rgb(ag.accent))
-            }
+            Hsla { a: alpha, ..ag_hsla }
         } else {
             Hsla {
                 a: alpha,
@@ -1432,6 +1480,7 @@ fn paint_constellation_scene(
         paint_cubic_stroke(window, curve, width, col);
 
         if is_active || ag.wired {
+            // Subtle halo behind pill
             let (ax, ay) = g.agent_center(i);
             paint_disc(
                 window,
@@ -1446,7 +1495,18 @@ fn paint_constellation_scene(
                     } else {
                         0.06
                     },
-                    ..Hsla::from(rgb(ag.accent))
+                    ..ag_hsla
+                },
+            );
+            // Crisp pin-port dot where spline meets the pill bottom
+            paint_disc(
+                window,
+                g.agent_x(i),
+                g.agent_y(i),
+                2.2,
+                Hsla {
+                    a: if is_active { 0.95 } else { 0.78 },
+                    ..ag_hsla
                 },
             );
         }
@@ -1457,46 +1517,62 @@ fn paint_constellation_scene(
         paint_ambient_motes(&g, model, &orb_positions, t, dark, window);
     }
 
-    // 7. Luminous L1 Constellation Orbs (3D glass sphere feel: halo + body + rim + specular dot)
+    // 7. Luminous L1 Constellation Orbs (4-step feathered glow + breathing ring on focus)
+    let orb_glow_scale = if dark { 1.0 } else { 0.62 };
     for (i, orb) in model.l1_orbs.iter().enumerate() {
         let (ox, oy) = orb_positions[i];
         let is_focus = active_orb_idx == Some(i) && matches!(active_tier, Some(1 | 2));
         let r = if is_focus { orb.radius + 1.4 } else { orb.radius };
         let orb_hsla = Hsla::from(rgb(orb.color));
 
-        // Soft two-step radial halo
-        paint_disc(
-            window,
-            ox,
-            oy,
-            r * if is_focus { 3.1 } else { 2.3 },
-            Hsla {
-                a: if is_focus {
-                    if dark { 0.28 } else { 0.18 }
-                } else if dark {
-                    0.15
-                } else {
-                    0.09
-                },
-                ..orb_hsla
-            },
-        );
-        paint_disc(
-            window,
-            ox,
-            oy,
-            r * 1.45,
-            Hsla {
-                a: if is_focus {
-                    if dark { 0.42 } else { 0.28 }
-                } else if dark {
-                    0.22
-                } else {
-                    0.14
-                },
-                ..orb_hsla
-            },
-        );
+        // Smooth feathered radial halo (zero flat sticker rings)
+        if is_focus {
+            for (mul, a) in [(3.4, 0.055), (2.4, 0.10), (1.75, 0.17), (1.3, 0.28)] {
+                paint_disc(
+                    window,
+                    ox,
+                    oy,
+                    r * mul,
+                    Hsla {
+                        a: a * orb_glow_scale,
+                        ..orb_hsla
+                    },
+                );
+            }
+            if animate_live {
+                let pr = (t * 2.0) % 1.0;
+                let ring_r = r * (1.8 + 0.7 * ease_out_expo(pr));
+                let ring_a = (1.0 - pr).powi(2) * if dark { 0.42 } else { 0.28 };
+                window.paint_quad(
+                    outline(
+                        Bounds::centered_at(
+                            point(px(ox), px(oy)),
+                            size(px(ring_r * 2.0), px(ring_r * 2.0)),
+                        ),
+                        Hsla {
+                            a: ring_a,
+                            ..orb_hsla
+                        },
+                        BorderStyle::Solid,
+                    )
+                    .corner_radii(px(ring_r))
+                    .border_widths(px(1.2)),
+                );
+            }
+        } else {
+            for (mul, a) in [(2.6, 0.045), (1.85, 0.09), (1.35, 0.16)] {
+                paint_disc(
+                    window,
+                    ox,
+                    oy,
+                    r * mul,
+                    Hsla {
+                        a: a * orb_glow_scale,
+                        ..orb_hsla
+                    },
+                );
+            }
+        }
         // Core body
         paint_disc(
             window,
@@ -1582,18 +1658,41 @@ fn paint_l2_spectrum(
         let x_left = g.ox + 10.0 + i as f32 * slot_w + (slot_w - bar_w) * 0.5;
         let y_top = g.oy + g.h - bar_h + 2.0;
 
+        let bar_alpha = if model.l2_sessions > 0 {
+            if dark { 0.42 } else { 0.34 }
+        } else if dark {
+            0.18
+        } else {
+            0.16
+        };
+        let bar_hsla = Hsla::from(rgb(col_hex));
         window.paint_quad(
             fill(
                 Bounds::new(point(px(x_left), px(y_top)), size(px(bar_w), px(bar_h))),
                 Hsla {
+                    a: bar_alpha,
+                    ..bar_hsla
+                },
+            )
+            .corner_radii(Corners {
+                top_left: px(bar_w * 0.5),
+                top_right: px(bar_w * 0.5),
+                bottom_left: px(0.0),
+                bottom_right: px(0.0),
+            }),
+        );
+        // Subtle brighter luminous cap strip across the top of each bar
+        let cap_h = 2.5_f32.min(bar_h);
+        window.paint_quad(
+            fill(
+                Bounds::new(point(px(x_left), px(y_top)), size(px(bar_w), px(cap_h))),
+                Hsla {
                     a: if model.l2_sessions > 0 {
-                        if dark { 0.42 } else { 0.34 }
-                    } else if dark {
-                        0.18
+                        if dark { 0.82 } else { 0.68 }
                     } else {
-                        0.16
+                        0.32
                     },
-                    ..Hsla::from(rgb(col_hex))
+                    ..bar_hsla
                 },
             )
             .corner_radii(Corners {
@@ -1635,7 +1734,7 @@ fn paint_center_hub(
         0.35
     };
 
-    // Soft pulsing ripple when an active signal transits the Hub
+    // Staggered dual-wave concentric ripple when an active signal transits the Hub
     if let Some(sig) = model.signal.as_ref() {
         let accent = Hsla::from(rgb(if sig.hit || sig.is_write {
             sig.color
@@ -1643,8 +1742,8 @@ fn paint_center_hub(
             p.dot_idle
         }));
         if let Some(rt) = hub_ripple_progress(t) {
-            let r1 = ring_r + ease_out_expo(rt) * 16.0;
-            let a1 = (1.0 - rt).powi(2) * 0.45;
+            let r1 = ring_r + ease_out_expo(rt) * 20.0;
+            let a1 = (1.0 - rt).powi(2) * 0.46;
             window.paint_quad(
                 outline(
                     Bounds::centered_at(
@@ -1655,8 +1754,25 @@ fn paint_center_hub(
                     BorderStyle::Solid,
                 )
                 .corner_radii(px(r1))
-                .border_widths(px(1.6)),
+                .border_widths(px(1.5)),
             );
+            if rt > 0.14 {
+                let rt2 = ((rt - 0.14) / 0.86).clamp(0.0, 1.0);
+                let r2 = ring_r + ease_out_expo(rt2) * 12.0;
+                let a2 = (1.0 - rt2).powi(2) * 0.28;
+                window.paint_quad(
+                    outline(
+                        Bounds::centered_at(
+                            point(px(g.cx), px(g.hub_y)),
+                            size(px(r2 * 2.0), px(r2 * 2.0)),
+                        ),
+                        Hsla { a: a2, ..accent },
+                        BorderStyle::Solid,
+                    )
+                    .corner_radii(px(r2))
+                    .border_widths(px(1.15)),
+                );
+            }
         }
     } else if animate_live {
         let br = ring_r + 2.0 + breath * 5.0;
@@ -1677,41 +1793,53 @@ fn paint_center_hub(
         );
     }
 
-    // L0 budget circular track
+    // Complete symmetrical hairline outer ring + 4 cardinal tick notches
+    let ring_col = Hsla {
+        a: if dark { 0.28 } else { 0.22 },
+        ..Hsla::from(rgb(p.border_strong))
+    };
     window.paint_quad(
         outline(
             Bounds::centered_at(
                 point(px(g.cx), px(g.hub_y)),
                 size(px(ring_r * 2.0), px(ring_r * 2.0)),
             ),
-            Hsla {
-                a: if dark { 0.28 } else { 0.22 },
-                ..Hsla::from(rgb(p.border_strong))
-            },
+            ring_col,
             BorderStyle::Solid,
         )
         .corner_radii(px(ring_r))
-        .border_widths(px(1.6)),
+        .border_widths(px(1.3)),
     );
+    let tick_col = Hsla {
+        a: if dark { 0.48 } else { 0.42 },
+        ..indigo
+    };
+    for k in 0..4 {
+        let ang = (k as f32) * FRAC_PI_2;
+        let p0 = point(
+            px(g.cx + (ring_r - 1.5) * ang.cos()),
+            px(g.hub_y + (ring_r - 1.5) * ang.sin()),
+        );
+        let p1 = point(
+            px(g.cx + (ring_r + 2.0) * ang.cos()),
+            px(g.hub_y + (ring_r + 2.0) * ang.sin()),
+        );
+        let mut pb = PathBuilder::stroke(px(1.2));
+        pb.move_to(p0);
+        pb.line_to(p1);
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, tick_col);
+        }
+    }
 
-    // Proportional clockwise L0 budget arc
-    if model.l0_count > 0 || model.l0_ratio > 0.0 {
-        let arc_col_hex = if model.l0_ratio > 0.85 {
-            p.rose
-        } else if model.l0_ratio >= 0.65 {
-            if dark { p.ochre } else { p.ochre_border }
-        } else if model.l0_ratio <= 0.50 {
-            p.ok_dot
-        } else {
-            p.indigo
-        };
-        let steps = 40usize;
-        let fill_steps = (model.l0_ratio.clamp(0.05, 1.0) * steps as f32)
-            .round()
-            .max(2.0) as usize;
-        let mut pb = PathBuilder::stroke(px(2.4));
-        for s in 0..=fill_steps {
-            let ang = -FRAC_PI_2 + (s as f32 / steps as f32) * TAU;
+    // Subtle rotating 26° specular glint gliding calmly around the ring perimeter
+    if animate_live {
+        let start_ang = -FRAC_PI_2 + t * TAU;
+        let span_rad = 26.0_f32.to_radians();
+        let steps = 10usize;
+        let mut pb = PathBuilder::stroke(px(2.0));
+        for s in 0..=steps {
+            let ang = start_ang + (s as f32 / steps as f32) * span_rad;
             let pt = point(
                 px(g.cx + ring_r * ang.cos()),
                 px(g.hub_y + ring_r * ang.sin()),
@@ -1726,8 +1854,8 @@ fn paint_center_hub(
             window.paint_path(
                 path,
                 Hsla {
-                    a: if dark { 0.92 } else { 0.85 },
-                    ..Hsla::from(rgb(arc_col_hex))
+                    a: if dark { 0.78 } else { 0.64 },
+                    ..Hsla::from(rgb(if dark { p.indigo_active } else { p.indigo }))
                 },
             );
         }
@@ -1752,6 +1880,23 @@ fn paint_center_hub(
             ..Hsla::from(rgb(if dark { p.indigo_active } else { p.indigo }))
         },
     );
+    // Top-left white specular rim highlight along the upper-left bevel of the diamond
+    if diamond.len() >= 28 {
+        let mut spec_pb = PathBuilder::stroke(px(1.25));
+        spec_pb.move_to(point(px(diamond[17].0), px(diamond[17].1)));
+        for &(x, y) in &diamond[18..=25] {
+            spec_pb.line_to(point(px(x), px(y)));
+        }
+        if let Ok(path) = spec_pb.build() {
+            window.paint_path(
+                path,
+                Hsla {
+                    a: if dark { 0.50 } else { 0.78 },
+                    ..Hsla::from(rgb(p.pulse_core))
+                },
+            );
+        }
+    }
 }
 
 fn paint_ambient_motes(
@@ -1763,20 +1908,14 @@ fn paint_ambient_motes(
     window: &mut Window,
 ) {
     let n = model.l1_orbs.len().max(1);
-    for m in 0..6usize {
+    // 5 softly rising L2 -> L1 motes
+    for m in 0..5usize {
         let oi = (m * 2) % n;
         let orb = &model.l1_orbs[oi];
         let pos = orb_positions[oi];
-        let local_t = (t + m as f32 * 0.17) % 1.0;
-        let (pt, col_hex) = if local_t < 0.55 {
-            let u = ease_in_out_cubic(local_t / 0.55);
-            let curve = g.orb_to_l2(orb, pos).reversed();
-            (curve.eval(u), orb.color)
-        } else {
-            let u = ease_in_out_cubic((local_t - 0.55) / 0.45);
-            let curve = g.hub_to_orb(pos).reversed();
-            (curve.eval(u), pal().indigo_active)
-        };
+        let local_t = (t + m as f32 * 0.20) % 1.0;
+        let u = ease_in_out_cubic(local_t);
+        let pt = g.orb_to_l2(orb, pos).reversed().eval(u);
         let fade = (local_t * PI).sin().max(0.0);
         paint_disc(
             window,
@@ -1784,18 +1923,48 @@ fn paint_ambient_motes(
             pt.1,
             3.6,
             Hsla {
-                a: fade * if dark { 0.28 } else { 0.18 },
-                ..Hsla::from(rgb(col_hex))
+                a: fade * if dark { 0.26 } else { 0.16 },
+                ..Hsla::from(rgb(orb.color))
             },
         );
         paint_disc(
             window,
             pt.0,
             pt.1,
-            1.7,
+            1.6,
             Hsla {
-                a: fade * if dark { 0.78 } else { 0.62 },
-                ..Hsla::from(rgb(col_hex))
+                a: fade * if dark { 0.78 } else { 0.60 },
+                ..Hsla::from(rgb(orb.color))
+            },
+        );
+    }
+    // 3 calmly gliding L1 -> Hub motes
+    for m in 0..3usize {
+        let oi = (m * 4 + 1) % n;
+        let pos = orb_positions[oi];
+        let local_t = (t * 0.85 + m as f32 * 0.33) % 1.0;
+        let u = ease_in_out_cubic(local_t);
+        let pt = g.hub_to_orb(pos).reversed().eval(u);
+        let fade = (local_t * PI).sin().max(0.0);
+        let col = pal().indigo_active;
+        paint_disc(
+            window,
+            pt.0,
+            pt.1,
+            3.4,
+            Hsla {
+                a: fade * if dark { 0.24 } else { 0.16 },
+                ..Hsla::from(rgb(col))
+            },
+        );
+        paint_disc(
+            window,
+            pt.0,
+            pt.1,
+            1.5,
+            Hsla {
+                a: fade * if dark { 0.74 } else { 0.58 },
+                ..Hsla::from(rgb(col))
             },
         );
     }
@@ -1874,11 +2043,6 @@ fn paint_active_signal_pulse(
     };
     let orb_pos = orb_positions[sig.orb_idx];
     let p = pal();
-    let accent = Hsla::from(rgb(if sig.hit || sig.is_write {
-        sig.color
-    } else {
-        p.dot_idle
-    }));
 
     let raw_travel = if animate_live {
         if !(0.06..=0.92).contains(&t) {
@@ -1895,6 +2059,25 @@ fn paint_active_signal_pulse(
         1.0
     };
 
+    let leg_color = |u: f32| -> u32 {
+        if !(sig.hit || sig.is_write) {
+            return p.dot_idle;
+        }
+        let ag_hex = model
+            .agents
+            .get(sig.agent_idx)
+            .map(|a| a.accent)
+            .unwrap_or(sig.color);
+        let on_agent_leg = match (sig.is_write, sig.tier_idx) {
+            (_, 0) => true,
+            (true, 1) => u < 0.5,
+            (false, 1) => u >= 0.5,
+            (true, _) => u < 0.34,
+            (false, _) => u >= 0.66,
+        };
+        if on_agent_leg { ag_hex } else { sig.color }
+    };
+
     const STEPS: usize = 11;
     for i in 0..STEPS {
         let s0 = (raw_travel - i as f32 * 0.015).max(0.0);
@@ -1906,6 +2089,7 @@ fn paint_active_signal_pulse(
         let u1 = ease_in_out_cubic(s1);
         let p0 = eval_signal_point(g, sig, orb, orb_pos, u0);
         let p1 = eval_signal_point(g, sig, orb, orb_pos, u1);
+        let seg_col = Hsla::from(rgb(leg_color(u0)));
         let frac = 1.0 - i as f32 / STEPS as f32;
         let mut pb = PathBuilder::stroke(px(1.2 + frac * 2.4));
         pb.move_to(point(px(p0.0), px(p0.1)));
@@ -1915,13 +2099,14 @@ fn paint_active_signal_pulse(
                 path,
                 Hsla {
                     a: (0.10 + frac * 0.68) * edge_fade,
-                    ..accent
+                    ..seg_col
                 },
             );
         }
     }
 
     let head = eval_signal_point(g, sig, orb, orb_pos, u_head);
+    let accent = Hsla::from(rgb(leg_color(u_head)));
     paint_disc(
         window,
         head.0,

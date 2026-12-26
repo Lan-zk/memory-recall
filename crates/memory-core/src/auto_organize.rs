@@ -1044,6 +1044,263 @@ where
     )
 }
 
+/// Clear retry backoff and consecutive failure counter for a single project so an
+/// explicit user retry runs immediately.
+pub fn clear_project_retry_backoff(db: &MemoryDb, project: &str) -> Result<()> {
+    db.conn().execute(
+        "UPDATE organize_watermarks SET next_retry_epoch = 0, consecutive_failures = 0 WHERE project = ?1",
+        params![project.trim()],
+    )?;
+    Ok(())
+}
+
+/// Retry organizing a specific project using the built-in HTTP LLM invoker, bypassing
+/// threshold / idle / cooldown / retry-backoff gates.
+#[allow(clippy::too_many_arguments)]
+pub fn retry_auto_organize_project_with_builtin_invoker<I, F>(
+    db: &MemoryDb,
+    home: &MemoryHome,
+    config: &AppConfig,
+    project: &str,
+    ai_item: &AiConfigItem,
+    now_epoch: i64,
+    cancel: Arc<AtomicBool>,
+    invoker: I,
+    on_progress: F,
+) -> Result<AutoOrganizeTickReport>
+where
+    I: FnOnce(&AiConfig, &str, &str, Arc<AtomicBool>) -> Result<BuiltinLlmResponse>,
+    F: FnMut(OrganizeProgress),
+{
+    let project = project.trim();
+    clear_project_retry_backoff(db, project)?;
+    let usage = get_daily_organize_usage(db, &config.auto_organize, now_epoch)?;
+    let Some(_lock) = try_acquire_organize_lock(home)? else {
+        return Ok(AutoOrganizeTickReport {
+            mode: config.auto_organize.mode,
+            skipped_reason: Some("organize lock busy".to_string()),
+            usage,
+            candidates: Vec::new(),
+            executed_run: None,
+            quota_paused: None,
+        });
+    };
+
+    let prev_wm = get_organize_watermark(db, project)?;
+    let since_event_id = prev_wm
+        .as_ref()
+        .map(|w| w.last_event_id)
+        .filter(|&id| id > 0);
+    let since_native_mtime = prev_wm
+        .as_ref()
+        .map(|w| w.last_native_mtime)
+        .filter(|&m| m > 0);
+    let first_run_days = config.auto_organize.recent_active_days.max(30);
+
+    let req = OrganizeRequest {
+        project_key: project.to_string(),
+        agent_id: format!("builtin:{}", ai_item.config.provider.as_str()),
+        model: Some(ai_item.config.model.clone()),
+        effort: ai_item
+            .config
+            .reasoning_level
+            .as_effort_str()
+            .map(str::to_string),
+        days: if since_event_id.is_some() {
+            None
+        } else {
+            Some(first_run_days)
+        },
+        sources: Vec::new(),
+        max_sessions: 30,
+        token_cap: config.auto_organize.per_run_token_cap.max(1024),
+        generate_brief: true,
+        extract_memories: true,
+        check_obsolete: true,
+        write_mode: OrganizeWriteMode::DirectApply,
+        include_native_memories: true,
+        since_event_id,
+        since_native_mtime,
+    };
+
+    let outcome = run_builtin_organize_inner(
+        db,
+        &req,
+        ai_item,
+        "auto",
+        now_epoch,
+        cancel,
+        invoker,
+        on_progress,
+    )?;
+    finalize_auto_organize_outcome(
+        db,
+        home,
+        config,
+        project,
+        prev_wm,
+        usage,
+        Vec::new(),
+        now_epoch,
+        outcome,
+    )
+}
+
+/// Explicitly retry autonomous organize for `project`, bypassing threshold, cooldown, idle,
+/// and retry-backoff checks, and honoring `AppConfig.organize_engine`.
+pub fn retry_auto_organize_project<F>(
+    db: &MemoryDb,
+    home: &MemoryHome,
+    config: &AppConfig,
+    project: &str,
+    cancel: Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<AutoOrganizeTickReport>
+where
+    F: FnMut(OrganizeProgress),
+{
+    let project = project.trim();
+    let (_, now_epoch) = now_iso_and_epoch();
+    clear_project_retry_backoff(db, project)?;
+
+    let mut effective_cfg = config.clone();
+    if effective_cfg.auto_organize.paused_reason.is_some() {
+        effective_cfg.auto_organize.paused_reason = None;
+        let _ = home.save_config(&effective_cfg);
+    }
+    let usage = get_daily_organize_usage(db, &effective_cfg.auto_organize, now_epoch)?;
+
+    match effective_cfg.organize_engine {
+        OrganizeEngine::BuiltinApi => {
+            let Some(item) = resolve_auto_organize_ai_config(&effective_cfg) else {
+                return Ok(AutoOrganizeTickReport {
+                    mode: effective_cfg.auto_organize.mode,
+                    skipped_reason: Some("no ready built-in AI model profile configured".to_string()),
+                    usage,
+                    candidates: Vec::new(),
+                    executed_run: None,
+                    quota_paused: None,
+                });
+            };
+            return retry_auto_organize_project_with_builtin_invoker(
+                db,
+                home,
+                &effective_cfg,
+                project,
+                item,
+                now_epoch,
+                cancel,
+                invoke_builtin_llm,
+                on_progress,
+            );
+        }
+        OrganizeEngine::Auto => {
+            if let Some(item) = resolve_auto_organize_ai_config(&effective_cfg) {
+                return retry_auto_organize_project_with_builtin_invoker(
+                    db,
+                    home,
+                    &effective_cfg,
+                    project,
+                    item,
+                    now_epoch,
+                    cancel,
+                    invoke_builtin_llm,
+                    on_progress,
+                );
+            }
+        }
+        OrganizeEngine::LocalCli => {}
+    }
+
+    let Some(agent) = resolve_auto_organize_agent(&effective_cfg.auto_organize) else {
+        let reason = match effective_cfg
+            .auto_organize
+            .agent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(id) => format!("configured agent `{id}` is not available"),
+            None => "no available CLI agent found".to_string(),
+        };
+        return Ok(AutoOrganizeTickReport {
+            mode: effective_cfg.auto_organize.mode,
+            skipped_reason: Some(reason),
+            usage,
+            candidates: Vec::new(),
+            executed_run: None,
+            quota_paused: None,
+        });
+    };
+
+    let Some(_lock) = try_acquire_organize_lock(home)? else {
+        return Ok(AutoOrganizeTickReport {
+            mode: effective_cfg.auto_organize.mode,
+            skipped_reason: Some("organize lock busy".to_string()),
+            usage,
+            candidates: Vec::new(),
+            executed_run: None,
+            quota_paused: None,
+        });
+    };
+    let prev_wm = get_organize_watermark(db, project)?;
+    let since_event_id = prev_wm
+        .as_ref()
+        .map(|w| w.last_event_id)
+        .filter(|&id| id > 0);
+    let since_native_mtime = prev_wm
+        .as_ref()
+        .map(|w| w.last_native_mtime)
+        .filter(|&m| m > 0);
+    let first_run_days = effective_cfg.auto_organize.recent_active_days.max(30);
+
+    let req = OrganizeRequest {
+        project_key: project.to_string(),
+        agent_id: agent.id.clone(),
+        model: effective_cfg.auto_organize.model.clone(),
+        effort: effective_cfg.auto_organize.effort.clone(),
+        days: if since_event_id.is_some() {
+            None
+        } else {
+            Some(first_run_days)
+        },
+        sources: Vec::new(),
+        max_sessions: 30,
+        token_cap: effective_cfg.auto_organize.per_run_token_cap.max(1024),
+        generate_brief: true,
+        extract_memories: true,
+        check_obsolete: true,
+        write_mode: OrganizeWriteMode::DirectApply,
+        include_native_memories: true,
+        since_event_id,
+        since_native_mtime,
+    };
+    let agent_label = agent.label.clone();
+    let outcome = run_agent_organize_inner(
+        db,
+        &req,
+        &agent,
+        "auto",
+        now_epoch,
+        cancel,
+        move |spec, cancel_flag, progress_cb| {
+            spawn_cli_runner(spec, &agent_label, cancel_flag, progress_cb)
+        },
+        on_progress,
+    )?;
+    finalize_auto_organize_outcome(
+        db,
+        home,
+        &effective_cfg,
+        project,
+        prev_wm,
+        usage,
+        Vec::new(),
+        now_epoch,
+        outcome,
+    )
+}
+
 fn precheck_auto_tick(
     db: &MemoryDb,
     config: &AppConfig,
