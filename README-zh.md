@@ -13,7 +13,7 @@
   <img alt="MCP" src="https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0-111827" />
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-4B5563" />
   <img alt="Local-First" src="https://img.shields.io/badge/privacy-100%25%20Local--First-16A34A" />
-  <img alt="License" src="https://img.shields.io/badge/license-MIT-2563EB" />
+  <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-2563EB" />
 </p>
 
 <p align="center"><a href="README.md">English</a> | <b>简体中文</b></p>
@@ -100,7 +100,7 @@ flowchart LR
 
 ### 内置纯 Rust AI 整理引擎与零门槛导入
 - **纯 Rust 进程内 HTTP 引擎**：基于 `reqwest` + `rustls-tls` + `socks`，零 Node / Python 依赖；原生内置 **OpenAI**、**Claude (Anthropic)**、**Gemini**、**DeepSeek**、**Kimi**、**Qwen（通义千问）**、**智谱 GLM**、**MiniMax**、**Ollama** 以及任意 OpenAI / Anthropic 兼容网关支持。
-- **一键只读识别与预览导入**：支持从本机 **`cc-switch`**、**`Magpie`**、**DBX** 配置或粘贴的 JSON 中只读扫描已有模型与密钥，先预览勾选再导入，无需重复填表。
+- **一键只读识别与预览导入**：支持从本机 **`cc-switch`**、**`Magpie`** 或粘贴的 JSON 中只读扫描已有模型与密钥，先预览勾选再导入，无需重复填表。
 - **本地 CLI 兜底与零 LLM 蒸馏**：不配 API Key 也能用——既可调用本机已装好的无头 CLI（`mrecall organize --agent claude|codex|opencode|dsh`，支持 `--rollback <run_id>` 一键回滚 L0），也可运行完全确定性的零 LLM 提取（`mrecall distill`）。
 
 ### 零 Node 依赖的 CLI（`mrecall`）、MCP Server 与 Agent Skill
@@ -265,7 +265,7 @@ cargo test --workspace
 memory-recall/
 ├── crates/
 │   ├── memory-core/   # SQLite WAL + 中英 FTS5 Bigram 检索引擎、密钥脱敏、15 家 Agent 适配器、
-│   │                  # 原生会话迁移与终端续跑、纯 Rust AI HTTP 引擎、cc-switch/Magpie/DBX 导入、
+│   │                  # 原生会话迁移与终端续跑、纯 Rust AI HTTP 引擎、cc-switch/Magpie 导入、
 │   │                  # 零 LLM 蒸馏、无头 CLI 整理器、MCP/Hooks 接入与干净卸载
 │   ├── memory-cli/    # `mrecall` 命令行二进制（25 个子命令，封装 memory-core 与 memory-mcp）
 │   ├── memory-mcp/    # Stdio JSON-RPC 2.0 MCP Server（17 个工具、4 个资源、mcp_traces 审计日志）
@@ -287,4 +287,4 @@ memory-recall/
 
 ## 开源许可
 
-基于 [MIT License](Cargo.toml) 许可发布。
+基于 [Apache License 2.0](LICENSE) 许可发布。

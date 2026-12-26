@@ -43,7 +43,7 @@ BEGIN
             VALUE "FileDescription",  "Memory Recall Desktop Workbench"
             VALUE "FileVersion",      VER_STR
             VALUE "InternalName",     "memory-recall-app"
-            VALUE "LegalCopyright",   "Copyright (c) 2026 Memory Recall Contributors. MIT License."
+            VALUE "LegalCopyright",   "Copyright (c) 2026 Memory Recall Contributors. Apache License 2.0."
             VALUE "OriginalFilename", "memory-recall-app.exe"
             VALUE "ProductName",      "Memory Recall"
             VALUE "ProductVersion",   VER_STR

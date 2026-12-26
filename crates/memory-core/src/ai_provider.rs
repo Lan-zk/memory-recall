@@ -599,10 +599,10 @@ pub fn parse_dbx_ai_configs_json(raw: &str) -> Result<Vec<AiConfigItem>> {
 fn parse_dbx_ai_configs_json_with_stats(raw: &str) -> Result<(Vec<AiConfigItem>, usize)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(MemoryError::InvalidInput("empty DBX AI config JSON".into()));
+        return Err(MemoryError::InvalidInput("empty AI config JSON".into()));
     }
     let value: Value = serde_json::from_str(trimmed)
-        .map_err(|e| MemoryError::InvalidInput(format!("invalid DBX AI config JSON: {e}")))?;
+        .map_err(|e| MemoryError::InvalidInput(format!("invalid AI config JSON: {e}")))?;
 
     let entries: Vec<&Value> = match &value {
         Value::Array(arr) => arr.iter().collect(),
@@ -620,13 +620,13 @@ fn parse_dbx_ai_configs_json_with_stats(raw: &str) -> Result<(Vec<AiConfigItem>,
                 vec![&value]
             } else {
                 return Err(MemoryError::InvalidInput(
-                    "unrecognized DBX AI config JSON structure (expected object with `provider`, array, or `{configs|aiConfigs}`)".into(),
+                    "unrecognized AI config JSON structure (expected object with `provider`, array, or `{configs|aiConfigs}`)".into(),
                 ));
             }
         }
         _ => {
             return Err(MemoryError::InvalidInput(
-                "DBX AI config JSON must be an object or array".into(),
+                "AI config JSON must be an object or array".into(),
             ));
         }
     };
@@ -650,13 +650,13 @@ enum ParsedDbxEntry {
 fn parse_single_dbx_entry(entry: &Value) -> Result<ParsedDbxEntry> {
     let Some(obj) = entry.as_object() else {
         return Err(MemoryError::InvalidInput(
-            "each DBX AI config entry must be a JSON object".into(),
+            "each AI config entry must be a JSON object".into(),
         ));
     };
 
     let Some(provider_str) = obj.get("provider").and_then(Value::as_str) else {
         return Err(MemoryError::InvalidInput(
-            "DBX AI config entry is missing `provider`".into(),
+            "AI config entry is missing `provider`".into(),
         ));
     };
 
@@ -665,7 +665,7 @@ fn parse_single_dbx_entry(entry: &Value) -> Result<ParsedDbxEntry> {
     }
 
     let mut config: AiConfig = serde_json::from_value(entry.clone())
-        .map_err(|e| MemoryError::InvalidInput(format!("invalid DBX AI config entry: {e}")))?;
+        .map_err(|e| MemoryError::InvalidInput(format!("invalid AI config entry: {e}")))?;
 
     if config.endpoint.trim().is_empty() {
         let def = config.provider.default_endpoint();

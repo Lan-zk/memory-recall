@@ -13,7 +13,7 @@
   <img alt="MCP" src="https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0-111827" />
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-4B5563" />
   <img alt="Local-First" src="https://img.shields.io/badge/privacy-100%25%20Local--First-16A34A" />
-  <img alt="License" src="https://img.shields.io/badge/license-MIT-2563EB" />
+  <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-2563EB" />
 </p>
 
 <p align="center"><b>English</b> | <a href="README-zh.md">简体中文</a></p>
@@ -100,7 +100,7 @@ flowchart LR
 
 ### Built-in Pure-Rust AI Organizer & Zero-Friction Import
 - **In-Process Pure-Rust HTTP Engine**: Built on `reqwest` + `rustls-tls` + `socks` with zero Node or Python dependencies. First-class support for **OpenAI**, **Claude (Anthropic)**, **Gemini**, **DeepSeek**, **Kimi**, **Qwen**, **Zhipu**, **MiniMax**, **Ollama**, and custom OpenAI- or Anthropic-compatible gateways.
-- **One-Click Preview Import**: Instantly discover and preview existing provider profiles in strict read-only mode from **`cc-switch`**, **`Magpie`**, local **DBX** installations, or pasted JSON — select what you want before importing.
+- **One-Click Preview Import**: Instantly discover and preview existing provider profiles in strict read-only mode from **`cc-switch`**, **`Magpie`**, or pasted JSON — select what you want before importing.
 - **Local CLI Fallback & Zero-LLM Distillation**: No API key configured? Fall back to headless local CLI agents (`mrecall organize --agent claude|codex|opencode|dsh`) with 1-click L0 rollback (`--rollback <run_id>`), or run deterministic zero-LLM extraction (`mrecall distill`).
 
 ### Zero-Node CLI (`mrecall`), MCP Server (`memory-mcp`), and Agent Skill
@@ -265,7 +265,7 @@ cargo test --workspace
 memory-recall/
 ├── crates/
 │   ├── memory-core/   # SQLite WAL + CJK/EN FTS5 bigram engine, secret redaction, 15 agent adapters,
-│   │                  # native session transfer, AI provider HTTP engine, cc-switch/Magpie/DBX import,
+│   │                  # native session transfer, AI provider HTTP engine, cc-switch/Magpie import,
 │   │                  # zero-LLM distill, headless CLI organizer, connect/hooks & clean uninstall
 │   ├── memory-cli/    # `mrecall` CLI binary (25 subcommands, wraps memory-core & memory-mcp)
 │   ├── memory-mcp/    # Stdio JSON-RPC 2.0 MCP server (17 tools, 4 resources, mcp_traces audit log)
@@ -287,4 +287,4 @@ memory-recall/
 
 ## License
 
-Released under the [MIT License](Cargo.toml).
+Released under the [Apache License 2.0](LICENSE).
