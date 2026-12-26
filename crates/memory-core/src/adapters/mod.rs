@@ -11,9 +11,17 @@ use crate::text::{canonical_project_from_path, fnv1a_64, now_iso_and_epoch, trun
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod cursor;
 pub mod dsh;
+pub mod gemini_cli;
 pub mod generic;
+pub mod grok_bot;
+pub mod hermes;
 pub mod opencode;
+pub mod pi_omp;
+pub mod qwen_work;
+pub mod trae_cn;
+pub mod workbuddy;
 pub mod zcode;
 
 /// Injectable filesystem roots for reading each agent's native memory/instruction files.
@@ -27,6 +35,7 @@ pub struct NativeMemoryRoots {
     pub antigravity_knowledge_dirs: Vec<PathBuf>,
     pub dsh_agents_md: PathBuf,
     pub opencode_agents_md: PathBuf,
+    pub cursor_rules_dir: PathBuf,
 }
 
 impl NativeMemoryRoots {
@@ -48,6 +57,7 @@ impl NativeMemoryRoots {
             ],
             dsh_agents_md: home.join(".dsh/AGENTS.md"),
             opencode_agents_md: home.join(".config/opencode/AGENTS.md"),
+            cursor_rules_dir: home.join(".cursor/rules"),
         }
     }
 
@@ -66,6 +76,7 @@ impl NativeMemoryRoots {
             ],
             dsh_agents_md: r.join("dsh/AGENTS.md"),
             opencode_agents_md: r.join("opencode/AGENTS.md"),
+            cursor_rules_dir: r.join("cursor/rules"),
         }
     }
 }
@@ -76,11 +87,23 @@ impl NativeMemoryRoots {
 pub struct AdapterRoots {
     pub claude_projects_dir: PathBuf,
     pub codex_sessions_dir: PathBuf,
+    pub codex_archived_sessions_dir: PathBuf,
     pub dsh_sessions_dir: PathBuf,
     pub opencode_db_path: PathBuf,
+    pub opencode_storage_dir: PathBuf,
     pub antigravity_sessions_dir: PathBuf,
+    pub antigravity_extra_dirs: Vec<PathBuf>,
     pub zcode_db_path: PathBuf,
     pub zcode_sessions_dir: PathBuf,
+    pub cursor_workspace_storage_dir: PathBuf,
+    pub gemini_cli_dir: PathBuf,
+    pub workbuddy_projects_dir: PathBuf,
+    pub hermes_db_path: PathBuf,
+    pub pi_sessions_dir: PathBuf,
+    pub omp_sessions_dir: PathBuf,
+    pub qwen_work_dirs: Vec<PathBuf>,
+    pub trae_cn_capture_dirs: Vec<PathBuf>,
+    pub grok_bot_exports_dir: PathBuf,
     pub native_memories: NativeMemoryRoots,
 }
 
@@ -142,17 +165,56 @@ pub(crate) fn default_opencode_db_path(home: &Path) -> PathBuf {
     resolve_opencode_db_path(home, dirs::data_local_dir().as_deref(), HostOs::current())
 }
 
+pub(crate) fn resolve_codex_home(home: &Path) -> PathBuf {
+    if let Some(custom) = std::env::var_os("CODEX_HOME") {
+        let trimmed = custom.to_string_lossy().trim().to_string();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    home.join(".codex")
+}
+
+pub(crate) fn default_cursor_workspace_storage_dir(home: &Path) -> PathBuf {
+    let config_dir = dirs::config_dir().unwrap_or_else(|| match HostOs::current() {
+        HostOs::Macos => home.join("Library/Application Support"),
+        HostOs::Windows => home.join("AppData/Roaming"),
+        HostOs::Other => home.join(".config"),
+    });
+    config_dir.join("Cursor/User/workspaceStorage")
+}
+
 impl AdapterRoots {
     pub fn default_local() -> Self {
         let home = crate::config::resolve_user_home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let codex_home = resolve_codex_home(&home);
         Self {
             claude_projects_dir: home.join(".claude/projects"),
-            codex_sessions_dir: home.join(".codex/sessions"),
+            codex_sessions_dir: codex_home.join("sessions"),
+            codex_archived_sessions_dir: codex_home.join("archived_sessions"),
             dsh_sessions_dir: home.join(".dsh/sessions"),
             opencode_db_path: default_opencode_db_path(&home),
+            opencode_storage_dir: home.join(".local/share/opencode/storage"),
             antigravity_sessions_dir: default_antigravity_sessions_dir(&home),
+            antigravity_extra_dirs: vec![
+                home.join(".gemini/antigravity/brain"),
+                home.join(".gemini/antigravity-cli/brain"),
+                home.join(".gemini/antigravity-ide/brain"),
+            ],
             zcode_db_path: home.join(".zcode/cli/db/db.sqlite"),
             zcode_sessions_dir: home.join(".zcode/sessions"),
+            cursor_workspace_storage_dir: default_cursor_workspace_storage_dir(&home),
+            gemini_cli_dir: home.join(".gemini/tmp"),
+            workbuddy_projects_dir: home.join(".workbuddy/projects"),
+            hermes_db_path: hermes::resolve_hermes_db_path(&home),
+            pi_sessions_dir: pi_omp::resolve_pi_sessions_dir(&home),
+            omp_sessions_dir: home.join(".omp/agent/sessions"),
+            qwen_work_dirs: vec![home.join(".qwenworkcn"), home.join(".qwen")],
+            trae_cn_capture_dirs: vec![
+                home.join(".trae-cn/memory-recall"),
+                home.join(".trae-cn/memodock"),
+            ],
+            grok_bot_exports_dir: home.join(".grokbot/exports"),
             native_memories: NativeMemoryRoots::from_home(&home),
         }
     }
@@ -163,11 +225,23 @@ impl AdapterRoots {
         Self {
             claude_projects_dir: r.join("claude/projects"),
             codex_sessions_dir: r.join("codex/sessions"),
+            codex_archived_sessions_dir: r.join("codex/archived_sessions"),
             dsh_sessions_dir: r.join("dsh/sessions"),
             opencode_db_path: r.join("opencode/opencode.db"),
+            opencode_storage_dir: r.join("opencode/storage"),
             antigravity_sessions_dir: r.join("orca/agy-sessions"),
+            antigravity_extra_dirs: vec![r.join("gemini/antigravity/brain")],
             zcode_db_path: r.join("zcode/cli/db/db.sqlite"),
             zcode_sessions_dir: r.join("zcode/sessions"),
+            cursor_workspace_storage_dir: r.join("cursor/User/workspaceStorage"),
+            gemini_cli_dir: r.join("gemini/tmp"),
+            workbuddy_projects_dir: r.join("workbuddy/projects"),
+            hermes_db_path: r.join("hermes/state.db"),
+            pi_sessions_dir: r.join("pi/agent/sessions"),
+            omp_sessions_dir: r.join("omp/agent/sessions"),
+            qwen_work_dirs: vec![r.join("qwenworkcn")],
+            trae_cn_capture_dirs: vec![r.join("trae-cn/memory-recall")],
+            grok_bot_exports_dir: r.join("grokbot/exports"),
             native_memories: NativeMemoryRoots::under_root(r),
         }
     }
@@ -176,16 +250,34 @@ impl AdapterRoots {
         let mut dirs = vec![
             self.claude_projects_dir.clone(),
             self.codex_sessions_dir.clone(),
+            self.codex_archived_sessions_dir.clone(),
             self.dsh_sessions_dir.clone(),
+            self.opencode_storage_dir.clone(),
             self.antigravity_sessions_dir.clone(),
             self.zcode_sessions_dir.clone(),
+            self.cursor_workspace_storage_dir.clone(),
+            self.gemini_cli_dir.clone(),
+            self.workbuddy_projects_dir.clone(),
+            self.pi_sessions_dir.clone(),
+            self.omp_sessions_dir.clone(),
+            self.grok_bot_exports_dir.clone(),
             self.native_memories.zcode_memories_dir.clone(),
             self.native_memories.codex_dir.join("memories"),
+            self.native_memories.cursor_rules_dir.clone(),
         ];
+        if let Some(user_dir) = self.cursor_workspace_storage_dir.parent() {
+            dirs.push(user_dir.join("globalStorage"));
+        }
+        dirs.extend(self.antigravity_extra_dirs.iter().cloned());
+        dirs.extend(self.qwen_work_dirs.iter().cloned());
+        dirs.extend(self.trae_cn_capture_dirs.iter().cloned());
         if let Some(parent) = self.opencode_db_path.parent() {
             dirs.push(parent.to_path_buf());
         }
         if let Some(parent) = self.zcode_db_path.parent() {
+            dirs.push(parent.to_path_buf());
+        }
+        if let Some(parent) = self.hermes_db_path.parent() {
             dirs.push(parent.to_path_buf());
         }
         dirs

@@ -108,6 +108,7 @@ pub fn sync_native_memories(
         &mut collected,
         &mut stats,
     );
+    sync_cursor_rules(&roots.cursor_rules_dir, &mut collected, &mut stats);
 
     let (now, _) = now_iso_and_epoch();
     let tx = db.conn().unchecked_transaction()?;
@@ -774,6 +775,57 @@ fn sync_single_global_md(
             origin_path: norm_path.clone(),
             section_key,
             origin_session_id: None,
+            file_mtime: mtime,
+        });
+    }
+}
+
+fn sync_cursor_rules(
+    rules_dir: &Path,
+    out: &mut Vec<ParsedNativeEntry>,
+    stats: &mut NativeMemorySyncStats,
+) {
+    if !rules_dir.is_dir() {
+        return;
+    }
+    for entry in WalkDir::new(rules_dir)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|e| e.ok())
+    {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext != "md" && ext != "mdc" {
+            continue;
+        }
+        stats.scanned_files += 1;
+        let Some((raw, mtime)) = read_md_and_mtime(path, stats) else {
+            continue;
+        };
+        let (fm, content) = parse_yaml_frontmatter(&raw);
+        let body = content.trim();
+        if body.is_empty() {
+            continue;
+        }
+        let title = derive_md_title(&fm, body, path);
+        out.push(ParsedNativeEntry {
+            source_agent: "cursor",
+            scope: "global",
+            project: String::new(),
+            project_path: String::new(),
+            kind: "rule",
+            title,
+            body: body.to_string(),
+            origin_path: normalize_origin_path(path),
+            section_key: String::new(),
+            origin_session_id: fm.origin_session_id,
             file_mtime: mtime,
         });
     }

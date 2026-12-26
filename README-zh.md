@@ -11,7 +11,7 @@
   <img alt="GPUI" src="https://img.shields.io/badge/UI-GPUI%20Desktop-7C5CFC" />
   <img alt="SQLite FTS5" src="https://img.shields.io/badge/SQLite-WAL%20%2B%20FTS5%20Bigram-003B57?logo=sqlite&logoColor=white" />
   <img alt="MCP" src="https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0-111827" />
-  <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-4B5563" />
+  <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-4B5563" />
   <img alt="Local-First" src="https://img.shields.io/badge/privacy-100%25%20Local--First-16A34A" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT-2563EB" />
 </p>
@@ -22,7 +22,7 @@
 
 ## 为什么需要 Memory Recall？
 
-日常写代码时，我们往往会在 **Claude Code**、**Codex CLI**、**OpenCode**、**Antigravity**、**DeepSeek Harness (DSH)** 和 **ZCode** 之间来回切换——但每家工具都把对话历史锁在各自私有的本地格式里，彼此完全割裂。
+日常写代码时，我们往往会在 **15 家本地编程 Agent**（**Claude Code**、**Codex CLI**、**Cursor**、**Gemini CLI**、**WorkBuddy**、**OpenCode**、**Antigravity**、**DeepSeek Harness (DSH)**、**ZCode**、**Hermes**、**Pi CLI**、**oh-my-pi**、**千问办公**、**Trae CN**、**Grok Bot**）之间来回切换——但每家工具都把对话历史锁在各自私有的本地格式里，彼此完全割裂。
 
 - **一切换 Agent，上下文瞬间归零。** 在 Claude Code 里花两小时排查出的根因与架构取舍，切到 Codex CLI 或 OpenCode 打开同一个仓库，一切又得重头讲起。
 - **项目规矩和踩坑结论反复口述。** 目录约定、构建禁忌、“这个方案试过走不通”，每隔几天就要在不同会话里重新敲一遍。
@@ -38,7 +38,7 @@
 
 ```mermaid
 flowchart LR
-    Agents["编程 Agents<br/>Claude Code · Codex CLI · OpenCode<br/>Antigravity · DSH · ZCode"] -->|"增量水位线同步"| L2
+    Agents["15 家本地编程 Agents<br/>Claude Code · Codex · Cursor · Gemini CLI · WorkBuddy<br/>OpenCode · Antigravity · DSH · ZCode · Hermes · Pi/omp · 千问办公 · Trae · Grok"] -->|"增量水位线同步"| L2
 
     subgraph Store["~/.memory-recall/memory.db（100% 本地存储）"]
         L2["L2 · 不可变事件日志<br/>SQLite WAL + 中英 FTS5 Bigram"]
@@ -66,11 +66,20 @@ flowchart LR
 | 编程 Agent | 增量同步 | 原生会话接力（`--resume`） | MCP / Hook 接入 | 原生记忆纳管 |
 | --- | :---: | --- | --- | :---: |
 | **Claude Code** | ✅ | ✅ `claude --resume <id>` | ✅ MCP + Hooks + Skill | ✅ |
-| **Codex CLI** | ✅ | ✅ `codex resume <id>` | ✅ MCP + Hooks + Skill | ✅ |
-| **OpenCode** | ✅ | ✅ `opencode --session <id>`（自动备份本地库后写入） | ✅ MCP + Skill | ✅ |
-| **Antigravity** | ✅ | 🧪 便携转写实验导入（`--allow-experimental`） | ✅ MCP + Skill | ✅ |
-| **DeepSeek Harness (DSH)** | ✅ | ✅ `dsh --resume <id>` | ✅ MCP + Skill | ✅ |
-| **ZCode** | ✅ | ✅ `zcode --resume <id>`（检测到本地客户端时启用） | ✅ MCP + Hooks + Skill | ✅ |
+| **Codex CLI** | ✅（含 `archived_sessions` 与 `.zst`） | ✅ `codex resume <id>` | ✅ MCP + Hooks + Skill | ✅ |
+| **OpenCode** | ✅（SQLite 与旧版 `storage/`） | ✅ `opencode --session <id>`（自动备份本地库后写入） | ✅ MCP + Skill | ✅ |
+| **Antigravity** | ✅（Orca 与独立版 `brain/`） | 🧪 便携转写实验导入（`--allow-experimental`） | ✅ MCP + Skill | ✅ |
+| **DeepSeek Harness (DSH)** | ✅（`.jsonl.zstd` 与 `.jsonl`） | ✅ `dsh --resume <id>` | ✅ MCP（JSON / `cordis.patch.yml`）+ Skill | ✅ |
+| **ZCode** | ✅（parts 与通用 SQLite） | ✅ `zcode --resume <id>`（检测到本地客户端时启用） | ✅ MCP + Hooks + Skill | ✅ |
+| **Cursor** | ✅（只读 `state.vscdb`） | ✅ Composer 回写（存在工作区库时） | ✅ MCP + Skill | ✅（`rules/*.md(c)`） |
+| **Gemini CLI** | ✅（`session-*.json(l)`） | ✅ `gemini --resume <id>` | ✅ MCP + Skill | — |
+| **WorkBuddy** | ✅（`projects/**/*.jsonl`） | ✅ JSONL + SQLite 索引 | ✅ MCP + Skill | — |
+| **Hermes** | ✅（只读 `state.db`） | ✅ `hermes --resume <id>`（存在库时） | —（仅采集） | — |
+| **Pi CLI** | ✅（活跃分支 JSONL） | ✅ `pi --session <path>` | —（仅采集） | — |
+| **oh-my-pi (`omp`)** | ✅（`.jsonl` / `.jsonl.gz`） | ✅ `omp --session <path>` | —（仅采集） | — |
+| **千问办公** | ✅（SQLite / JSONL / JSON） | ✅ SQLite / JSONL 回写 | —（仅采集） | — |
+| **Trae CN** | ✅（Hook 主动采集 + 手动 `.md`） | 📝 交接提示词草稿 | ✅ 采集 Hooks（`hooks.json`） | — |
+| **Grok Bot** | ✅（导出 `.json`） | 📝 交接提示词草稿 | —（仅采集） | — |
 
 > **在用其他小众或自研 Agent？** 运行 `mrecall discover --needle "<对话里的唯一短语>"` 即可自动扫描近期日志路径，并通过 `mrecall register` 或 `mrecall import` 接入归档。
 
@@ -80,12 +89,12 @@ flowchart LR
 
 ### Mica Quiet 原生桌面工作台（Rust + GPUI）
 - **真实毛玻璃浅色 / 深色主题**：基于 `gpui-kit` 打造的 *Mica Quiet* 视觉语言，硬件加速毛玻璃通透质感，自动跟随 macOS 与 Windows 系统外观切换。
-- **实时神经蒸馏总览（Live Neural Distillation）**：动态光纤脉冲路由画布实时呈现各 Agent 与 L0 / L1 / L2 缓存层之间的读写流量，搭配 4 张原生 GPU 图表（7 日命中趋势、各 Agent 命中分布、缓存层占比、L2 → L1 → L0 → Agent 桑基流向图）以及可拖拽回溯的 **24 小时缓存命中时间轴**。
+- **实时记忆流转总览**：动态光纤脉冲路由画布实时呈现各 Agent 与 L0 / L1 / L2 缓存层之间的读写流量，搭配 4 张原生 GPU 图表（7 日命中趋势、各 Agent 命中分布、缓存层占比、L2 → L1 → L0 → Agent 桑基流向图）以及可拖拽回溯的 **24 小时缓存命中时间轴**。
 - **2.5D 三层缓存探索器**：立体分层展示 L0 / L1 / L2 记忆地层，支持逐层下钻审阅、编辑、批准提案、一键回滚 L0 简报或直接跳回 L2 原始对话。
 - **菜单栏 / 系统托盘快捷胶囊**：常驻系统托盘的毛玻璃微胶囊，无需切出编辑器即可一眼查看缓存就绪度、命中率、手动触发同步或生成交接。
 
 ### 跨 Agent 原生会话接力
-- **直写原生会话格式 + 终端一键续跑**：将完整历史（或勾选的关键轮次）连同项目当前 **L0 热简报**直接写入 **Claude Code**、**Codex CLI**、**OpenCode**、**DSH** 或 **ZCode** 的原生会话存储，并在桌面端一键拉起 **Terminal** 直接续跑。
+- **直写原生会话格式 + 终端一键续跑**：将完整历史（或勾选的关键轮次）连同项目当前 **L0 热简报**直接写入 **Claude Code**、**Codex CLI**、**OpenCode**、**DSH**、**ZCode**、**Cursor**、**Gemini CLI**、**WorkBuddy**、**Hermes**、**Pi CLI**、**oh-my-pi** 或 **千问办公** 的原生会话存储（**Trae CN** 与 **Grok Bot** 提供脱敏交接草稿），并在桌面端一键拉起 **Terminal** 直接续跑支持的会话。
 - **结构化脱敏交接单**：想开一个干净的新会话？也可一键生成或导出精选且自动脱敏的交接提示词（`mrecall handoff` 或同步至仓库 `.ai-memory/`）。
 - **默认 Dry-Run 安全预演**：CLI 与 MCP 的原生迁移默认仅预览目标路径与写入条数，只有显式传入 `--execute`（`dry_run: false`）才会落盘。
 
@@ -128,7 +137,7 @@ bash "/Applications/Memory Recall.app/Contents/Resources/install-cli.sh"
 ```bash
 # 1. 发现并增量同步本机各 Agent 历史会话
 mrecall discover
-mrecall sync                                   # 可指定单一来源：--source claude|codex|dsh|opencode|antigravity|zcode
+mrecall sync                                   # 可指定单一来源：--source claude|codex|cursor|gemini_cli|workbuddy|opencode|antigravity|dsh|zcode|hermes|pi|omp|qwen_work|trae_cn|grok_bot
 mrecall watch --debounce-ms 800                # 常驻监听会话文件变更并自动增量入库
 
 # 2. 获取项目热上下文 & 中英文 BM25 全文检索
@@ -208,10 +217,10 @@ mrecall connect test-mcp
 ### 4. 安装 Agent Skill 与生命周期 Hooks
 
 ```bash
-# 为指定 Agent 安装 SKILL.md（支持 claude | codex | opencode | antigravity | dsh | zcode）
+# 为支持 Skill 的 Agent 安装 SKILL.md（claude | codex | opencode | antigravity | dsh | zcode | cursor | gemini_cli | workbuddy）
 mrecall connect install-skill --agent claude
 
-# 无损合并安装生命周期 Hooks（支持 claude | codex | zcode | all，绝不覆盖你原有的 hooks）
+# 无损合并安装生命周期 Hooks（claude | codex | zcode | trae_cn | all；trae_cn 安装 UserPromptSubmit/Stop 采集 Hook）
 mrecall install-hooks --agent claude
 mrecall install-hooks --agent claude --with-prompt-recall   # 可选：每次提问时自动做项目级关键词召回
 ```
@@ -229,8 +238,8 @@ cargo build --release --bin mrecall
 # 编译 GPUI 原生桌面应用
 cargo build --release --bin memory-recall-app
 
-# 运行隔离的集成测试（全部在 TempDir 中执行，绝不触碰你真实的 ~/.memory-recall）
-cargo test -p memory-core -p memory-mcp -p memory-cli
+# 运行全工作区隔离测试（绝不触碰你真实的 ~/.memory-recall）
+cargo test --workspace
 ```
 
 ### 打包双平台发行版
@@ -243,6 +252,10 @@ cargo test -p memory-core -p memory-mcp -p memory-cli
   ```powershell
   pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-windows.ps1
   ```
+- **Linux（`.deb` 安装包 + `.tar.gz` 压缩包）**：
+  ```bash
+  bash packaging/linux/build-linux.sh
+  ```
 
 ---
 
@@ -251,7 +264,7 @@ cargo test -p memory-core -p memory-mcp -p memory-cli
 ```text
 memory-recall/
 ├── crates/
-│   ├── memory-core/   # SQLite WAL + 中英 FTS5 Bigram 检索引擎、密钥脱敏、6 大 Agent 适配器、
+│   ├── memory-core/   # SQLite WAL + 中英 FTS5 Bigram 检索引擎、密钥脱敏、15 家 Agent 适配器、
 │   │                  # 原生会话迁移与终端续跑、纯 Rust AI HTTP 引擎、cc-switch/Magpie/DBX 导入、
 │   │                  # 零 LLM 蒸馏、无头 CLI 整理器、MCP/Hooks 接入与干净卸载
 │   ├── memory-cli/    # `mrecall` 命令行二进制（25 个子命令，封装 memory-core 与 memory-mcp）
@@ -259,7 +272,9 @@ memory-recall/
 │   └── memory-gui/    # `memory-recall-app` 原生桌面端（Rust + GPUI / gpui-kit，含系统托盘微胶囊）
 ├── skills/
 │   └── memory-recall/ # 零 Node 跨 Agent 记忆与接力 SKILL.md
-└── packaging/         # macOS (.app / .dmg) 与 Windows (NSIS setup.exe / portable.zip) 打包脚本
+├── packaging/         # macOS (.app / .dmg)、Windows (NSIS / portable.zip) 与 Linux (.deb / .tar.gz)
+├── AGENTS.md          # 通用跨平台编程 Agent 协作指南
+└── DESIGN.md          # Mica Quiet 桌面端设计系统规范
 ```
 
 ---

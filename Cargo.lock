@@ -4730,7 +4730,7 @@ dependencies = [
 
 [[package]]
 name = "memory-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -4743,10 +4743,11 @@ dependencies = [
 
 [[package]]
 name = "memory-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "dirs 6.0.0",
+ "flate2",
  "notify 8.2.2",
  "regex",
  "reqwest",
@@ -4764,7 +4765,7 @@ dependencies = [
 
 [[package]]
 name = "memory-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4780,7 +4781,7 @@ dependencies = [
 
 [[package]]
 name = "memory-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "memory-core",

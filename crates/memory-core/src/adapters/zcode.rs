@@ -80,7 +80,16 @@ fn sync_zcode_sqlite(db: &MemoryDb, db_path: &Path, stats: &mut AdapterSyncStats
         )
         .is_ok()
     };
-    if !has_table("session") || !has_table("message") || !has_table("part") {
+    if has_table("session") && has_table("message") && has_table("part") {
+        // Primary modern schema (session/message/part).
+    } else if has_table("messages")
+        || has_table("chat_messages")
+        || has_table("turns")
+        || has_table("session_messages")
+    {
+        sync_zcode_generic_tables(db, &conn, db_path, &source_key, combined_mtime, combined_size, stats)?;
+        return Ok(());
+    } else {
         stats.warnings.push(format!(
             "{}: missing session/message/part tables",
             db_path.display()
@@ -213,6 +222,228 @@ fn sync_zcode_sqlite(db: &MemoryDb, db_path: &Path, stats: &mut AdapterSyncStats
         combined_size,
         0,
         since_rowid,
+    )?;
+    Ok(())
+}
+
+fn first_existing_table(conn: &Connection, candidates: &[&str]) -> Option<String> {
+    for name in candidates {
+        let found = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND lower(name)=?1",
+                params![name.to_ascii_lowercase()],
+                |_| Ok(()),
+            )
+            .is_ok();
+        if found {
+            return Some((*name).to_string());
+        }
+    }
+    None
+}
+
+fn table_columns(conn: &Connection, table: &str) -> std::collections::HashSet<String> {
+    let mut set = std::collections::HashSet::new();
+    let sql = format!("SELECT name FROM pragma_table_info('{table}')");
+    if let Ok(mut stmt) = conn.prepare(&sql) {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            for r in rows.flatten() {
+                set.insert(r);
+            }
+        }
+    }
+    set
+}
+
+fn first_col<'a>(cols: &std::collections::HashSet<String>, candidates: &[&'a str]) -> Option<&'a str> {
+    candidates.iter().copied().find(|c| cols.contains(*c))
+}
+
+fn val_to_string(v: rusqlite::types::Value) -> String {
+    match v {
+        rusqlite::types::Value::Text(s) => s,
+        rusqlite::types::Value::Integer(i) => i.to_string(),
+        rusqlite::types::Value::Real(f) => f.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn val_to_ts(v: rusqlite::types::Value) -> (String, i64) {
+    match v {
+        rusqlite::types::Value::Integer(i) => normalize_timestamp(None, Some(i)),
+        rusqlite::types::Value::Real(f) => normalize_timestamp(None, Some(f as i64)),
+        rusqlite::types::Value::Text(s) => {
+            if let Ok(n) = s.trim().parse::<i64>() {
+                normalize_timestamp(None, Some(n))
+            } else {
+                normalize_timestamp(Some(s.trim()), None)
+            }
+        }
+        _ => normalize_timestamp(None, None),
+    }
+}
+
+fn extract_zcode_generic_text(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('[') || trimmed.starts_with('{') {
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            if let Some(obj) = val.as_object() {
+                for key in ["content", "text", "parts"] {
+                    if let Some(cv) = obj.get(key) {
+                        let (t, _) = extract_content_and_tools(cv);
+                        if !t.is_empty() {
+                            return t;
+                        }
+                    }
+                }
+            } else {
+                let (t, _) = extract_content_and_tools(&val);
+                if !t.is_empty() {
+                    return t;
+                }
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Fallback reader for older/alternate ZCode SQLite schemas (`sessions`/`conversations`/`chats`
+/// + `messages`/`chat_messages`/`turns`/`session_messages`).
+fn sync_zcode_generic_tables(
+    db: &MemoryDb,
+    conn: &Connection,
+    db_path: &Path,
+    source_key: &str,
+    combined_mtime: i64,
+    combined_size: i64,
+    stats: &mut AdapterSyncStats,
+) -> Result<()> {
+    let Some(msg_table) =
+        first_existing_table(conn, &["messages", "chat_messages", "turns", "session_messages"])
+    else {
+        return Ok(());
+    };
+    let msg_cols = table_columns(conn, &msg_table);
+    let Some(sess_col) =
+        first_col(&msg_cols, &["session_id", "conversation_id", "chat_id", "thread_id"])
+    else {
+        return Ok(());
+    };
+    let Some(role_col) = first_col(&msg_cols, &["role", "sender", "author", "type"]) else {
+        return Ok(());
+    };
+    let Some(text_col) = first_col(&msg_cols, &["content", "text", "body", "message", "parts"])
+    else {
+        return Ok(());
+    };
+    let id_col = first_col(&msg_cols, &["id", "message_id", "uuid"]);
+    let ts_col = first_col(&msg_cols, &["created_at", "createdAt", "timestamp", "updated_at"]);
+    let order_col = first_col(
+        &msg_cols,
+        &["seq", "sequence", "ordinal", "idx", "id", "created_at", "createdAt", "timestamp"],
+    );
+
+    let mut meta: std::collections::HashMap<String, (String, String)> =
+        std::collections::HashMap::new();
+    if let Some(sess_table) = first_existing_table(conn, &["sessions", "conversations", "chats"]) {
+        let scols = table_columns(conn, &sess_table);
+        if let Some(sid_col) = first_col(&scols, &["id", "session_id", "conversation_id", "uuid"]) {
+            let title_col = first_col(&scols, &["title", "name", "summary"]);
+            let cwd_col = first_col(
+                &scols,
+                &["cwd", "workspace", "workspace_cwd", "project_path", "directory"],
+            );
+            let sql = format!(
+                "SELECT \"{sid_col}\", {}, {} FROM \"{sess_table}\"",
+                title_col.map(|c| format!("\"{c}\"")).unwrap_or_else(|| "''".into()),
+                cwd_col.map(|c| format!("\"{c}\"")).unwrap_or_else(|| "''".into()),
+            );
+            if let Ok(mut stmt) = conn.prepare(&sql) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((
+                        val_to_string(r.get::<_, rusqlite::types::Value>(0)?),
+                        val_to_string(r.get::<_, rusqlite::types::Value>(1)?),
+                        val_to_string(r.get::<_, rusqlite::types::Value>(2)?),
+                    ))
+                }) {
+                    for row in rows.flatten() {
+                        meta.insert(row.0.trim().to_string(), (row.1.trim().to_string(), row.2.trim().to_string()));
+                    }
+                }
+            }
+        }
+    }
+
+    let select_id = id_col.map(|c| format!("\"{c}\"")).unwrap_or_else(|| "''".into());
+    let select_ts = ts_col.map(|c| format!("\"{c}\"")).unwrap_or_else(|| "NULL".into());
+    let order_sql = order_col
+        .map(|c| format!(" ORDER BY \"{c}\""))
+        .unwrap_or_default();
+    let sql = format!(
+        "SELECT \"{sess_col}\", \"{role_col}\", \"{text_col}\", {select_id}, {select_ts} FROM \"{msg_table}\"{order_sql}"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows = stmt.query([])?;
+    let origin = db_path.to_string_lossy().into_owned();
+    let mut events = Vec::new();
+    let mut idx = 0usize;
+    while let Some(row) = rows.next()? {
+        idx += 1;
+        let sid = val_to_string(row.get(0)?).trim().to_string();
+        if sid.is_empty() {
+            continue;
+        }
+        let raw_role = val_to_string(row.get(1)?).to_ascii_lowercase();
+        let role = match raw_role.as_str() {
+            "human" | "user" => "user",
+            "assistant" | "model" | "ai" => "assistant",
+            _ => continue,
+        };
+        let raw_text = val_to_string(row.get(2)?);
+        let content = extract_zcode_generic_text(&raw_text);
+        if content.trim().is_empty() {
+            continue;
+        }
+        let mid = val_to_string(row.get(3)?);
+        let key = if mid.trim().is_empty() {
+            format!("row-{idx}")
+        } else {
+            mid
+        };
+        let (ts, ts_epoch) = val_to_ts(row.get(4)?);
+        let (title, cwd) = meta
+            .get(&sid)
+            .cloned()
+            .unwrap_or_else(|| (String::new(), String::new()));
+        let (project, project_path) = finalize_project(&cwd, "zcode");
+        events.push(NewEvent {
+            event_uid: make_uid("zcode", &sid, &key, &content),
+            source: "zcode".to_string(),
+            session_id: sid,
+            project,
+            project_path,
+            title,
+            role: role.to_string(),
+            content: truncate_chars(&content, 16_000),
+            raw_tool_summary: String::new(),
+            ts,
+            ts_epoch,
+            origin_path: origin.clone(),
+            meta_json: "{}".to_string(),
+        });
+    }
+    if !events.is_empty() {
+        apply_batch_stats(db, &events, stats)?;
+    }
+    save_file_watermark(
+        db,
+        source_key,
+        "zcode",
+        db_path,
+        combined_mtime,
+        combined_size,
+        0,
+        idx as i64,
     )?;
     Ok(())
 }

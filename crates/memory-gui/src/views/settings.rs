@@ -1635,80 +1635,156 @@ fn render_adapters_card(
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let cols = if compact { 2 } else { 3 };
-    let mut grid = v_flex().gap(px(8.));
-    let mut row = h_flex().w_full().gap(px(8.));
-
-    for (idx, ag) in app.snapshot.connect_agents.iter().enumerate() {
-        let stats = app.snapshot.sources.iter().find(|s| s.source == ag.agent);
-        let sess_cnt = stats.map(|s| s.session_count).unwrap_or(0);
-        let ev_cnt = stats.map(|s| s.event_count).unwrap_or(0);
-        let has_data = ag.detected || sess_cnt > 0;
-        let src_id = ag.agent.clone();
-
-        // Borderless tonal well inside card (NO nested bordered cards!)
-        let cell = tonal_well()
-            .flex_1()
-            .min_w(px(180.))
-            .p(px(8.))
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .flex_1()
-                            .gap(px(3.))
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .child(status_dot(if has_data { pal().ok_dot } else { pal().dot_idle }))
-                                    .child(
-                                        div()
-                                            .text_size(px(FONT_UI_SM))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(pal().ink))
-                                            .child(ag.display_name.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(FONT_MONO_META))
-                                    .text_color(rgb(pal().ink_muted))
-                                    .child(if has_data {
-                                        format!("{sess_cnt} 会话 / {ev_cnt} 条")
-                                    } else {
-                                        "本机未安装".to_string()
-                                    }),
-                            ),
-                    )
-                    .child(spinner_action_btn(
-                        SharedString::from(format!("st-rescan-{src_id}")),
-                        if app.syncing_source.as_deref() == Some(src_id.as_str()) {
-                            "扫描中…"
-                        } else {
-                            "重扫"
-                        },
-                        BtnKind::Secondary,
-                        None,
-                        true,
-                        app.syncing_source.as_deref() == Some(src_id.as_str()),
-                        !has_data || app.is_syncing,
-                        cx.listener(move |this, _, _, cx| {
-                            this.rescan_single_source(src_id.clone(), cx);
-                        }),
-                    )),
-            );
-
-        row = row.child(cell);
-        if (idx + 1) % cols == 0 || idx + 1 == app.snapshot.connect_agents.len() {
-            grid = grid.child(row);
-            row = h_flex().w_full().gap(px(8.));
+    let mut detected_agents = Vec::new();
+    let mut missing_agents = Vec::new();
+    for ag in &app.snapshot.connect_agents {
+        let sess_cnt = app
+            .snapshot
+            .sources
+            .iter()
+            .find(|s| s.source == ag.agent)
+            .map(|s| s.session_count)
+            .unwrap_or(0);
+        if ag.detected || sess_cnt > 0 {
+            detected_agents.push((ag, sess_cnt));
+        } else {
+            missing_agents.push(ag);
         }
     }
+    detected_agents.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.display_name.cmp(&b.0.display_name)));
+
+    let mut grid = v_flex().gap(px(8.));
+    if detected_agents.is_empty() {
+        grid = grid.child(
+            div()
+                .px(px(8.))
+                .py(px(10.))
+                .text_size(px(FONT_CAPTION))
+                .text_color(rgb(pal().ink_muted))
+                .child("暂未检测到本机已安装的 Agent 会话目录。"),
+        );
+    } else {
+        let mut row = h_flex().w_full().gap(px(8.));
+        for (idx, (ag, sess_cnt)) in detected_agents.iter().enumerate() {
+            let stats = app.snapshot.sources.iter().find(|s| s.source == ag.agent);
+            let ev_cnt = stats.map(|s| s.event_count).unwrap_or(0);
+            let src_id = ag.agent.clone();
+
+            let cell = tonal_well()
+                .flex_1()
+                .min_w(px(180.))
+                .p(px(8.))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .flex_1()
+                                .gap(px(3.))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(status_dot(pal().ok_dot))
+                                        .child(
+                                            div()
+                                                .text_size(px(FONT_UI_SM))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(pal().ink))
+                                                .child(ag.display_name.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(MONO_FONT)
+                                        .text_size(px(FONT_MONO_META))
+                                        .text_color(rgb(pal().ink_muted))
+                                        .child(format!("{sess_cnt} 会话 / {ev_cnt} 条")),
+                                ),
+                        )
+                        .child(spinner_action_btn(
+                            SharedString::from(format!("st-rescan-{src_id}")),
+                            if app.syncing_source.as_deref() == Some(src_id.as_str()) {
+                                "扫描中…"
+                            } else {
+                                "重扫"
+                            },
+                            BtnKind::Secondary,
+                            None,
+                            true,
+                            app.syncing_source.as_deref() == Some(src_id.as_str()),
+                            app.is_syncing,
+                            cx.listener(move |this, _, _, cx| {
+                                this.rescan_single_source(src_id.clone(), cx);
+                            }),
+                        )),
+                );
+
+            row = row.child(cell);
+            if (idx + 1) % cols == 0 || idx + 1 == detected_agents.len() {
+                grid = grid.child(row);
+                row = h_flex().w_full().gap(px(8.));
+            }
+        }
+    }
+
+    let missing_section = (!missing_agents.is_empty()).then(|| {
+        let missing_names = missing_agents
+            .iter()
+            .map(|a| a.display_name.as_str())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let open = app.settings_missing_sources_open;
+        let trigger = div()
+            .id("st-missing-sources-toggle")
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(5.))
+            .px(px(6.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(pal().bg_hover)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_missing_sources_open = !this.settings_missing_sources_open;
+                cx.notify();
+            }))
+            .child(
+                Icon::new(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .xsmall()
+                .text_color(rgb(pal().ink_muted)),
+            )
+            .child(
+                div()
+                    .text_size(px(FONT_CAPTION))
+                    .text_color(rgb(pal().ink_muted))
+                    .child(format!("未检出来源（{}）", missing_agents.len())),
+            );
+        Collapsible::new()
+            .w_full()
+            .open(open)
+            .motion_id("st-missing-sources-collapse")
+            .child(trigger)
+            .content(
+                div()
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .bg(rgb(pal().bg_soft))
+                    .text_size(px(FONT_CAPTION))
+                    .text_color(rgb(pal().ink_muted))
+                    .child(missing_names),
+            )
+    });
 
     card_surface()
         .p(px(11.))
@@ -1748,6 +1824,7 @@ fn render_adapters_card(
                 ),
         )
         .child(grid)
+        .when_some(missing_section, |el, sec| el.child(sec))
 }
 
 fn render_custom_source_card(

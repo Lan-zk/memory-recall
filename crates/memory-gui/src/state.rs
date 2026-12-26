@@ -1191,11 +1191,16 @@ pub fn is_agent_wired(a: &AgentConnectStatus) -> bool {
     a.detected && (a.mcp_configured || a.hook_enabled || a.skill_installed)
 }
 
-/// Returns `(wired_count, detected_count)` with a single unified definition across Sidebar, Overview, and Tray.
+/// Returns `(wired_count, connectable_detected_count)` with a single unified definition across Sidebar, Overview, and Tray.
+/// Capture-only agents (neither MCP, Skill, nor Hook supported) are excluded from the denominator so
+/// they do not permanently look "unwired".
 pub fn count_wired_agents(agents: &[AgentConnectStatus]) -> (usize, usize) {
-    let detected = agents.iter().filter(|a| a.detected).count();
+    let connectable_detected = agents
+        .iter()
+        .filter(|a| a.detected && (a.mcp_supported || a.skill_supported || a.hook_supported))
+        .count();
     let wired = agents.iter().filter(|a| is_agent_wired(a)).count();
-    (wired, detected)
+    (wired, connectable_detected)
 }
 
 /// Map a session's computed `handoff_state` to a compact badge label and semantic pill tone.
@@ -1616,8 +1621,10 @@ mod tests {
             detected: true,
             config_path: String::new(),
             config_exists: true,
+            mcp_supported: true,
             mcp_configured: true,
             configured_scope: None,
+            skill_supported: true,
             hook_supported: true,
             hook_enabled: true,
             prompt_recall_enabled: false,
@@ -1625,6 +1632,58 @@ mod tests {
         }];
         assert_eq!(overall_cache_readiness(&wired, 0, 0).0, "已接入待充实");
         assert_eq!(overall_cache_readiness(&wired, 1, 2).0, "多级缓存已生效");
+    }
+
+    #[test]
+    fn count_wired_agents_excludes_capture_only_agents_from_denominator() {
+        let agents = vec![
+            AgentConnectStatus {
+                agent: "claude".into(),
+                display_name: "Claude Code".into(),
+                detected: true,
+                config_path: String::new(),
+                config_exists: true,
+                mcp_supported: true,
+                mcp_configured: true,
+                configured_scope: None,
+                skill_supported: true,
+                hook_supported: true,
+                hook_enabled: false,
+                prompt_recall_enabled: false,
+                skill_installed: false,
+            },
+            AgentConnectStatus {
+                agent: "cursor".into(),
+                display_name: "Cursor".into(),
+                detected: true,
+                config_path: String::new(),
+                config_exists: false,
+                mcp_supported: true,
+                mcp_configured: false,
+                configured_scope: None,
+                skill_supported: true,
+                hook_supported: false,
+                hook_enabled: false,
+                prompt_recall_enabled: false,
+                skill_installed: false,
+            },
+            AgentConnectStatus {
+                agent: "pi".into(),
+                display_name: "Pi CLI".into(),
+                detected: true,
+                config_path: String::new(),
+                config_exists: false,
+                mcp_supported: false,
+                mcp_configured: false,
+                configured_scope: None,
+                skill_supported: false,
+                hook_supported: false,
+                hook_enabled: false,
+                prompt_recall_enabled: false,
+                skill_installed: false,
+            },
+        ];
+        assert_eq!(count_wired_agents(&agents), (1, 2));
     }
 
     #[test]

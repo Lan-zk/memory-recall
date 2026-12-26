@@ -26,7 +26,7 @@ use memory_core::{
     set_hook_enabled_with_options, sync_all, sync_native_memories, sync_project_markdown,
     sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots, AutoOrganizeTickReport,
     ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome,
-    MemoryInput, MemoryWatcher, MigrationRequest, MigrationSupport, NewCacheEvent, OrganizeRequest,
+    MemoryInput, MemoryWatcher, MigrationRequest, NewCacheEvent, OrganizeRequest,
     OrganizeWriteMode, SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind, TargetRoots,
     UninstallOptions,
 };
@@ -266,14 +266,32 @@ fn cmd_discover(sub: &ArgMatches, json_mode: bool) -> Result<()> {
 
     let roots = AdapterRoots::default_local();
     let agents = detect_agents(&home_paths);
-    let entries = vec![
-        ("claude", &roots.claude_projects_dir),
-        ("codex", &roots.codex_sessions_dir),
-        ("dsh", &roots.dsh_sessions_dir),
-        ("opencode", &roots.opencode_db_path),
-        ("antigravity", &roots.antigravity_sessions_dir),
-        ("zcode", &roots.zcode_db_path),
+    let mut entries: Vec<(&str, PathBuf)> = vec![
+        ("claude", roots.claude_projects_dir.clone()),
+        ("codex", roots.codex_sessions_dir.clone()),
+        ("codex_archived", roots.codex_archived_sessions_dir.clone()),
+        ("dsh", roots.dsh_sessions_dir.clone()),
+        ("opencode", roots.opencode_db_path.clone()),
+        ("opencode_storage", roots.opencode_storage_dir.clone()),
+        ("antigravity", roots.antigravity_sessions_dir.clone()),
+        ("zcode", roots.zcode_db_path.clone()),
+        ("cursor", roots.cursor_workspace_storage_dir.clone()),
+        ("gemini_cli", roots.gemini_cli_dir.clone()),
+        ("workbuddy", roots.workbuddy_projects_dir.clone()),
+        ("hermes", roots.hermes_db_path.clone()),
+        ("pi", roots.pi_sessions_dir.clone()),
+        ("omp", roots.omp_sessions_dir.clone()),
+        ("grok_bot", roots.grok_bot_exports_dir.clone()),
     ];
+    for d in &roots.antigravity_extra_dirs {
+        entries.push(("antigravity_extra", d.clone()));
+    }
+    for d in &roots.qwen_work_dirs {
+        entries.push(("qwen_work", d.clone()));
+    }
+    for d in &roots.trae_cn_capture_dirs {
+        entries.push(("trae_cn", d.clone()));
+    }
 
     let roots_info: Vec<Value> = entries
         .into_iter()
@@ -719,14 +737,12 @@ fn cmd_transfer(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Result<
             events_to_write += 1;
         }
         let target_norm = target_agent.to_ascii_lowercase();
-        let support = match target_norm.as_str() {
-            "claude" | "claude-code" | "codex" | "codex-cli" | "dsh" | "opencode" | "open-code" => {
-                MigrationSupport::Native
-            }
-            "antigravity" | "agy" | "orca" => MigrationSupport::Experimental,
-            "zcode" if targets.zcode_root.exists() => MigrationSupport::Experimental,
-            _ => MigrationSupport::Unavailable,
-        };
+        let (support, _target_path, warning) = memory_core::target_migration_support(
+            &targets,
+            &target_norm,
+            &detail.session.project,
+            &detail.session.project_path,
+        );
         let preview = json!({
             "dry_run": true,
             "source_session_id": session_id,
@@ -734,6 +750,7 @@ fn cmd_transfer(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Result<
             "support": support,
             "events_to_write": events_to_write,
             "secrets_redacted": secrets_redacted,
+            "warning": warning,
             "note": "Pass --execute to back up target and write the redacted native session.",
         });
         if json_mode {
@@ -1736,6 +1753,14 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 "paused": cfg.privacy_paused,
                 "inserted": report.as_ref().map(|r| r.total_inserted).unwrap_or(0),
             }))?;
+        }
+        Some(("trae-capture", _)) => {
+            use std::io::Read;
+            let mut raw = Vec::new();
+            std::io::stdin().lock().read_to_end(&mut raw)?;
+            let home_paths = HomePaths::default_local();
+            let capture_dir = home_paths.home_dir.join(".trae-cn/memory-recall");
+            let _ = memory_core::adapters::trae_cn::capture_trae_hook_event(&capture_dir, &raw)?;
         }
         Some(("compact", _)) => {
             let start = Instant::now();

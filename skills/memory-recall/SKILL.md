@@ -97,7 +97,7 @@ mrecall overview --include-subagents --limit 20 --json
   ```bash
   mrecall --project . distill --json
   ```
-- **跨 Agent 原生记忆**（只读索引 Claude Code / ZCode / Codex / Antigravity / DSH / OpenCode 的原生记忆文件，并支持幂等采纳进 L1）：
+- **跨 Agent 原生记忆**（只读索引 Claude Code / ZCode / Codex / Antigravity / DSH / OpenCode 的原生记忆文件与 Cursor Rules，并支持幂等采纳进 L1）：
   ```bash
   mrecall --project . native-memories --sync --json
   mrecall native-memories --global --json
@@ -119,7 +119,7 @@ mrecall overview --include-subagents --limit 20 --json
 
 ## 未知 Agent 自动发现
 
-当用户的产品不在内置 6 家（Claude Code / Codex / OpenCode / Antigravity / DSH / ZCode）中时，不要向用户要路径——依次尝试：
+当用户的产品不在内置 15 家（Claude Code / Codex / OpenCode / Antigravity / DSH / ZCode / Cursor / Gemini CLI / WorkBuddy / Hermes / Pi CLI / oh-my-pi / 千问办公 / Trae CN / Grok Bot）中时，不要向用户要路径——依次尝试：
 1. 按内容关键词定位最近 7 天日志：
    ```bash
    mrecall discover --needle "<旧事里的唯一短语>" --days 7 --json
@@ -141,7 +141,7 @@ mrecall overview --include-subagents --limit 20 --json
   mrecall connect diff --agent claude --scope project --project-dir .
   mrecall connect test-mcp
   ```
-- **Hooks 安装**（默认仅安装 `SessionStart`；如需每次提问时自动做项目级关键词召回，显式加 `--with-prompt-recall`）：
+- **Hooks 安装**（默认仅安装 `SessionStart`；如需每次提问时自动做项目级关键词召回，显式加 `--with-prompt-recall`；`trae_cn` 安装 `UserPromptSubmit`/`Stop` 安全采集 Hook）：
   ```bash
   mrecall install-hooks --agent claude
   mrecall install-hooks --agent claude --with-prompt-recall

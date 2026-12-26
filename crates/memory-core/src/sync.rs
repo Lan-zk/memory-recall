@@ -1,7 +1,10 @@
 use std::path::Path;
 use std::time::Instant;
 
-use crate::adapters::{antigravity, claude, codex, dsh, generic, opencode, zcode, AdapterRoots};
+use crate::adapters::{
+    antigravity, claude, codex, cursor, dsh, gemini_cli, generic, grok_bot, hermes, opencode,
+    pi_omp, qwen_work, trae_cn, workbuddy, zcode, AdapterRoots,
+};
 use crate::config::AppConfig;
 use crate::db::MemoryDb;
 use crate::error::Result;
@@ -89,13 +92,36 @@ fn sync_source_inner(
 ) -> Result<AdapterSyncStats> {
     match kind {
         SourceKind::Claude => claude::sync_claude(db, &roots.claude_projects_dir),
-        SourceKind::Codex => codex::sync_codex(db, &roots.codex_sessions_dir),
+        SourceKind::Codex => codex::sync_codex_dirs(
+            db,
+            &[
+                roots.codex_sessions_dir.as_path(),
+                roots.codex_archived_sessions_dir.as_path(),
+            ],
+        ),
         SourceKind::Dsh => dsh::sync_dsh(db, &roots.dsh_sessions_dir),
-        SourceKind::Opencode => opencode::sync_opencode(db, &roots.opencode_db_path),
-        SourceKind::Antigravity => antigravity::sync_antigravity(db, &roots.antigravity_sessions_dir),
+        SourceKind::Opencode => {
+            opencode::sync_opencode_all(db, &roots.opencode_db_path, &roots.opencode_storage_dir)
+        }
+        SourceKind::Antigravity => {
+            let mut dirs = vec![roots.antigravity_sessions_dir.as_path()];
+            for d in &roots.antigravity_extra_dirs {
+                dirs.push(d.as_path());
+            }
+            antigravity::sync_antigravity_dirs(db, &dirs)
+        }
         SourceKind::Zcode => {
             zcode::sync_zcode(db, &roots.zcode_db_path, &roots.zcode_sessions_dir)
         }
+        SourceKind::Cursor => cursor::sync_cursor(db, &roots.cursor_workspace_storage_dir),
+        SourceKind::GeminiCli => gemini_cli::sync_gemini_cli(db, &roots.gemini_cli_dir),
+        SourceKind::Workbuddy => workbuddy::sync_workbuddy(db, &roots.workbuddy_projects_dir),
+        SourceKind::Hermes => hermes::sync_hermes(db, &roots.hermes_db_path),
+        SourceKind::Pi => pi_omp::sync_pi(db, &roots.pi_sessions_dir),
+        SourceKind::Omp => pi_omp::sync_omp(db, &roots.omp_sessions_dir),
+        SourceKind::QwenWork => qwen_work::sync_qwen_work(db, &roots.qwen_work_dirs),
+        SourceKind::TraeCn => trae_cn::sync_trae_cn(db, &roots.trae_cn_capture_dirs),
+        SourceKind::GrokBot => grok_bot::sync_grok_bot(db, &roots.grok_bot_exports_dir),
         SourceKind::Generic | SourceKind::Manual => Ok(AdapterSyncStats {
             source: kind.as_str().to_string(),
             ..Default::default()

@@ -26,18 +26,33 @@ pub struct TargetRoots {
     pub opencode_db_path: PathBuf,
     pub antigravity_root: PathBuf,
     pub zcode_root: PathBuf,
+    pub cursor_workspace_storage_dir: PathBuf,
+    pub gemini_cli_dir: PathBuf,
+    pub workbuddy_root: PathBuf,
+    pub hermes_db_path: PathBuf,
+    pub pi_sessions_dir: PathBuf,
+    pub omp_sessions_dir: PathBuf,
+    pub qwen_work_root: PathBuf,
 }
 
 impl TargetRoots {
     pub fn default_local() -> Self {
         let home = crate::config::resolve_user_home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let codex_root = crate::adapters::resolve_codex_home(&home);
         Self {
             claude_root: home.join(".claude"),
-            codex_root: home.join(".codex"),
+            codex_root,
             dsh_root: home.join(".dsh"),
             opencode_db_path: crate::adapters::default_opencode_db_path(&home),
             antigravity_root: crate::adapters::default_antigravity_sessions_dir(&home),
             zcode_root: home.join(".zcode"),
+            cursor_workspace_storage_dir: crate::adapters::default_cursor_workspace_storage_dir(&home),
+            gemini_cli_dir: home.join(".gemini/tmp"),
+            workbuddy_root: home.join(".workbuddy"),
+            hermes_db_path: crate::adapters::hermes::resolve_hermes_db_path(&home),
+            pi_sessions_dir: crate::adapters::pi_omp::resolve_pi_sessions_dir(&home),
+            omp_sessions_dir: home.join(".omp/agent/sessions"),
+            qwen_work_root: home.join(".qwenworkcn"),
         }
     }
 
@@ -50,7 +65,176 @@ impl TargetRoots {
             opencode_db_path: r.join("opencode/opencode.db"),
             antigravity_root: r.join("orca/agy-sessions"),
             zcode_root: r.join("zcode"),
+            cursor_workspace_storage_dir: r.join("cursor/User/workspaceStorage"),
+            gemini_cli_dir: r.join("gemini/tmp"),
+            workbuddy_root: r.join("workbuddy"),
+            hermes_db_path: r.join("hermes/state.db"),
+            pi_sessions_dir: r.join("pi/agent/sessions"),
+            omp_sessions_dir: r.join("omp/agent/sessions"),
+            qwen_work_root: r.join("qwenworkcn"),
         }
+    }
+}
+
+/// Shared single source of truth for native migration support level, target path preview,
+/// and human-readable warning across CLI, MCP, and GUI.
+pub fn target_migration_support(
+    targets: &TargetRoots,
+    target: &str,
+    project: &str,
+    project_path: &str,
+) -> (MigrationSupport, String, Option<String>) {
+    let ppath = if !project_path.is_empty() {
+        project_path.to_string()
+    } else {
+        format!("/{project}")
+    };
+    match target.trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" | "claude_code" => {
+            let p = targets
+                .claude_root
+                .join("projects")
+                .join(encode_claude_project_dir(&ppath))
+                .join("<new-session-id>.jsonl");
+            (MigrationSupport::Native, p.to_string_lossy().into_owned(), None)
+        }
+        "codex" | "codex-cli" | "codex_cli" => {
+            let p = targets
+                .codex_root
+                .join("sessions")
+                .join("<YYYY/MM/DD/rollout-*.jsonl>");
+            (MigrationSupport::Native, p.to_string_lossy().into_owned(), None)
+        }
+        "dsh" | "deepseek_harness" | "deepseek-harness" => {
+            let p = targets.dsh_root.join("sessions/<new-session-id>.jsonl.zstd");
+            (MigrationSupport::Native, p.to_string_lossy().into_owned(), None)
+        }
+        "opencode" | "open-code" | "open_code" => (
+            MigrationSupport::Native,
+            targets.opencode_db_path.to_string_lossy().into_owned(),
+            None,
+        ),
+        "antigravity" | "agy" | "orca" => (
+            MigrationSupport::Experimental,
+            targets
+                .antigravity_root
+                .join("<new-session-id>")
+                .to_string_lossy()
+                .into_owned(),
+            Some("Antigravity migration is experimental; pass allow_experimental=true to execute.".into()),
+        ),
+        "zcode" => {
+            let exists = targets.zcode_root.exists();
+            (
+                if exists {
+                    MigrationSupport::Experimental
+                } else {
+                    MigrationSupport::Unavailable
+                },
+                targets.zcode_root.to_string_lossy().into_owned(),
+                if exists {
+                    Some("ZCode format support is experimental.".into())
+                } else {
+                    Some("ZCode target directory does not exist.".into())
+                },
+            )
+        }
+        "gemini_cli" | "gemini-cli" | "geminicli" => (
+            MigrationSupport::Native,
+            targets
+                .gemini_cli_dir
+                .join("<slug>/chats/session-*.json")
+                .to_string_lossy()
+                .into_owned(),
+            None,
+        ),
+        "workbuddy" | "work-buddy" | "work_buddy" => (
+            MigrationSupport::Native,
+            targets
+                .workbuddy_root
+                .join("projects/<slug>/<new-session-id>.jsonl")
+                .to_string_lossy()
+                .into_owned(),
+            None,
+        ),
+        "pi" | "pi-cli" | "pi_cli" => (
+            MigrationSupport::Native,
+            targets
+                .pi_sessions_dir
+                .join("<encoded-cwd>/<new-session>.jsonl")
+                .to_string_lossy()
+                .into_owned(),
+            None,
+        ),
+        "omp" | "oh-my-pi" | "oh_my_pi" => (
+            MigrationSupport::Native,
+            targets
+                .omp_sessions_dir
+                .join("<encoded-cwd>/<new-session>.jsonl")
+                .to_string_lossy()
+                .into_owned(),
+            None,
+        ),
+        "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => {
+            let flash_db = targets
+                .qwen_work_root
+                .join(".harness/flash-cli/qwenwork/qwenwork.db");
+            let path = if flash_db.is_file() {
+                flash_db
+            } else {
+                targets
+                    .qwen_work_root
+                    .join("projects/<slug>/<new-session-id>.jsonl")
+            };
+            (MigrationSupport::Native, path.to_string_lossy().into_owned(), None)
+        }
+        "hermes" => {
+            let exists = targets.hermes_db_path.is_file();
+            (
+                if exists {
+                    MigrationSupport::Native
+                } else {
+                    MigrationSupport::Unavailable
+                },
+                targets.hermes_db_path.to_string_lossy().into_owned(),
+                (!exists).then(|| {
+                    "Hermes state.db not found; open Hermes once or use a handoff draft.".into()
+                }),
+            )
+        }
+        "cursor" => {
+            let global_db = targets
+                .cursor_workspace_storage_dir
+                .parent()
+                .map(|p| p.join("globalStorage/state.vscdb"));
+            let has_global = global_db.as_ref().map(|p| p.is_file()).unwrap_or(false);
+            let has_ws = find_cursor_workspace_db(&targets.cursor_workspace_storage_dir, &ppath).is_some();
+            let ready = has_global && has_ws;
+            (
+                if ready {
+                    MigrationSupport::Native
+                } else {
+                    MigrationSupport::Unavailable
+                },
+                targets
+                    .cursor_workspace_storage_dir
+                    .to_string_lossy()
+                    .into_owned(),
+                (!ready).then(|| {
+                    "Cursor workspace state.vscdb for this project or globalStorage/state.vscdb not found; open the project in Cursor first or use a handoff draft.".into()
+                }),
+            )
+        }
+        "trae_cn" | "trae-cn" | "trae" | "traecn" | "grok_bot" | "grok-bot" | "grokbot" => (
+            MigrationSupport::Unavailable,
+            String::new(),
+            Some("This client does not support native session write-back; use a handoff draft instead.".into()),
+        ),
+        other => (
+            MigrationSupport::Unavailable,
+            String::new(),
+            Some(format!("unsupported target agent: {other}")),
+        ),
     }
 }
 
@@ -491,6 +675,176 @@ pub fn migrate_session_native_with_options(
                 MigrationSupport::Native,
             )
         }
+        "gemini_cli" | "gemini-cli" | "geminicli" => {
+            let (path, resume) = write_gemini_cli_session(
+                &targets.gemini_cli_dir,
+                &home.backups_dir(),
+                &target_sid,
+                &project_path,
+                &detail.session.title,
+                &redacted_events,
+                &now_iso,
+                &mut backup_path,
+            )?;
+            (path, resume, MigrationSupport::Native)
+        }
+        "workbuddy" | "work-buddy" | "work_buddy" => {
+            let (path, resume) = write_workbuddy_session(
+                &targets.workbuddy_root,
+                &home.backups_dir(),
+                &target_sid,
+                &project_path,
+                &detail.session.title,
+                &redacted_events,
+                now_epoch * 1000,
+                &mut backup_path,
+            )?;
+            (path, resume, MigrationSupport::Native)
+        }
+        "pi" | "pi-cli" | "pi_cli" => {
+            let (path, resume) = write_pi_omp_session(
+                &targets.pi_sessions_dir,
+                &home.backups_dir(),
+                &target_sid,
+                &project_path,
+                &detail.session.title,
+                &redacted_events,
+                now_epoch * 1000,
+                false,
+                &mut backup_path,
+            )?;
+            (path, resume, MigrationSupport::Native)
+        }
+        "omp" | "oh-my-pi" | "oh_my_pi" => {
+            let (path, resume) = write_pi_omp_session(
+                &targets.omp_sessions_dir,
+                &home.backups_dir(),
+                &target_sid,
+                &project_path,
+                &detail.session.title,
+                &redacted_events,
+                now_epoch * 1000,
+                true,
+                &mut backup_path,
+            )?;
+            (path, resume, MigrationSupport::Native)
+        }
+        "hermes" => {
+            if !targets.hermes_db_path.is_file() {
+                return Ok(MigrationResult {
+                    handoff_id: String::new(),
+                    source_session_id: req.session_id.clone(),
+                    target_agent: "hermes".to_string(),
+                    target_session_id: String::new(),
+                    target_path: String::new(),
+                    resume_command: String::new(),
+                    backup_path: None,
+                    support: MigrationSupport::Unavailable,
+                    reused: false,
+                    events_written: 0,
+                    secrets_redacted,
+                    warnings: vec![format!(
+                        "Hermes state.db not found at {}; open Hermes once or use a handoff draft.",
+                        targets.hermes_db_path.display()
+                    )],
+                });
+            }
+            backup_path = backup_file(&targets.hermes_db_path, &home.backups_dir(), "migrate-hermes")?;
+            let (path, resume) = write_hermes_session(
+                &targets.hermes_db_path,
+                &target_sid,
+                &project_path,
+                &detail.session.title,
+                &redacted_events,
+            )?;
+            (path, resume, MigrationSupport::Native)
+        }
+        "cursor" => {
+            let global_db = targets
+                .cursor_workspace_storage_dir
+                .parent()
+                .map(|p| p.join("globalStorage/state.vscdb"));
+            let ws_db = find_cursor_workspace_db(&targets.cursor_workspace_storage_dir, &project_path);
+            let (Some(global_db), Some(ws_db)) = (global_db.filter(|p| p.is_file()), ws_db) else {
+                return Ok(MigrationResult {
+                    handoff_id: String::new(),
+                    source_session_id: req.session_id.clone(),
+                    target_agent: "cursor".to_string(),
+                    target_session_id: String::new(),
+                    target_path: String::new(),
+                    resume_command: String::new(),
+                    backup_path: None,
+                    support: MigrationSupport::Unavailable,
+                    reused: false,
+                    events_written: 0,
+                    secrets_redacted,
+                    warnings: vec![
+                        "Cursor workspace state.vscdb for this project or globalStorage/state.vscdb not found; open the project in Cursor first or use a handoff draft."
+                            .into(),
+                    ],
+                });
+            };
+            let _ = backup_file(&ws_db, &home.backups_dir(), "migrate-cursor-ws")?;
+            backup_path = backup_file(&global_db, &home.backups_dir(), "migrate-cursor-global")?;
+            let path = write_cursor_session(
+                &global_db,
+                &ws_db,
+                &target_sid,
+                &detail.session.title,
+                &redacted_events,
+                now_epoch * 1000,
+            )?;
+            (path, String::new(), MigrationSupport::Native)
+        }
+        "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => {
+            let flash_db = targets
+                .qwen_work_root
+                .join(".harness/flash-cli/qwenwork/qwenwork.db");
+            if flash_db.is_file() {
+                backup_path = backup_file(&flash_db, &home.backups_dir(), "migrate-qwen-work")?;
+                write_opencode_session(
+                    &flash_db,
+                    &target_sid,
+                    &detail.session.project,
+                    &project_path,
+                    &detail.session.title,
+                    &redacted_events,
+                    now_epoch * 1000,
+                )?;
+                (flash_db, String::new(), MigrationSupport::Native)
+            } else {
+                let (path, resume) = write_qwen_work_jsonl_session(
+                    &targets.qwen_work_root,
+                    &home.backups_dir(),
+                    &target_sid,
+                    &project_path,
+                    &detail.session.title,
+                    &redacted_events,
+                    now_epoch * 1000,
+                    &mut backup_path,
+                )?;
+                (path, resume, MigrationSupport::Native)
+            }
+        }
+        "trae_cn" | "trae-cn" | "trae" | "traecn" | "grok_bot" | "grok-bot" | "grokbot" => {
+            return Ok(MigrationResult {
+                handoff_id: String::new(),
+                source_session_id: req.session_id.clone(),
+                target_agent: target,
+                target_session_id: String::new(),
+                target_path: String::new(),
+                resume_command: String::new(),
+                backup_path: None,
+                support: MigrationSupport::Unavailable,
+                reused: false,
+                events_written: 0,
+                secrets_redacted,
+                warnings: vec![
+                    "This client does not support native session write-back; use a selective handoff draft instead."
+                        .into(),
+                ],
+            });
+        }
         other => {
             return Err(MemoryError::Unsupported(format!(
                 "unsupported migration target: {other}"
@@ -841,6 +1195,632 @@ fn write_opencode_session(
     }
     tx.commit()?;
     Ok(())
+}
+
+fn same_project_path(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        let trimmed = s.trim().trim_end_matches(['/', '\\']).replace('\\', "/");
+        if cfg!(windows) {
+            trimmed.to_ascii_lowercase()
+        } else {
+            trimmed
+        }
+    };
+    !a.trim().is_empty() && norm(a) == norm(b)
+}
+
+fn find_cursor_workspace_db(workspace_storage_dir: &Path, project_path: &str) -> Option<PathBuf> {
+    if !workspace_storage_dir.is_dir() {
+        return None;
+    }
+    let mut found: Option<PathBuf> = None;
+    if let Ok(entries) = fs::read_dir(workspace_storage_dir) {
+        for entry in entries.filter_map(|e| e.ok()) {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let cwd = crate::adapters::cursor::read_cursor_workspace_cwd(&dir);
+            if same_project_path(&cwd, project_path) {
+                if found.is_some() {
+                    return None;
+                }
+                let db_path = dir.join("state.vscdb");
+                if db_path.is_file() {
+                    found = Some(db_path);
+                }
+            }
+        }
+    }
+    found
+}
+
+fn sha256_hex_short(input: &str, len: usize) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(input.as_bytes());
+    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    hex.chars().take(len).collect()
+}
+
+fn write_gemini_cli_session(
+    gemini_cli_dir: &Path,
+    backups_dir: &Path,
+    target_sid: &str,
+    project_path: &str,
+    title: &str,
+    events: &[EventRecord],
+    now_iso: &str,
+    backup_path: &mut Option<PathBuf>,
+) -> Result<(PathBuf, String)> {
+    let proj_hash = sha256_hex_short(project_path, 64);
+    let mut slug = format!("memory-recall-{}", &proj_hash[..16]);
+
+    if let Some(parent) = gemini_cli_dir.parent() {
+        let projects_json = parent.join("projects.json");
+        if projects_json.is_file() {
+            if let Ok(raw) = fs::read_to_string(&projects_json) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(map) = val.get("projects").and_then(serde_json::Value::as_object) {
+                        for (k, v) in map {
+                            if same_project_path(k, project_path) {
+                                if let Some(s) = v.as_str() {
+                                    if !s.is_empty() && !s.contains(['/', '\\']) {
+                                        slug = s.to_string();
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let proj_dir = gemini_cli_dir.join(&slug);
+    let chats_dir = proj_dir.join("chats");
+    fs::create_dir_all(&chats_dir)?;
+    let marker = proj_dir.join(".project_root");
+    if !marker.exists() {
+        atomic_write(&marker, project_path.as_bytes())?;
+    }
+
+    let start = events
+        .first()
+        .map(|e| e.ts.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| now_iso.to_string());
+    let mut last = start.clone();
+    let mut messages = Vec::new();
+    for ev in events {
+        let role = if ev.role == "user" { "user" } else { "gemini" };
+        if !ev.ts.is_empty() && ev.ts > last {
+            last = ev.ts.clone();
+        }
+        messages.push(json!({
+            "id": uuid::Uuid::new_v4().to_string(),
+            "type": role,
+            "timestamp": if ev.ts.is_empty() { now_iso } else { &ev.ts },
+            "content": [{"text": ev.content}],
+        }));
+    }
+    let prefix = start
+        .chars()
+        .take(16)
+        .collect::<String>()
+        .replace(':', "-");
+    let id8: String = target_sid.chars().take(8).collect();
+    let path = chats_dir.join(format!("session-{prefix}-{id8}.json"));
+    *backup_path = backup_file(&path, backups_dir, "migrate-gemini-cli")?;
+    let record = json!({
+        "sessionId": target_sid,
+        "projectHash": proj_hash,
+        "startTime": start,
+        "lastUpdated": last,
+        "cwd": project_path,
+        "summary": title,
+        "kind": "main",
+        "messages": messages,
+    });
+    atomic_write(&path, format!("{}\n", serde_json::to_string_pretty(&record)?).as_bytes())?;
+    Ok((path, format!("gemini --resume {target_sid}")))
+}
+
+fn workbuddy_project_slug(cwd: &str) -> String {
+    let parts: Vec<&str> = cwd
+        .split(|c| matches!(c, '/' | '\\' | ':' | '-'))
+        .filter(|s| !s.is_empty())
+        .collect();
+    let name = parts.join("-");
+    if name.len() <= 255 {
+        return name;
+    }
+    let mut hash: u32 = 5381;
+    for b in name.bytes() {
+        hash = hash.wrapping_mul(33) ^ (b as u32);
+    }
+    format!("{}-{hash:x}", truncate_chars(&name, 160))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_workbuddy_session(
+    workbuddy_root: &Path,
+    backups_dir: &Path,
+    target_sid: &str,
+    project_path: &str,
+    title: &str,
+    events: &[EventRecord],
+    now_ms: i64,
+    backup_path: &mut Option<PathBuf>,
+) -> Result<(PathBuf, String)> {
+    let slug = workbuddy_project_slug(project_path);
+    let dir = workbuddy_root.join("projects").join(&slug);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{target_sid}.jsonl"));
+    *backup_path = backup_file(&path, backups_dir, "migrate-workbuddy")?;
+
+    let mut lines = Vec::new();
+    for ev in events {
+        let role = if ev.role == "user" { "user" } else { "assistant" };
+        let kind = if role == "user" {
+            "input_text"
+        } else {
+            "output_text"
+        };
+        lines.push(
+            json!({
+                "type": "message",
+                "id": uuid::Uuid::new_v4().to_string(),
+                "role": role,
+                "content": [{"type": kind, "text": ev.content}],
+                "sessionId": target_sid,
+                "cwd": project_path,
+                "timestamp": ev.ts,
+            })
+            .to_string(),
+        );
+    }
+    lines.push(
+        json!({
+            "type": "custom-title",
+            "id": uuid::Uuid::new_v4().to_string(),
+            "sessionId": target_sid,
+            "customTitle": title,
+        })
+        .to_string(),
+    );
+    atomic_write(&path, format!("{}\n", lines.join("\n")).as_bytes())?;
+
+    let wb_db = workbuddy_root.join("workbuddy.db");
+    if wb_db.is_file() {
+        let _ = backup_file(&wb_db, backups_dir, "migrate-workbuddy-db")?;
+        if let Ok(conn) = Connection::open(&wb_db) {
+            let _ = conn.execute_batch("PRAGMA busy_timeout = 3000;");
+            let cols: HashSet<String> = conn
+                .prepare("SELECT name FROM pragma_table_info('sessions')")
+                .ok()
+                .and_then(|mut s| {
+                    s.query_map([], |r| r.get::<_, String>(0))
+                        .ok()
+                        .map(|rows| rows.flatten().collect())
+                })
+                .unwrap_or_default();
+            if cols.contains("id") && cols.contains("cwd") {
+                let mut pairs: Vec<(&str, rusqlite::types::Value)> = vec![
+                    ("id", target_sid.to_string().into()),
+                    ("cwd", project_path.to_string().into()),
+                ];
+                if cols.contains("created_at") {
+                    pairs.push(("created_at", now_ms.into()));
+                }
+                if cols.contains("updated_at") {
+                    pairs.push(("updated_at", now_ms.into()));
+                }
+                if cols.contains("last_active_at") {
+                    pairs.push(("last_active_at", now_ms.into()));
+                }
+                if cols.contains("title") {
+                    pairs.push(("title", title.to_string().into()));
+                }
+                if cols.contains("custom_title") {
+                    pairs.push(("custom_title", title.to_string().into()));
+                }
+                if cols.contains("name") {
+                    pairs.push(("name", title.to_string().into()));
+                }
+                if cols.contains("status") {
+                    pairs.push(("status", "Completed".to_string().into()));
+                }
+                if cols.contains("mode") {
+                    pairs.push(("mode", "ask".to_string().into()));
+                }
+                if cols.contains("is_background_automation") {
+                    pairs.push(("is_background_automation", 0i64.into()));
+                }
+                if cols.contains("user_id") {
+                    let users: Vec<String> = conn
+                        .prepare("SELECT DISTINCT user_id FROM sessions WHERE user_id IS NOT NULL AND user_id<>'' LIMIT 2")
+                        .ok()
+                        .and_then(|mut s| {
+                            s.query_map([], |r| r.get::<_, String>(0))
+                                .ok()
+                                .map(|rows| rows.flatten().collect())
+                        })
+                        .unwrap_or_default();
+                    if users.len() == 1 {
+                        pairs.push(("user_id", users[0].clone().into()));
+                    } else if users.len() > 1 {
+                        return Err(MemoryError::Config(
+                            "multiple WorkBuddy accounts detected in workbuddy.db; cannot uniquely assign user_id"
+                                .into(),
+                        ));
+                    }
+                }
+                let col_names = pairs.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(",");
+                let placeholders = (1..=pairs.len())
+                    .map(|i| format!("?{i}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let sql = format!("INSERT OR IGNORE INTO sessions ({col_names}) VALUES ({placeholders})");
+                let params_vec: Vec<rusqlite::types::Value> =
+                    pairs.into_iter().map(|(_, v)| v).collect();
+                conn.execute(&sql, rusqlite::params_from_iter(params_vec))?;
+            }
+        }
+    }
+
+    Ok((path, String::new()))
+}
+
+fn omp_title_line(title: &str, stamp: &str) -> String {
+    let mut current = title.to_string();
+    loop {
+        let mut obj = serde_json::Map::new();
+        obj.insert("type".into(), json!("title"));
+        obj.insert("v".into(), json!(1));
+        obj.insert("source".into(), json!("user"));
+        obj.insert("updatedAt".into(), json!(stamp));
+        obj.insert("title".into(), json!(current));
+        obj.insert("pad".into(), json!(""));
+        let line = serde_json::Value::Object(obj.clone()).to_string();
+        if line.len() < 256 {
+            let pad = " ".repeat(255 - line.len());
+            obj.insert("pad".into(), json!(pad));
+            return serde_json::Value::Object(obj).to_string();
+        }
+        if current.pop().is_none() {
+            return line;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_pi_omp_session(
+    sessions_dir: &Path,
+    backups_dir: &Path,
+    target_sid: &str,
+    project_path: &str,
+    title: &str,
+    events: &[EventRecord],
+    now_ms: i64,
+    is_omp: bool,
+    backup_path: &mut Option<PathBuf>,
+) -> Result<(PathBuf, String)> {
+    let home = crate::config::resolve_user_home_dir();
+    let slug = crate::adapters::pi_omp::encode_pi_project_dir(project_path, home.as_deref(), is_omp);
+    let dir = sessions_dir.join(slug);
+    fs::create_dir_all(&dir)?;
+
+    let dt = chrono::DateTime::from_timestamp_millis(now_ms).unwrap_or_else(chrono::Utc::now);
+    let iso = dt.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    let file_ts = iso.replace([':', '.'], "-");
+    let path = dir.join(format!("{file_ts}_{target_sid}.jsonl"));
+    *backup_path = backup_file(
+        &path,
+        backups_dir,
+        if is_omp { "migrate-omp" } else { "migrate-pi" },
+    )?;
+
+    let mut lines = Vec::new();
+    if is_omp {
+        lines.push(omp_title_line(title, &iso));
+        lines.push(
+            json!({
+                "type": "session",
+                "version": 3,
+                "id": target_sid,
+                "cwd": project_path,
+                "timestamp": iso,
+                "title": title,
+                "titleSource": "user",
+            })
+            .to_string(),
+        );
+    } else {
+        lines.push(
+            json!({
+                "type": "session",
+                "version": 3,
+                "id": target_sid,
+                "cwd": project_path,
+                "timestamp": iso,
+            })
+            .to_string(),
+        );
+        if !title.is_empty() {
+            lines.push(
+                json!({
+                    "type": "session_info",
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "parentId": "",
+                    "name": title,
+                    "timestamp": iso,
+                })
+                .to_string(),
+            );
+        }
+    }
+
+    let mut parent_id: Option<String> = None;
+    for ev in events {
+        let mid = uuid::Uuid::new_v4().to_string();
+        let role = if ev.role == "user" { "user" } else { "assistant" };
+        lines.push(
+            json!({
+                "type": "message",
+                "id": mid,
+                "parentId": parent_id.as_deref().unwrap_or(""),
+                "timestamp": if ev.ts.is_empty() { &iso } else { &ev.ts },
+                "message": {
+                    "role": role,
+                    "content": [{"type": "text", "text": ev.content}],
+                }
+            })
+            .to_string(),
+        );
+        parent_id = Some(mid);
+    }
+    atomic_write(&path, format!("{}\n", lines.join("\n")).as_bytes())?;
+    let bin = if is_omp { "omp" } else { "pi" };
+    let cmd = format!("{bin} --session {}", posix_single_quote(&path.to_string_lossy()));
+    Ok((path, cmd))
+}
+
+fn write_hermes_session(
+    db_path: &Path,
+    target_sid: &str,
+    project_path: &str,
+    title: &str,
+    events: &[EventRecord],
+) -> Result<(PathBuf, String)> {
+    let conn = Connection::open(db_path)?;
+    conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+
+    let get_cols = |table: &str| -> HashSet<String> {
+        conn.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .ok()
+            .and_then(|mut s| {
+                s.query_map([], |r| r.get::<_, String>(0))
+                    .ok()
+                    .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default()
+    };
+    let s_cols = get_cols("sessions");
+    let m_cols = get_cols("messages");
+    if !s_cols.contains("id") || !m_cols.contains("session_id") || !m_cols.contains("content") {
+        return Err(MemoryError::Config("unrecognized Hermes state.db schema".into()));
+    }
+
+    let suffix: String = target_sid.replace('-', "").chars().take(24).collect();
+    let now = chrono::Utc::now();
+    let hermes_sid = format!("{}_{suffix}", now.format("%Y%m%d_%H%M%S"));
+    let profile = crate::adapters::hermes::hermes_profile_name(db_path);
+    let first_ts = (now.timestamp_millis() - (events.len() as i64)).max(0) as f64 / 1000.0;
+
+    let tx = conn.unchecked_transaction()?;
+    let mut pairs: Vec<(&str, rusqlite::types::Value)> = vec![
+        ("id", hermes_sid.clone().into()),
+        ("source", "cli".to_string().into()),
+        ("started_at", first_ts.into()),
+    ];
+    if s_cols.contains("cwd") {
+        pairs.push(("cwd", project_path.to_string().into()));
+    }
+    if s_cols.contains("title") {
+        pairs.push(("title", title.to_string().into()));
+    }
+    if s_cols.contains("profile_name") {
+        pairs.push(("profile_name", profile.into()));
+    }
+    if s_cols.contains("message_count") {
+        pairs.push(("message_count", (events.len() as i64).into()));
+    }
+    let col_names = pairs.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(",");
+    let placeholders = (1..=pairs.len())
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    tx.execute(
+        &format!("INSERT INTO sessions ({col_names}) VALUES ({placeholders})"),
+        rusqlite::params_from_iter(pairs.into_iter().map(|(_, v)| v)),
+    )?;
+
+    for (idx, ev) in events.iter().enumerate() {
+        let role = if ev.role == "user" { "user" } else { "assistant" };
+        let ts = first_ts + (idx as f64) * 0.001;
+        tx.execute(
+            "INSERT INTO messages (session_id, role, content, timestamp) VALUES (?1, ?2, ?3, ?4)",
+            params![hermes_sid, role, ev.content, ts],
+        )?;
+    }
+    tx.commit()?;
+    Ok((db_path.to_path_buf(), format!("hermes --resume {hermes_sid}")))
+}
+
+fn write_cursor_session(
+    global_db: &Path,
+    ws_db: &Path,
+    target_sid: &str,
+    title: &str,
+    events: &[EventRecord],
+    now_ms: i64,
+) -> Result<PathBuf> {
+    let conn = Connection::open(global_db)?;
+    conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+    conn.execute(
+        "ATTACH DATABASE ?1 AS workspace",
+        params![ws_db.to_string_lossy().into_owned()],
+    )?;
+
+    let tx = conn.unchecked_transaction()?;
+    let has_migrated: bool = tx
+        .query_row(
+            "SELECT CAST(value AS TEXT) FROM main.cursorDiskKV WHERE key='composer.composerHeaders.migratedToTable'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .map(|v| v == "1")
+        .unwrap_or(false);
+
+    let mut headers = Vec::new();
+    for (idx, ev) in events.iter().enumerate() {
+        let role = if ev.role == "user" { 1 } else { 2 };
+        let bid = uuid::Uuid::new_v4().to_string();
+        headers.push(json!({ "bubbleId": bid, "type": role }));
+        let ts_ms = now_ms - (events.len().saturating_sub(idx) as i64);
+        let iso = chrono::DateTime::from_timestamp_millis(ts_ms)
+            .unwrap_or_else(chrono::Utc::now)
+            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string();
+        let bubble = json!({
+            "bubbleId": bid,
+            "type": role,
+            "text": ev.content,
+            "createdAt": iso,
+        });
+        tx.execute(
+            "INSERT INTO main.cursorDiskKV (key, value) VALUES (?1, ?2)",
+            params![format!("bubbleId:{target_sid}:{bid}"), bubble.to_string()],
+        )?;
+    }
+
+    let mut meta = json!({
+        "composerId": target_sid,
+        "name": title,
+        "createdAt": now_ms,
+        "lastUpdatedAt": now_ms,
+        "unifiedMode": "agent",
+    });
+
+    if has_migrated {
+        let ws_id = ws_db
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if let Some(obj) = meta.as_object_mut() {
+            obj.insert("type".into(), json!("head"));
+            obj.insert("isDraft".into(), json!(false));
+            obj.insert("hasUnreadMessages".into(), json!(true));
+        }
+        tx.execute(
+            "INSERT INTO main.composerHeaders (composerId, workspaceId, createdAt, lastUpdatedAt, isArchived, isSubagent, recency, subagentTypeName, value)
+             VALUES (?1, ?2, ?3, ?3, 0, 0, ?3, '', ?4)",
+            params![target_sid, ws_id, now_ms, meta.to_string()],
+        )?;
+        if let Some(obj) = meta.as_object_mut() {
+            obj.remove("type");
+            obj.insert("_v".into(), json!(18));
+            obj.insert("context".into(), json!({}));
+            obj.insert("codeBlockData".into(), json!({}));
+            obj.insert("status".into(), json!("none"));
+            obj.insert("richText".into(), json!(""));
+            obj.insert("conversationMap".into(), json!({}));
+        }
+    } else {
+        let old_raw: String = tx
+            .query_row(
+                "SELECT CAST(value AS TEXT) FROM workspace.ItemTable WHERE key='composer.composerData'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|_| r#"{"allComposers":[]}"#.to_string());
+        let mut index: serde_json::Value =
+            serde_json::from_str(&old_raw).unwrap_or_else(|_| json!({"allComposers":[]}));
+        if let Some(obj) = index.as_object_mut() {
+            let entry = obj
+                .entry("allComposers")
+                .or_insert_with(|| json!([]));
+            if let Some(arr) = entry.as_array_mut() {
+                arr.insert(0, meta.clone());
+            }
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO workspace.ItemTable (key, value) VALUES ('composer.composerData', ?1)",
+            params![index.to_string()],
+        )?;
+    }
+
+    if let Some(obj) = meta.as_object_mut() {
+        obj.insert("fullConversationHeadersOnly".into(), json!(headers));
+        obj.insert("text".into(), json!(""));
+    }
+    tx.execute(
+        "INSERT INTO main.cursorDiskKV (key, value) VALUES (?1, ?2)",
+        params![format!("composerData:{target_sid}"), meta.to_string()],
+    )?;
+    tx.commit()?;
+    Ok(ws_db.to_path_buf())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_qwen_work_jsonl_session(
+    qwen_work_root: &Path,
+    backups_dir: &Path,
+    target_sid: &str,
+    project_path: &str,
+    title: &str,
+    events: &[EventRecord],
+    now_ms: i64,
+    backup_path: &mut Option<PathBuf>,
+) -> Result<(PathBuf, String)> {
+    let _ = now_ms;
+    let slug = encode_claude_project_dir(project_path);
+    let dir = qwen_work_root.join("projects").join(slug);
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{target_sid}.jsonl"));
+    *backup_path = backup_file(&path, backups_dir, "migrate-qwen-work")?;
+
+    let mut lines = Vec::new();
+    for ev in events {
+        let role = if ev.role == "user" { "user" } else { "assistant" };
+        lines.push(
+            json!({
+                "type": role,
+                "uuid": uuid::Uuid::new_v4().to_string(),
+                "sessionId": target_sid,
+                "cwd": project_path,
+                "timestamp": ev.ts,
+                "message": {
+                    "role": role,
+                    "content": ev.content,
+                }
+            })
+            .to_string(),
+        );
+    }
+    lines.push(
+        json!({
+            "type": "custom-title",
+            "sessionId": target_sid,
+            "customTitle": title,
+        })
+        .to_string(),
+    );
+    atomic_write(&path, format!("{}\n", lines.join("\n")).as_bytes())?;
+    Ok((path, String::new()))
 }
 
 /// Build a redacted selective handoff draft from chosen sessions, events, and memory cards.

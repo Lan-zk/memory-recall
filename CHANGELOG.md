@@ -2,6 +2,14 @@
 
 All notable changes to Memory Recall are documented in this file.
 
+## [0.2.0] - 2026-12-26
+
+### ✨ 新功能 / Features
+- **15 家本地编程 Agent 全矩阵支持**：新增 **Cursor**（只读 `state.vscdb`、Composer 回写、MCP / Skill、Cursor Rules 原生记忆纳管）、**Gemini CLI**（`session-*.json(l)`、`gemini --resume`、MCP / Skill）、**WorkBuddy**（JSONL + SQLite 索引、MCP / Skill）、**Hermes**（只读 `state.db`、`hermes --resume`）、**Pi CLI** 与 **oh-my-pi (`omp`)**（活跃分支 JSONL / `.jsonl.gz`、`--session` 接力）、**千问办公**（SQLite / JSONL / JSON 同步与回写）、**Trae CN**（`UserPromptSubmit` / `Stop` 脱敏采集 Hook `mrecall hook trae-capture` + 手工 `.md`）、**Grok Bot**（导出 `.json` 同步与交接草稿）。
+- **既有 6 家适配器全面增强**：Codex CLI 兼容 `archived_sessions` 与 `.zst`；OpenCode 兼容 SQLite 与旧版 `storage/`；Antigravity 同时覆盖 Orca 与独立版 `brain/`；DSH 支持 `.jsonl.zstd` / `.jsonl` 与 `cordis.patch.yml` MCP；ZCode 支持 parts 与通用 SQLite。
+- **桌面端多 Agent 体验升级**：`实时记忆流转` 画布按活跃度动态筛选 15 家 Agent 节点并配备完整 15 色系标识；侧边栏、接入中心与设置页来源按已检测 / 已接入 / 仅本地采集自动排序并支持单来源重扫；交接与 MCP 工具扩展至全部 15 个目标。
+- **工程与设计规范文档**：新增通用跨平台 `AGENTS.md` 与 `DESIGN.md`（及 `.impeccable/design.json`），统一后续开发与 Mica Quiet 前端风格。
+
 ## [0.1.0] - 2026-12-26
 
 ### ✨ 新功能 / Features

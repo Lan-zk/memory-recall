@@ -155,14 +155,43 @@ fn render_native_mode(
 ) -> impl IntoElement {
     let text_events: Vec<_> = detail.events.iter().filter(|e| is_text_turn(e)).collect();
 
-    let agents_meta = [
+    let mut agents_meta: Vec<(&str, &str, &str, &str)> = vec![
         ("codex", "Codex CLI", "原生历史导入 · 支持 resume", "native"),
         ("claude", "Claude Code", "原生历史导入 · 支持 --resume", "native"),
         ("opencode", "OpenCode", "本地数据库备份后导入", "native"),
         ("dsh", "DeepSeek Harness", "本地压缩归档导入", "native"),
+        ("cursor", "Cursor", "Composer SQLite 回写（需工作区库）", "native"),
+        ("gemini_cli", "Gemini CLI", "原生会话 JSON · 支持 --resume", "native"),
+        ("workbuddy", "WorkBuddy", "项目 JSONL 与索引回写", "native"),
+        ("hermes", "Hermes", "只读备份后写入 state.db", "native"),
+        ("pi", "Pi CLI", "原生分支 JSONL · 支持 --session", "native"),
+        ("omp", "oh-my-pi", "带标题槽 JSONL · 支持 --session", "native"),
+        ("qwen_work", "千问办公", "本地会话库或 JSONL 回写", "native"),
         ("antigravity", "Antigravity", "便携转写导入（实验性）", "experimental"),
-        ("zcode", "ZCode", "未检测到本地应用", "unavailable"),
+        ("zcode", "ZCode", "本地 JSONL 导入（实验性）", "experimental"),
+        ("trae_cn", "Trae CN", "点击切到交接提示词草稿", "draft"),
+        ("grok_bot", "Grok Bot", "点击切到交接提示词草稿", "draft"),
     ];
+    agents_meta.sort_by_key(|(id, _, _, support)| {
+        let detected = app
+            .snapshot
+            .connect_agents
+            .iter()
+            .find(|a| a.agent == *id)
+            .map(|a| a.detected)
+            .unwrap_or(false);
+        if detected && *support == "native" {
+            0
+        } else if detected && *support == "experimental" {
+            1
+        } else if *support == "draft" && detected {
+            2
+        } else if detected {
+            3
+        } else {
+            4
+        }
+    });
 
     let cols = if compact { 2 } else { 3 };
     let mut grid = div().w_full().flex().flex_col().gap(px(9.));
@@ -174,9 +203,10 @@ fn render_native_mode(
             .iter()
             .find(|a| a.agent == *id)
             .map(|a| a.detected)
-            .unwrap_or(*support != "unavailable");
-        let disabled = !detected;
-        let selected = app.transfer_target_agent == *id;
+            .unwrap_or(false);
+        let is_draft_only = *support == "draft";
+        let disabled = !is_draft_only && !detected;
+        let selected = !is_draft_only && app.transfer_target_agent == *id;
         let target_id = (*id).to_string();
 
         let mut card_top = h_flex().items_center().justify_between().gap(px(6.)).child(
@@ -188,6 +218,8 @@ fn render_native_mode(
         );
         if *support == "experimental" {
             card_top = card_top.child(pill("实验", PillTone::Ochre));
+        } else if is_draft_only {
+            card_top = card_top.child(pill("交接草稿", PillTone::Neutral));
         } else if disabled {
             card_top = card_top.child(pill("未检测", PillTone::Neutral));
         }
@@ -248,6 +280,9 @@ fn render_native_mode(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.transfer_target_agent = target_id.clone();
                     this.transfer_receipt = None;
+                    if is_draft_only {
+                        this.transfer_mode = TransferMode::Draft;
+                    }
                     cx.notify();
                 }))
         };

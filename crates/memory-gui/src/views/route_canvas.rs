@@ -45,6 +45,23 @@ const L2_BAR_COUNT: usize = 52;
 const L2_BAR_ANCHORS: [usize; 12] = [8, 11, 14, 17, 21, 24, 27, 30, 34, 37, 40, 43];
 
 const TOP_AGENTS: [&str; 5] = ["claude", "codex", "antigravity", "opencode", "dsh"];
+const ALL_ROUTE_AGENTS: [&str; 15] = [
+    "claude",
+    "codex",
+    "antigravity",
+    "opencode",
+    "dsh",
+    "cursor",
+    "gemini_cli",
+    "workbuddy",
+    "zcode",
+    "trae_cn",
+    "hermes",
+    "pi",
+    "omp",
+    "qwen_work",
+    "grok_bot",
+];
 
 #[derive(Clone)]
 struct AgentNode {
@@ -1120,23 +1137,80 @@ fn agent_accent_color(agent_id: &str, dark: bool) -> u32 {
     let p = pal();
     match agent_id {
         "claude" => {
-            if dark {
-                p.ochre
-            } else {
-                p.ochre_border
-            }
+            if dark { p.ochre } else { p.ochre_border }
         }
         "codex" => p.indigo,
         "antigravity" => p.rose,
         "opencode" => p.bar_palette[2],
         "dsh" => p.teal,
+        "cursor" => p.indigo_active,
+        "gemini_cli" => if dark { 0x60a5fa } else { 0x2563eb },
+        "workbuddy" => if dark { 0x2dd4bf } else { 0x0d9488 },
+        "zcode" => p.border_strong,
+        "hermes" => if dark { 0xfb923c } else { 0xea580c },
+        "pi" => if dark { 0xa3e635 } else { 0x65a30d },
+        "omp" => if dark { 0x22d3ee } else { 0x0891b2 },
+        "qwen_work" => if dark { 0xc084fc } else { 0x9333ea },
+        "trae_cn" => if dark { 0xfb7185 } else { 0xe11d48 },
+        "grok_bot" => p.ink_muted,
         _ => p.border_strong,
     }
 }
 
-fn agent_idx_from_str(agent: &str) -> Option<usize> {
+fn agent_idx_from_str(agent: &str, selected: &[&'static str]) -> Option<usize> {
     let norm = normalize_agent_id(agent);
-    TOP_AGENTS.iter().position(|&id| id == norm)
+    selected.iter().position(|&id| id == norm)
+}
+
+fn select_top_agents(app: &MemoryRecallApp) -> Vec<&'static str> {
+    let mut ranked: Vec<(&'static str, i64, bool, bool, i64, usize)> = ALL_ROUTE_AGENTS
+        .iter()
+        .enumerate()
+        .map(|(rank, &id)| {
+            let st = app
+                .snapshot
+                .connect_agents
+                .iter()
+                .find(|a| normalize_agent_id(&a.agent) == id);
+            let detected = st.map(|s| s.detected).unwrap_or(false);
+            let wired = detected
+                && st
+                    .map(|s| s.mcp_configured || s.hook_enabled || s.skill_installed)
+                    .unwrap_or(false);
+            let calls_7d = app
+                .snapshot
+                .cache_telemetry
+                .by_agent
+                .iter()
+                .find(|u| normalize_agent_id(&u.agent) == id)
+                .map(|u| u.calls_7d)
+                .unwrap_or(0);
+            let sessions_count = app
+                .snapshot
+                .sources
+                .iter()
+                .find(|s| normalize_agent_id(&s.source) == id)
+                .map(|s| s.session_count)
+                .unwrap_or(0);
+            (id, calls_7d, wired, detected, sessions_count, rank)
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| b.3.cmp(&a.3))
+            .then_with(|| b.4.cmp(&a.4))
+            .then_with(|| a.5.cmp(&b.5))
+    });
+    let mut picked: Vec<&'static str> = ranked.into_iter().take(5).map(|x| x.0).collect();
+    if picked.len() < 5 {
+        for &fb in &TOP_AGENTS {
+            if !picked.contains(&fb) && picked.len() < 5 {
+                picked.push(fb);
+            }
+        }
+    }
+    picked
 }
 
 fn build_l1_orbs(
@@ -1145,6 +1219,7 @@ fn build_l1_orbs(
     pitfalls: usize,
     rules_native: usize,
     dark: bool,
+    selected_agents: &[&'static str],
 ) -> Vec<L1Orb> {
     let p = pal();
     let total = (decisions + pitfalls + rules_native).max(1);
@@ -1203,7 +1278,7 @@ fn build_l1_orbs(
                         _ => fallback_colors[i],
                     };
                     let src = rec.source_agent.clone().unwrap_or_default();
-                    let a_idx = agent_idx_from_str(&src);
+                    let a_idx = agent_idx_from_str(&src, selected_agents);
                     (
                         if rec.title.trim().is_empty() {
                             rec.summary.clone()
@@ -1262,7 +1337,8 @@ fn build_flow_model(
         .map(|e| normalize_agent_id(&e.agent))
         .unwrap_or("");
 
-    let agents: Vec<AgentNode> = TOP_AGENTS
+    let selected_agents = select_top_agents(app);
+    let agents: Vec<AgentNode> = selected_agents
         .iter()
         .map(|&id| {
             let st = app
@@ -1345,6 +1421,7 @@ fn build_flow_model(
         l1_pitfalls,
         l1_rules_native,
         dark,
+        &selected_agents,
     );
 
     let mut sorted_sources: Vec<(&str, f32)> = app
@@ -1369,7 +1446,7 @@ fn build_flow_model(
             };
             L2SourceSlice {
                 color: col,
-                agent_idx: agent_idx_from_str(src),
+                agent_idx: agent_idx_from_str(src, &selected_agents),
             }
         })
         .collect();
@@ -1470,11 +1547,21 @@ fn resolve_agent_orbs(model: &FlowModel, agent_idx: usize) -> Vec<usize> {
 
 fn normalize_agent_id(agent: &str) -> &str {
     match agent.trim().to_ascii_lowercase().as_str() {
-        "claude" | "claude-code" => "claude",
-        "codex" | "codex-cli" => "codex",
+        "claude" | "claude-code" | "claude_code" => "claude",
+        "codex" | "codex-cli" | "codex_cli" => "codex",
         "antigravity" | "agy" | "orca" => "antigravity",
-        "opencode" => "opencode",
-        "dsh" => "dsh",
+        "opencode" | "open-code" | "open_code" => "opencode",
+        "dsh" | "deepseek_harness" | "deepseek-harness" => "dsh",
+        "zcode" => "zcode",
+        "cursor" => "cursor",
+        "gemini_cli" | "gemini-cli" | "geminicli" => "gemini_cli",
+        "workbuddy" | "work-buddy" | "work_buddy" => "workbuddy",
+        "hermes" => "hermes",
+        "pi" | "pi-cli" | "pi_cli" => "pi",
+        "omp" | "oh-my-pi" | "oh_my_pi" => "omp",
+        "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => "qwen_work",
+        "trae_cn" | "trae-cn" | "trae" | "traecn" => "trae_cn",
+        "grok_bot" | "grok-bot" | "grokbot" => "grok_bot",
         _ => "",
     }
 }
@@ -1486,6 +1573,16 @@ fn short_agent_terminal_label(agent: &str) -> &'static str {
         "antigravity" => "AGY",
         "opencode" => "OpenCode",
         "dsh" => "DSH",
+        "zcode" => "ZCode",
+        "cursor" => "Cursor",
+        "gemini_cli" => "Gemini",
+        "workbuddy" => "WorkBuddy",
+        "hermes" => "Hermes",
+        "pi" => "Pi",
+        "omp" => "omp",
+        "qwen_work" => "千问办公",
+        "trae_cn" => "Trae",
+        "grok_bot" => "Grok",
         _ => "Agent",
     }
 }
@@ -3232,7 +3329,7 @@ mod tests {
     use super::{
         build_l1_orbs, ease_in_out_cubic, eval_signal_point, format_compact_count,
         format_int_commas, hub_ripple_progress, l2_bar_height, normalize_agent_id, ActiveSignal,
-        CubicCurve, StageGeom, StageLayout, L2_BAR_COUNT,
+        CubicCurve, StageGeom, StageLayout, L2_BAR_COUNT, TOP_AGENTS,
     };
     use gpui_kit::{point, px, size, Bounds};
 
@@ -3254,7 +3351,7 @@ mod tests {
 
     #[test]
     fn l1_orbs_stay_inside_safe_center_band() {
-        let orbs = build_l1_orbs(&[], 4, 4, 4, true);
+        let orbs = build_l1_orbs(&[], 4, 4, 4, true, &TOP_AGENTS);
         assert_eq!(orbs.len(), 12);
         for orb in &orbs {
             assert!(
@@ -3280,7 +3377,7 @@ mod tests {
         let layout = StageLayout::new(false);
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(900.0), px(336.0)));
         let g = StageGeom::from_bounds(bounds, layout);
-        let orbs = build_l1_orbs(&[], 4, 4, 4, false);
+        let orbs = build_l1_orbs(&[], 4, 4, 4, false, &TOP_AGENTS);
         let orb = &orbs[1];
         let orb_pos = g.orb_pos(orb, 0.0, false);
         let l2_anchor = (312.0, 298.0);
@@ -3316,7 +3413,7 @@ mod tests {
         let layout = StageLayout::new(false);
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1024.0), px(336.0)));
         let g = StageGeom::from_bounds(bounds, layout);
-        let orbs = build_l1_orbs(&[], 4, 4, 4, true);
+        let orbs = build_l1_orbs(&[], 4, 4, 4, true, &TOP_AGENTS);
 
         for orb in &orbs {
             let p0 = g.orb_pos(orb, 0.0, true);

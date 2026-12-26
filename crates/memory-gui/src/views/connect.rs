@@ -99,19 +99,36 @@ pub fn render_connect_view(
         .gap(px(3.))
         .overflow_y_scrollbar();
 
-    for ag in &app.snapshot.connect_agents {
+    let mut sorted_agents: Vec<&memory_core::AgentConnectStatus> =
+        app.snapshot.connect_agents.iter().collect();
+    sorted_agents.sort_by_key(|a| {
+        if a.detected && (a.mcp_supported || a.hook_supported) {
+            0
+        } else if a.detected {
+            1
+        } else {
+            2
+        }
+    });
+
+    for ag in sorted_agents {
         let aid = ag.agent.clone();
         let active = app.connect_agent_id == ag.agent;
+        let is_capture_only = !ag.mcp_supported && !ag.hook_supported;
         let dot_color = if !ag.detected {
             pal().dot_idle
-        } else if ag.mcp_configured {
+        } else if ag.mcp_configured || (ag.hook_supported && ag.hook_enabled) {
             pal().ok_dot
+        } else if is_capture_only {
+            pal().teal
         } else {
             pal().star_gold
         };
 
         let summary = if !ag.detected {
             "未安装".to_string()
+        } else if is_capture_only {
+            "仅本地采集".to_string()
         } else {
             let mut caps = Vec::new();
             if ag.mcp_configured {
@@ -121,7 +138,7 @@ pub fn render_connect_view(
                 caps.push("Skill");
             }
             if ag.hook_enabled {
-                caps.push("Hooks");
+                caps.push(if ag.agent == "trae_cn" { "采集Hook" } else { "Hooks" });
             }
             if caps.is_empty() {
                 "待配置".to_string()
@@ -304,10 +321,13 @@ fn render_connect_detail(
     let aid_skill = agent_id.clone();
     let aid_hook = agent_id.clone();
     let copy_cfg = manual_text.clone();
+    let mcp_supported = ag.mcp_supported;
     let mcp_connected = ag.mcp_configured;
+    let skill_supported = ag.skill_supported;
     let skill_installed = ag.skill_installed;
     let hook_supported = ag.hook_supported;
     let hook_enabled = ag.hook_enabled;
+    let is_trae = ag.agent == "trae_cn";
 
     let ping_ok_pill = app.connect_ping.as_ref().filter(|p| p.ok).map(|p| {
         pill_with_icon(
@@ -317,8 +337,23 @@ fn render_connect_detail(
         )
     });
 
+    let status_label = if mcp_supported {
+        if mcp_connected { "已连接" } else { "待接入" }
+    } else if is_trae {
+        if hook_enabled { "Hook 采集中" } else { "待开启采集" }
+    } else {
+        "仅本地采集"
+    };
+    let status_dot_col = if mcp_supported {
+        if mcp_connected { pal().ok_dot } else { pal().star_gold }
+    } else if is_trae {
+        if hook_enabled { pal().ok_dot } else { pal().star_gold }
+    } else {
+        pal().teal
+    };
+
     // Action-first top bar
-    let top_bar = h_flex()
+    let mut top_bar = h_flex()
         .w_full()
         .items_start()
         .justify_between()
@@ -347,9 +382,13 @@ fn render_connect_detail(
                                 .gap(px(5.))
                                 .text_size(px(FONT_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(if mcp_connected { pal().ok } else { pal().ink_muted }))
-                                .child(status_dot(if mcp_connected { pal().ok_dot } else { pal().star_gold }))
-                                .child(if mcp_connected { "已连接" } else { "待接入" }),
+                                .text_color(rgb(if mcp_connected || (is_trae && hook_enabled) {
+                                    pal().ok
+                                } else {
+                                    pal().ink_muted
+                                }))
+                                .child(status_dot(status_dot_col))
+                                .child(status_label),
                         ),
                 )
                 .child(
@@ -361,8 +400,9 @@ fn render_connect_detail(
                         .text_color(rgb(pal().ink_muted))
                         .child(ag.config_path.clone()),
                 ),
-        )
-        .child(
+        );
+    if mcp_supported {
+        top_bar = top_bar.child(
             h_flex()
                 .items_center()
                 .gap(px(8.))
@@ -419,6 +459,7 @@ fn render_connect_detail(
                     }),
                 )),
         );
+    }
 
     // Optional inline diff panel inside MCP row
     let diff_panel = if app.connect_diff_open {
@@ -521,57 +562,76 @@ fn render_connect_detail(
                                 .child(
                                     div()
                                         .text_size(px(FONT_CAPTION))
-                                        .text_color(rgb(if mcp_connected { pal().ok } else { pal().ink_muted }))
-                                        .child(if mcp_connected { "已写入" } else { "未配置" }),
+                                        .text_color(rgb(if mcp_supported && mcp_connected {
+                                            pal().ok
+                                        } else {
+                                            pal().ink_muted
+                                        }))
+                                        .child(if !mcp_supported {
+                                            if is_trae {
+                                                "Hook 主动采集 · 不触碰受保护原库"
+                                            } else {
+                                                "仅本地采集 · 无需 MCP 写入"
+                                            }
+                                        } else if mcp_connected {
+                                            "已写入"
+                                        } else {
+                                            "未配置"
+                                        }),
                                 ),
                         )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .flex_wrap()
-                                .child(
-                                    TabBar::new("connect-scope-tabs")
-                                        .segmented()
-                                        .selected_index(scope_idx)
-                                        .child(Tab::new().label("项目级"))
-                                        .child(Tab::new().label("全库"))
-                                        .on_click(cx.listener(|this, idx: &usize, _, cx| {
-                                            this.connect_scope = if *idx == 0 {
-                                                ConnectScope::ProjectScoped
-                                            } else {
-                                                ConnectScope::FullArchive
-                                            };
-                                            this.refresh_connect_preview(cx);
+                        .when(mcp_supported, |el| {
+                            el.child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .flex_wrap()
+                                    .child(
+                                        TabBar::new("connect-scope-tabs")
+                                            .segmented()
+                                            .selected_index(scope_idx)
+                                            .child(Tab::new().label("项目级"))
+                                            .child(Tab::new().label("全库"))
+                                            .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                                                this.connect_scope = if *idx == 0 {
+                                                    ConnectScope::ProjectScoped
+                                                } else {
+                                                    ConnectScope::FullArchive
+                                                };
+                                                this.refresh_connect_preview(cx);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(action_btn(
+                                        "btn-cn-toggle-diff",
+                                        if app.connect_diff_open {
+                                            "收起差异"
+                                        } else {
+                                            "查看配置差异"
+                                        },
+                                        BtnKind::Ghost,
+                                        Some(if app.connect_diff_open {
+                                            IconName::ChevronUp
+                                        } else {
+                                            IconName::Code
+                                        }),
+                                        true,
+                                        false,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.connect_diff_open = !this.connect_diff_open;
+                                            if this.connect_diff_open && this.connect_preview.is_none()
+                                            {
+                                                this.refresh_connect_preview(cx);
+                                            }
                                             cx.notify();
-                                        })),
-                                )
-                                .child(action_btn(
-                                    "btn-cn-toggle-diff",
-                                    if app.connect_diff_open {
-                                        "收起差异"
-                                    } else {
-                                        "查看配置差异"
-                                    },
-                                    BtnKind::Ghost,
-                                    Some(if app.connect_diff_open {
-                                        IconName::ChevronUp
-                                    } else {
-                                        IconName::Code
-                                    }),
-                                    true,
-                                    false,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.connect_diff_open = !this.connect_diff_open;
-                                        if this.connect_diff_open && this.connect_preview.is_none() {
-                                            this.refresh_connect_preview(cx);
-                                        }
-                                        cx.notify();
-                                    }),
-                                )),
-                        ),
+                                        }),
+                                    )),
+                            )
+                        }),
                 )
-                .when_some(diff_panel, |el, panel| el.child(panel)),
+                .when_some(mcp_supported.then_some(diff_panel).flatten(), |el, panel| {
+                    el.child(panel)
+                }),
         )
         // Row 2: CLI Skill
         .child(
@@ -592,18 +652,24 @@ fn render_connect_detail(
                             div()
                                 .text_size(px(FONT_CARD_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(pal().ink))
+                                .text_color(rgb(if skill_supported {
+                                    pal().ink
+                                } else {
+                                    pal().ink_disabled
+                                }))
                                 .child("CLI Skill"),
                         )
-                        .child(
-                            div()
-                                .font_family(MONO_FONT)
-                                .text_size(px(FONT_MONO_META))
-                                .text_color(rgb(pal().ink_muted))
-                                .child("memory-recall"),
-                        ),
+                        .when(skill_supported, |el| {
+                            el.child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(FONT_MONO_META))
+                                    .text_color(rgb(pal().ink_muted))
+                                    .child("memory-recall"),
+                            )
+                        }),
                 )
-                .child(
+                .child(if skill_supported {
                     h_flex()
                         .items_center()
                         .gap(px(10.))
@@ -627,8 +693,15 @@ fn render_connect_detail(
                             cx.listener(move |this, _, _, cx| {
                                 this.install_agent_skill(aid_skill.clone(), cx);
                             }),
-                        )),
-                ),
+                        ))
+                        .into_any_element()
+                } else {
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(pal().ink_muted))
+                        .child("暂不支持")
+                        .into_any_element()
+                }),
         )
         // Row 3: 会话 Hooks
         .child(
@@ -644,7 +717,7 @@ fn render_connect_detail(
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(if hook_supported { pal().ink } else { pal().ink_disabled }))
-                        .child("会话 Hooks"),
+                        .child(if is_trae { "采集 Hooks" } else { "会话 Hooks" }),
                 )
                 .child(if hook_supported {
                     Switch::new("sw-cn-hooks")

@@ -37,8 +37,9 @@ pub fn split_zstd_frames(buf: &[u8]) -> Vec<(usize, usize)> {
     ranges
 }
 
-/// Sync DSH sessions from `<dsh_sessions_dir>/**/*.jsonl.zstd` using concatenated zstd
-/// frame splitting, truncated-trailing-frame tolerance, and byte-offset incremental watermarks.
+/// Sync DSH sessions from `<dsh_sessions_dir>/**/*.jsonl.zstd` and plain `*.jsonl`
+/// using concatenated zstd frame splitting, truncated-trailing-frame tolerance,
+/// and byte-offset incremental watermarks.
 pub fn sync_dsh(db: &MemoryDb, sessions_dir: &Path) -> Result<AdapterSyncStats> {
     let mut stats = AdapterSyncStats {
         source: "dsh".to_string(),
@@ -58,7 +59,9 @@ pub fn sync_dsh(db: &MemoryDb, sessions_dir: &Path) -> Result<AdapterSyncStats> 
             continue;
         }
         let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if !name.ends_with(".jsonl.zstd") {
+        let is_zstd = name.ends_with(".jsonl.zstd");
+        let is_plain = name.ends_with(".jsonl") && name != "changes.jsonl";
+        if !is_zstd && !is_plain {
             continue;
         }
         stats.files_scanned += 1;
@@ -79,7 +82,12 @@ pub fn sync_dsh(db: &MemoryDb, sessions_dir: &Path) -> Result<AdapterSyncStats> 
             .map(|wm| wm.byte_offset as u64)
             .unwrap_or(0);
 
-        match parse_dsh_incremental(path, start_offset) {
+        let parsed = if is_zstd {
+            parse_dsh_incremental(path, start_offset)
+        } else {
+            parse_dsh_plain_incremental(path, start_offset)
+        };
+        match parsed {
             Ok((events, new_offset, truncated_tail)) => {
                 if truncated_tail {
                     stats.warnings.push(format!(
@@ -172,162 +180,15 @@ fn parse_dsh_incremental(path: &Path, start_offset: u64) -> Result<(Vec<NewEvent
         committed_rel_offset = end;
 
         let text = String::from_utf8_lossy(&decoded);
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let Ok(obj) = serde_json::from_str::<Value>(trimmed) else {
-                continue;
-            };
-            let ev_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
-            match ev_type {
-                "session" => {
-                    if let Some(id) = obj.get("id").and_then(Value::as_str) {
-                        if !id.is_empty() {
-                            session_id = id.to_string();
-                        }
-                    }
-                    if let Some(c) = obj.get("cwd").and_then(Value::as_str) {
-                        if !c.is_empty() {
-                            cwd = c.to_string();
-                        }
-                    }
-                }
-                "session/title" => {
-                    if let Some(t) = obj
-                        .get("data")
-                        .and_then(|d| d.get("title"))
-                        .and_then(Value::as_str)
-                    {
-                        if !t.trim().is_empty() {
-                            session_title = t.trim().to_string();
-                        }
-                    }
-                }
-                "user/message" => {
-                    let Some(data) = obj.get("data") else {
-                        continue;
-                    };
-                    let content_val = data
-                        .get("content")
-                        .or_else(|| data.get("message").and_then(|m| m.get("content")));
-                    let Some(cv) = content_val else {
-                        continue;
-                    };
-                    let (content, tools) = extract_content_and_tools(cv);
-                    if content.trim().is_empty() && tools.trim().is_empty() {
-                        continue;
-                    }
-                    let (final_role, final_content) = if content.trim().is_empty() {
-                        ("tool".to_string(), tools.clone())
-                    } else {
-                        ("user".to_string(), content)
-                    };
-                    let (project, project_path) = finalize_project(&cwd, &fallback_proj);
-                    let (ts, ts_epoch) = parse_dsh_time(&obj);
-                    let key = data
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| {
-                            format!("seq-{}", obj.get("seq").and_then(Value::as_i64).unwrap_or(0))
-                        });
-                    events.push(NewEvent {
-                        event_uid: make_uid("dsh", &session_id, &key, &final_content),
-                        source: "dsh".to_string(),
-                        session_id: session_id.clone(),
-                        project,
-                        project_path,
-                        title: session_title.clone(),
-                        role: final_role,
-                        content: final_content,
-                        raw_tool_summary: tools,
-                        ts,
-                        ts_epoch,
-                        origin_path: origin_path.clone(),
-                        meta_json: "{}".to_string(),
-                    });
-                }
-                "assistant/message" => {
-                    let Some(msg) = obj.get("data").and_then(|d| d.get("message")) else {
-                        continue;
-                    };
-                    let Some(cv) = msg.get("content") else {
-                        continue;
-                    };
-                    let (content, tools) = extract_content_and_tools(cv);
-                    if content.trim().is_empty() && tools.trim().is_empty() {
-                        continue;
-                    }
-                    let (final_role, final_content) = if content.trim().is_empty() {
-                        ("tool".to_string(), format!("[tools: {tools}]"))
-                    } else {
-                        ("assistant".to_string(), content)
-                    };
-                    let (project, project_path) = finalize_project(&cwd, &fallback_proj);
-                    let (ts, ts_epoch) = parse_dsh_time(&obj);
-                    let key = msg
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| {
-                            format!("seq-{}", obj.get("seq").and_then(Value::as_i64).unwrap_or(0))
-                        });
-                    events.push(NewEvent {
-                        event_uid: make_uid("dsh", &session_id, &key, &final_content),
-                        source: "dsh".to_string(),
-                        session_id: session_id.clone(),
-                        project,
-                        project_path,
-                        title: session_title.clone(),
-                        role: final_role,
-                        content: final_content,
-                        raw_tool_summary: tools,
-                        ts,
-                        ts_epoch,
-                        origin_path: origin_path.clone(),
-                        meta_json: "{}".to_string(),
-                    });
-                }
-                "tool/call" => {
-                    let Some(data) = obj.get("data") else {
-                        continue;
-                    };
-                    let name = data.get("name").and_then(Value::as_str).unwrap_or("tool");
-                    let args = data
-                        .get("arguments")
-                        .map(|v| v.to_string())
-                        .unwrap_or_default();
-                    let summary = format!("{name}({})", truncate_chars(&args, 100));
-                    let (project, project_path) = finalize_project(&cwd, &fallback_proj);
-                    let (ts, ts_epoch) = parse_dsh_time(&obj);
-                    let key = data
-                        .get("callId")
-                        .and_then(Value::as_str)
-                        .map(|s| format!("call-{s}"))
-                        .unwrap_or_else(|| {
-                            format!("seq-{}", obj.get("seq").and_then(Value::as_i64).unwrap_or(0))
-                        });
-                    events.push(NewEvent {
-                        event_uid: make_uid("dsh", &session_id, &key, &summary),
-                        source: "dsh".to_string(),
-                        session_id: session_id.clone(),
-                        project,
-                        project_path,
-                        title: session_title.clone(),
-                        role: "tool".to_string(),
-                        content: summary,
-                        raw_tool_summary: name.to_string(),
-                        ts,
-                        ts_epoch,
-                        origin_path: origin_path.clone(),
-                        meta_json: "{}".to_string(),
-                    });
-                }
-                _ => {}
-            }
-        }
+        parse_dsh_lines(
+            &text,
+            &mut session_id,
+            &mut cwd,
+            &mut session_title,
+            &fallback_proj,
+            &origin_path,
+            &mut events,
+        );
     }
 
     if !session_title.is_empty() {
@@ -339,6 +200,247 @@ fn parse_dsh_incremental(path: &Path, start_offset: u64) -> Result<(Vec<NewEvent
     }
 
     Ok((events, start_offset + committed_rel_offset as u64, truncated_tail))
+}
+
+fn parse_dsh_plain_incremental(
+    path: &Path,
+    start_offset: u64,
+) -> Result<(Vec<NewEvent>, u64, bool)> {
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(start_offset))?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)?;
+    if buf.is_empty() {
+        return Ok((Vec::new(), start_offset, false));
+    }
+
+    let fallback_sid = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .unwrap_or("dsh-session")
+        .to_string();
+    let fallback_proj = path
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .unwrap_or("general")
+        .trim_matches('-')
+        .to_string();
+    let origin_path = path.to_string_lossy().into_owned();
+
+    let mut session_id = fallback_sid;
+    let mut cwd = String::new();
+    let mut session_title = String::new();
+    if start_offset > 0 {
+        if let Ok(mut hdr) = File::open(path) {
+            let mut head = vec![0u8; 4096];
+            if let Ok(n) = hdr.read(&mut head) {
+                head.truncate(n);
+                let txt = String::from_utf8_lossy(&head);
+                if let Some(first) = txt.lines().next() {
+                    if let Ok(obj) = serde_json::from_str::<Value>(first) {
+                        if let Some(id) = obj.get("id").and_then(Value::as_str) {
+                            if !id.is_empty() {
+                                session_id = id.to_string();
+                            }
+                        }
+                        if let Some(c) = obj.get("cwd").and_then(Value::as_str) {
+                            cwd = c.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut events = Vec::new();
+    let text = String::from_utf8_lossy(&buf);
+    parse_dsh_lines(
+        &text,
+        &mut session_id,
+        &mut cwd,
+        &mut session_title,
+        &fallback_proj,
+        &origin_path,
+        &mut events,
+    );
+    if !session_title.is_empty() {
+        for ev in &mut events {
+            if ev.title.is_empty() {
+                ev.title = session_title.clone();
+            }
+        }
+    }
+    Ok((events, start_offset + buf.len() as u64, false))
+}
+
+fn parse_dsh_lines(
+    text: &str,
+    session_id: &mut String,
+    cwd: &mut String,
+    session_title: &mut String,
+    fallback_proj: &str,
+    origin_path: &str,
+    events: &mut Vec<NewEvent>,
+) {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(obj) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let ev_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
+        match ev_type {
+            "session" => {
+                if let Some(id) = obj.get("id").and_then(Value::as_str) {
+                    if !id.is_empty() {
+                        *session_id = id.to_string();
+                    }
+                }
+                if let Some(c) = obj.get("cwd").and_then(Value::as_str) {
+                    if !c.is_empty() {
+                        *cwd = c.to_string();
+                    }
+                }
+            }
+            "session/title" => {
+                if let Some(t) = obj
+                    .get("data")
+                    .and_then(|d| d.get("title"))
+                    .and_then(Value::as_str)
+                {
+                    if !t.trim().is_empty() {
+                        *session_title = t.trim().to_string();
+                    }
+                }
+            }
+            "user/message" => {
+                let Some(data) = obj.get("data") else {
+                    continue;
+                };
+                let content_val = data
+                    .get("content")
+                    .or_else(|| data.get("message").and_then(|m| m.get("content")));
+                let Some(cv) = content_val else {
+                    continue;
+                };
+                let (content, tools) = extract_content_and_tools(cv);
+                if content.trim().is_empty() && tools.trim().is_empty() {
+                    continue;
+                }
+                let (final_role, final_content) = if content.trim().is_empty() {
+                    ("tool".to_string(), tools.clone())
+                } else {
+                    ("user".to_string(), content)
+                };
+                let (project, project_path) = finalize_project(cwd, fallback_proj);
+                let (ts, ts_epoch) = parse_dsh_time(&obj);
+                let key = data
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| {
+                        format!("seq-{}", obj.get("seq").and_then(Value::as_i64).unwrap_or(0))
+                    });
+                events.push(NewEvent {
+                    event_uid: make_uid("dsh", session_id, &key, &final_content),
+                    source: "dsh".to_string(),
+                    session_id: session_id.clone(),
+                    project,
+                    project_path,
+                    title: session_title.clone(),
+                    role: final_role,
+                    content: final_content,
+                    raw_tool_summary: tools,
+                    ts,
+                    ts_epoch,
+                    origin_path: origin_path.to_string(),
+                    meta_json: "{}".to_string(),
+                });
+            }
+            "assistant/message" => {
+                let Some(msg) = obj.get("data").and_then(|d| d.get("message")) else {
+                    continue;
+                };
+                let Some(cv) = msg.get("content") else {
+                    continue;
+                };
+                let (content, tools) = extract_content_and_tools(cv);
+                if content.trim().is_empty() && tools.trim().is_empty() {
+                    continue;
+                }
+                let (final_role, final_content) = if content.trim().is_empty() {
+                    ("tool".to_string(), format!("[tools: {tools}]"))
+                } else {
+                    ("assistant".to_string(), content)
+                };
+                let (project, project_path) = finalize_project(cwd, fallback_proj);
+                let (ts, ts_epoch) = parse_dsh_time(&obj);
+                let key = msg
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| {
+                        format!("seq-{}", obj.get("seq").and_then(Value::as_i64).unwrap_or(0))
+                    });
+                events.push(NewEvent {
+                    event_uid: make_uid("dsh", session_id, &key, &final_content),
+                    source: "dsh".to_string(),
+                    session_id: session_id.clone(),
+                    project,
+                    project_path,
+                    title: session_title.clone(),
+                    role: final_role,
+                    content: final_content,
+                    raw_tool_summary: tools,
+                    ts,
+                    ts_epoch,
+                    origin_path: origin_path.to_string(),
+                    meta_json: "{}".to_string(),
+                });
+            }
+            "tool/call" => {
+                let Some(data) = obj.get("data") else {
+                    continue;
+                };
+                let name = data.get("name").and_then(Value::as_str).unwrap_or("tool");
+                let args = data
+                    .get("arguments")
+                    .map(|v| v.to_string())
+                    .unwrap_or_default();
+                let summary = format!("{name}({})", truncate_chars(&args, 100));
+                let (project, project_path) = finalize_project(cwd, fallback_proj);
+                let (ts, ts_epoch) = parse_dsh_time(&obj);
+                let key = data
+                    .get("callId")
+                    .and_then(Value::as_str)
+                    .map(|s| format!("call-{s}"))
+                    .unwrap_or_else(|| {
+                        format!("seq-{}", obj.get("seq").and_then(Value::as_i64).unwrap_or(0))
+                    });
+                events.push(NewEvent {
+                    event_uid: make_uid("dsh", session_id, &key, &summary),
+                    source: "dsh".to_string(),
+                    session_id: session_id.clone(),
+                    project,
+                    project_path,
+                    title: session_title.clone(),
+                    role: "tool".to_string(),
+                    content: summary,
+                    raw_tool_summary: name.to_string(),
+                    ts,
+                    ts_epoch,
+                    origin_path: origin_path.to_string(),
+                    meta_json: "{}".to_string(),
+                });
+            }
+            _ => {}
+        }
+    }
 }
 
 fn read_dsh_header(path: &Path) -> Result<(String, String)> {

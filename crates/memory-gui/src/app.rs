@@ -158,6 +158,7 @@ pub struct MemoryRecallApp {
     pub organize_cancel: Option<Arc<AtomicBool>>,
     pub organize_open_gen: u64,
     pub sidebar_sources_open: bool,
+    pub settings_missing_sources_open: bool,
     pub sidebar_projects_open: bool,
     pub project_picker_open: bool,
     pub project_picker_tab: ProjectPickerTab,
@@ -359,7 +360,13 @@ impl MemoryRecallApp {
         let initial_connect_agent = initial_snapshot
             .connect_agents
             .iter()
-            .find(|a| a.detected && !a.mcp_configured)
+            .find(|a| a.detected && a.mcp_supported && !a.mcp_configured)
+            .or_else(|| {
+                initial_snapshot
+                    .connect_agents
+                    .iter()
+                    .find(|a| a.detected && (a.mcp_supported || a.hook_supported))
+            })
             .or_else(|| initial_snapshot.connect_agents.iter().find(|a| a.detected))
             .map(|a| a.agent.clone())
             .unwrap_or_else(|| "codex".to_string());
@@ -705,6 +712,7 @@ impl MemoryRecallApp {
             organize_cancel: None,
             organize_open_gen: if init_cfg.organize_modal_phase.is_some() { 1 } else { 0 },
             sidebar_sources_open: init_cfg.sidebar_sources_open,
+            settings_missing_sources_open: false,
             sidebar_projects_open: init_cfg.sidebar_projects_open,
             project_picker_open: init_cfg.project_picker_open,
             project_picker_tab: init_cfg.project_picker_tab,
@@ -2372,6 +2380,18 @@ impl MemoryRecallApp {
     // Connect Center actions
     // -----------------------------------------------------------------------
     pub fn refresh_connect_preview(&mut self, cx: &mut Context<Self>) {
+        let supports_mcp = self
+            .snapshot
+            .connect_agents
+            .iter()
+            .find(|a| a.agent == self.connect_agent_id)
+            .map(|a| a.mcp_supported)
+            .unwrap_or(true);
+        if !supports_mcp {
+            self.connect_preview = None;
+            cx.notify();
+            return;
+        }
         let hp = self.home_paths.clone();
         let agent = self.connect_agent_id.clone();
         let scope = self.connect_scope;

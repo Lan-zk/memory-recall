@@ -9,6 +9,15 @@ pub enum SourceKind {
     Opencode,
     Antigravity,
     Zcode,
+    Cursor,
+    GeminiCli,
+    Workbuddy,
+    Hermes,
+    Pi,
+    Omp,
+    QwenWork,
+    TraeCn,
+    GrokBot,
     Generic,
     Manual,
 }
@@ -22,6 +31,15 @@ impl SourceKind {
             SourceKind::Opencode => "opencode",
             SourceKind::Antigravity => "antigravity",
             SourceKind::Zcode => "zcode",
+            SourceKind::Cursor => "cursor",
+            SourceKind::GeminiCli => "gemini_cli",
+            SourceKind::Workbuddy => "workbuddy",
+            SourceKind::Hermes => "hermes",
+            SourceKind::Pi => "pi",
+            SourceKind::Omp => "omp",
+            SourceKind::QwenWork => "qwen_work",
+            SourceKind::TraeCn => "trae_cn",
+            SourceKind::GrokBot => "grok_bot",
             SourceKind::Generic => "generic",
             SourceKind::Manual => "manual",
         }
@@ -35,6 +53,15 @@ impl SourceKind {
             SourceKind::Opencode => "OpenCode",
             SourceKind::Antigravity => "Antigravity",
             SourceKind::Zcode => "ZCode",
+            SourceKind::Cursor => "Cursor",
+            SourceKind::GeminiCli => "Gemini CLI",
+            SourceKind::Workbuddy => "WorkBuddy",
+            SourceKind::Hermes => "Hermes",
+            SourceKind::Pi => "Pi CLI",
+            SourceKind::Omp => "oh-my-pi",
+            SourceKind::QwenWork => "千问办公",
+            SourceKind::TraeCn => "Trae CN",
+            SourceKind::GrokBot => "Grok Bot",
             SourceKind::Generic => "Generic",
             SourceKind::Manual => "Manual",
         }
@@ -42,12 +69,21 @@ impl SourceKind {
 
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "claude" | "claude-code" | "claudecode" => Some(Self::Claude),
-            "codex" | "codex-cli" => Some(Self::Codex),
-            "dsh" => Some(Self::Dsh),
-            "opencode" | "open-code" => Some(Self::Opencode),
+            "claude" | "claude-code" | "claude_code" | "claudecode" => Some(Self::Claude),
+            "codex" | "codex-cli" | "codex_cli" => Some(Self::Codex),
+            "dsh" | "deepseek_harness" | "deepseek-harness" => Some(Self::Dsh),
+            "opencode" | "open-code" | "open_code" => Some(Self::Opencode),
             "antigravity" | "agy" | "orca" => Some(Self::Antigravity),
             "zcode" => Some(Self::Zcode),
+            "cursor" => Some(Self::Cursor),
+            "gemini_cli" | "gemini-cli" | "geminicli" => Some(Self::GeminiCli),
+            "workbuddy" | "work-buddy" | "work_buddy" => Some(Self::Workbuddy),
+            "hermes" => Some(Self::Hermes),
+            "pi" | "pi-cli" | "pi_cli" => Some(Self::Pi),
+            "omp" | "oh-my-pi" | "oh_my_pi" => Some(Self::Omp),
+            "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => Some(Self::QwenWork),
+            "trae_cn" | "trae-cn" | "trae" | "traecn" => Some(Self::TraeCn),
+            "grok_bot" | "grok-bot" | "grokbot" => Some(Self::GrokBot),
             "generic" | "import" => Some(Self::Generic),
             "manual" => Some(Self::Manual),
             _ => None,
@@ -62,6 +98,15 @@ impl SourceKind {
             SourceKind::Opencode,
             SourceKind::Antigravity,
             SourceKind::Zcode,
+            SourceKind::Cursor,
+            SourceKind::GeminiCli,
+            SourceKind::Workbuddy,
+            SourceKind::Hermes,
+            SourceKind::Pi,
+            SourceKind::Omp,
+            SourceKind::QwenWork,
+            SourceKind::TraeCn,
+            SourceKind::GrokBot,
         ]
     }
 }
@@ -526,6 +571,10 @@ pub enum ConnectScope {
     ProjectScoped,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentConnectStatus {
     pub agent: String,
@@ -533,8 +582,12 @@ pub struct AgentConnectStatus {
     pub detected: bool,
     pub config_path: String,
     pub config_exists: bool,
+    #[serde(default = "default_true")]
+    pub mcp_supported: bool,
     pub mcp_configured: bool,
     pub configured_scope: Option<String>,
+    #[serde(default = "default_true")]
+    pub skill_supported: bool,
     pub hook_supported: bool,
     pub hook_enabled: bool,
     #[serde(default)]

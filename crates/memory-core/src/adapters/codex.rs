@@ -1,10 +1,11 @@
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use serde_json::Value;
 use walkdir::WalkDir;
 
+use crate::adapters::dsh::split_zstd_frames;
 use crate::adapters::{
     apply_batch_stats, extract_content_and_tools, file_mtime_and_size, finalize_project, make_uid,
     save_file_watermark, should_skip_file,
@@ -14,59 +15,92 @@ use crate::error::Result;
 use crate::models::{AdapterSyncStats, NewEvent};
 use crate::text::{normalize_timestamp, truncate_chars};
 
-/// Sync Codex CLI sessions from `<codex_sessions_dir>/**/rollout-*.jsonl`.
+/// Sync Codex CLI sessions from `<codex_sessions_dir>/**/rollout-*.jsonl(.zst)`.
 /// Explicitly skips `role == "developer"` massive prompt blocks and tool definitions.
 pub fn sync_codex(db: &MemoryDb, sessions_dir: &Path) -> Result<AdapterSyncStats> {
+    sync_codex_dirs(db, &[sessions_dir])
+}
+
+/// Sync Codex CLI sessions across multiple directories (active + `archived_sessions`).
+pub fn sync_codex_dirs(db: &MemoryDb, dirs: &[&Path]) -> Result<AdapterSyncStats> {
     let mut stats = AdapterSyncStats {
         source: "codex".to_string(),
         ..Default::default()
     };
-    if !sessions_dir.exists() {
-        return Ok(stats);
-    }
 
-    for entry in WalkDir::new(sessions_dir)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(|e| e.ok())
-    {
-        let path = entry.path();
-        if !path.is_file() {
+    for sessions_dir in dirs {
+        if !sessions_dir.exists() {
             continue;
         }
-        let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if !fname.starts_with("rollout-") || !fname.ends_with(".jsonl") {
-            continue;
-        }
-        stats.files_scanned += 1;
-        let Some((mtime, size)) = file_mtime_and_size(path) else {
-            continue;
-        };
-        let source_key = format!("codex:{}", path.display());
-        if should_skip_file(db, &source_key, mtime, size).is_some() {
-            stats.files_skipped += 1;
-            continue;
-        }
-
-        match parse_codex_file(path) {
-            Ok(events) => {
-                apply_batch_stats(db, &events, &mut stats)?;
-                save_file_watermark(db, &source_key, "codex", path, mtime, size, size, 0)?;
+        for entry in WalkDir::new(sessions_dir)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
             }
-            Err(e) => {
-                stats.warnings.push(format!("{}: {e}", path.display()));
+            let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if !fname.starts_with("rollout-")
+                || (!fname.ends_with(".jsonl") && !fname.ends_with(".jsonl.zst"))
+            {
+                continue;
+            }
+            stats.files_scanned += 1;
+            let Some((mtime, size)) = file_mtime_and_size(path) else {
+                continue;
+            };
+            let source_key = format!("codex:{}", path.display());
+            if should_skip_file(db, &source_key, mtime, size).is_some() {
+                stats.files_skipped += 1;
+                continue;
+            }
+
+            match parse_codex_file(path) {
+                Ok(events) => {
+                    apply_batch_stats(db, &events, &mut stats)?;
+                    save_file_watermark(db, &source_key, "codex", path, mtime, size, size, 0)?;
+                }
+                Err(e) => {
+                    stats.warnings.push(format!("{}: {e}", path.display()));
+                }
             }
         }
     }
     Ok(stats)
 }
 
+fn read_codex_lines(path: &Path) -> Result<Vec<String>> {
+    let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    if !fname.ends_with(".jsonl.zst") {
+        let file = File::open(path)?;
+        let reader = BufReader::new(file);
+        return Ok(reader.lines().map_while(|l| l.ok()).collect());
+    }
+    let mut raw = Vec::new();
+    File::open(path)?.read_to_end(&mut raw)?;
+    if let Ok(decoded) = zstd::stream::decode_all(raw.as_slice()) {
+        return Ok(String::from_utf8_lossy(&decoded)
+            .lines()
+            .map(str::to_string)
+            .collect());
+    }
+    let mut out = String::new();
+    for (s, e) in split_zstd_frames(&raw) {
+        if let Ok(chunk) = zstd::stream::decode_all(&raw[s..e]) {
+            out.push_str(&String::from_utf8_lossy(&chunk));
+        }
+    }
+    Ok(out.lines().map(str::to_string).collect())
+}
+
 fn parse_codex_file(path: &Path) -> Result<Vec<NewEvent>> {
-    let file = File::open(path)?;
-    let reader = BufReader::new(file);
+    let lines = read_codex_lines(path)?;
     let fallback_sid = path
-        .file_stem()
+        .file_name()
         .and_then(|s| s.to_str())
+        .map(|s| s.trim_end_matches(".zst").trim_end_matches(".jsonl"))
         .unwrap_or("codex-session")
         .to_string();
     let origin_path = path.to_string_lossy().into_owned();
@@ -75,11 +109,7 @@ fn parse_codex_file(path: &Path) -> Result<Vec<NewEvent>> {
     let mut cwd = String::new();
     let mut events = Vec::new();
 
-    for (line_idx, line) in reader.lines().enumerate() {
-        let line = match line {
-            Ok(l) => l,
-            Err(_) => continue,
-        };
+    for (line_idx, line) in lines.into_iter().enumerate() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;

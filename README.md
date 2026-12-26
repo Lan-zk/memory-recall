@@ -11,7 +11,7 @@
   <img alt="GPUI" src="https://img.shields.io/badge/UI-GPUI%20Desktop-7C5CFC" />
   <img alt="SQLite FTS5" src="https://img.shields.io/badge/SQLite-WAL%20%2B%20FTS5%20Bigram-003B57?logo=sqlite&logoColor=white" />
   <img alt="MCP" src="https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0-111827" />
-  <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-4B5563" />
+  <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-4B5563" />
   <img alt="Local-First" src="https://img.shields.io/badge/privacy-100%25%20Local--First-16A34A" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT-2563EB" />
 </p>
@@ -22,7 +22,7 @@
 
 ## Why Memory Recall?
 
-Modern developers bounce between **Claude Code**, **Codex CLI**, **OpenCode**, **Antigravity**, **DeepSeek Harness (DSH)**, and **ZCode** — yet every agent traps your engineering history in an isolated local silo.
+Modern developers bounce across **15 local coding agents** — including **Claude Code**, **Codex CLI**, **Cursor**, **Gemini CLI**, **WorkBuddy**, **OpenCode**, **Antigravity**, **DeepSeek Harness (DSH)**, **ZCode**, **Hermes**, **Pi CLI**, **oh-my-pi**, **Qwen Work**, **Trae CN**, and **Grok Bot** — yet every agent traps your engineering history in an isolated local silo.
 
 - **Context vanishes when you switch agents.** Two hours of root-cause analysis in Claude Code disappears the moment you open Codex CLI or OpenCode in the same repo.
 - **You repeat the same project rules every week.** Architectural constraints, build quirks, and *"we already tried X and it broke Y"* lessons get re-explained from scratch in session after session.
@@ -38,7 +38,7 @@ Inspired by Hatchery's [*The Bitter Lesson for Agent Memory*](https://hatchery.b
 
 ```mermaid
 flowchart LR
-    Agents["Coding Agents<br/>Claude Code · Codex CLI · OpenCode<br/>Antigravity · DSH · ZCode"] -->|"Incremental watermark sync"| L2
+    Agents["15 Local Coding Agents<br/>Claude Code · Codex · Cursor · Gemini CLI · WorkBuddy<br/>OpenCode · Antigravity · DSH · ZCode · Hermes · Pi/omp · Qwen · Trae · Grok"] -->|"Incremental watermark sync"| L2
 
     subgraph Store["~/.memory-recall/memory.db (100% Local)"]
         L2["L2 · Immutable Event Log<br/>SQLite WAL + CJK/EN FTS5 Bigram"]
@@ -66,11 +66,20 @@ flowchart LR
 | Coding Agent | Incremental Sync | Native Session Handoff (`--resume`) | MCP / Hook Wiring | Native Memory Ingestion |
 | --- | :---: | --- | --- | :---: |
 | **Claude Code** | ✅ | ✅ `claude --resume <id>` | ✅ MCP + Hooks + Skill | ✅ |
-| **Codex CLI** | ✅ | ✅ `codex resume <id>` | ✅ MCP + Hooks + Skill | ✅ |
-| **OpenCode** | ✅ | ✅ `opencode --session <id>` (backed-up SQLite write) | ✅ MCP + Skill | ✅ |
-| **Antigravity** | ✅ | 🧪 Portable transcript (`--allow-experimental`) | ✅ MCP + Skill | ✅ |
-| **DeepSeek Harness (DSH)** | ✅ | ✅ `dsh --resume <id>` | ✅ MCP + Skill | ✅ |
-| **ZCode** | ✅ | ✅ `zcode --resume <id>` (when local app detected) | ✅ MCP + Hooks + Skill | ✅ |
+| **Codex CLI** | ✅ (incl. `archived_sessions` & `.zst`) | ✅ `codex resume <id>` | ✅ MCP + Hooks + Skill | ✅ |
+| **OpenCode** | ✅ (SQLite + legacy `storage/`) | ✅ `opencode --session <id>` (backed-up SQLite write) | ✅ MCP + Skill | ✅ |
+| **Antigravity** | ✅ (Orca + standalone `brain/`) | 🧪 Portable transcript (`--allow-experimental`) | ✅ MCP + Skill | ✅ |
+| **DeepSeek Harness (DSH)** | ✅ (`.jsonl.zstd` + `.jsonl`) | ✅ `dsh --resume <id>` | ✅ MCP (JSON / `cordis.patch.yml`) + Skill | ✅ |
+| **ZCode** | ✅ (parts + generic SQLite) | ✅ `zcode --resume <id>` (when local app detected) | ✅ MCP + Hooks + Skill | ✅ |
+| **Cursor** | ✅ (read-only `state.vscdb`) | ✅ Composer write-back (when workspace DB found) | ✅ MCP + Skill | ✅ (`rules/*.md(c)`) |
+| **Gemini CLI** | ✅ (`session-*.json(l)`) | ✅ `gemini --resume <id>` | ✅ MCP + Skill | — |
+| **WorkBuddy** | ✅ (`projects/**/*.jsonl`) | ✅ JSONL + SQLite index | ✅ MCP + Skill | — |
+| **Hermes** | ✅ (read-only `state.db`) | ✅ `hermes --resume <id>` (when DB found) | — (capture only) | — |
+| **Pi CLI** | ✅ (active-branch JSONL) | ✅ `pi --session <path>` | — (capture only) | — |
+| **oh-my-pi (`omp`)** | ✅ (`.jsonl` / `.jsonl.gz`) | ✅ `omp --session <path>` | — (capture only) | — |
+| **Qwen Work** | ✅ (SQLite / JSONL / JSON) | ✅ SQLite / JSONL write-back | — (capture only) | — |
+| **Trae CN** | ✅ (opt-in Hook + manual `.md`) | 📝 Handoff draft | ✅ Capture Hooks (`hooks.json`) | — |
+| **Grok Bot** | ✅ (exported `.json`) | 📝 Handoff draft | — (capture only) | — |
 
 > **Using another agent?** Run `mrecall discover --needle "<unique phrase>"` to locate unknown JSON/JSONL logs on disk and attach them via `mrecall register` or `mrecall import`.
 
@@ -80,12 +89,12 @@ flowchart LR
 
 ### Mica Quiet Native Desktop App (Rust + GPUI)
 - **Frosted Light & Dark Glass**: Native *Mica Quiet* aesthetic built on `gpui-kit` with hardware-accelerated vibrancy that adapts seamlessly to macOS and Windows system appearance.
-- **Live Neural Distillation Overview**: Real-time optical relay canvas visualizing active traffic between coding agents and L0/L1/L2 cache tiers, paired with 4 native GPU charts (7-day trend, per-agent hits, tier distribution, L2 → L1 → L0 → Agent Sankey) and a scrubbable **24h cache-hit timeline**.
+- **Real-Time Memory Flow Overview**: Dynamic optical relay canvas visualizing active traffic across coding agents and L0/L1/L2 cache tiers, paired with 4 native GPU charts (7-day trend, per-agent hits, tier distribution, L2 → L1 → L0 → Agent Sankey) and a scrubbable **24h cache-hit timeline**.
 - **2.5D 3-Tier Cache Explorer**: Interactive layered cache strata view with per-tier drill-down to inspect, edit, approve, or roll back L0 briefs, L1 cards, and L2 source events.
 - **Menu Bar / System Tray Capsule**: Lightweight frosted micro-capsule for one-glance cache readiness, hit rate, manual sync, and quick handoff without leaving your editor.
 
 ### Native Cross-Agent Session Handoff
-- **True Native Format Migration**: Convert a full session (or cherry-picked turns) plus the project's active **L0 brief** directly into the native on-disk session format of **Claude Code**, **Codex CLI**, **OpenCode**, **DSH**, or **ZCode** — and launch the resumed session straight in **Terminal** in one click.
+- **True Native Format Migration**: Convert a full session (or cherry-picked turns) plus the project's active **L0 brief** directly into the native on-disk session format of **Claude Code**, **Codex CLI**, **OpenCode**, **DSH**, **ZCode**, **Cursor**, **Gemini CLI**, **WorkBuddy**, **Hermes**, **Pi CLI**, **oh-my-pi**, or **Qwen Work** (plus redacted handoff drafts for **Trae CN** and **Grok Bot**) — and launch supported resumed sessions straight in **Terminal** in one click.
 - **Structured Handoff Prompts**: Prefer a clean slate? Generate or export a selective, secret-redacted Markdown handoff brief (`mrecall handoff` / `.ai-memory/`).
 - **Dry-Run by Default**: CLI and MCP native transfers preview target paths and event counts first; nothing writes until `--execute` (`dry_run: false`) is explicitly passed.
 
@@ -128,7 +137,7 @@ Global options: `--home <PATH>`, `-p, --project <PATH_OR_NAME>`, `--json`, `--ca
 ```bash
 # 1. Discover & sync local agent histories
 mrecall discover
-mrecall sync                                   # or --source claude|codex|dsh|opencode|antigravity|zcode
+mrecall sync                                   # or --source claude|codex|cursor|gemini_cli|workbuddy|opencode|antigravity|dsh|zcode|hermes|pi|omp|qwen_work|trae_cn|grok_bot
 mrecall watch --debounce-ms 800                # live incremental sync watcher
 
 # 2. Retrieve context & search history (CJK + English BM25)
@@ -208,10 +217,10 @@ Or add `memory-recall` directly to your MCP JSON configuration (`--project` pins
 ### 4. Install the Agent Skill & Lifecycle Hooks
 
 ```bash
-# Install SKILL.md for any supported agent (claude, codex, opencode, antigravity, dsh, zcode)
+# Install SKILL.md for any skill-capable agent (claude, codex, opencode, antigravity, dsh, zcode, cursor, gemini_cli, workbuddy)
 mrecall connect install-skill --agent claude
 
-# Non-destructive lifecycle hooks (claude, codex, zcode, or all)
+# Non-destructive lifecycle hooks (claude, codex, zcode, trae_cn, or all; trae_cn installs UserPromptSubmit/Stop capture hooks)
 mrecall install-hooks --agent claude
 mrecall install-hooks --agent claude --with-prompt-recall   # optional per-prompt keyword recall
 ```
@@ -229,8 +238,8 @@ cargo build --release --bin mrecall
 # Build GPUI native desktop app
 cargo build --release --bin memory-recall-app
 
-# Run isolated TempDir test suite (never touches your real ~/.memory-recall or $HOME)
-cargo test -p memory-core -p memory-mcp -p memory-cli
+# Run isolated workspace test suite (never touches your real ~/.memory-recall or $HOME)
+cargo test --workspace
 ```
 
 ### Package Desktop Releases
@@ -243,6 +252,10 @@ cargo test -p memory-core -p memory-mcp -p memory-cli
   ```powershell
   pwsh -NoProfile -ExecutionPolicy Bypass -File packaging/windows/build-windows.ps1
   ```
+- **Linux (`.deb` + `.tar.gz`)**:
+  ```bash
+  bash packaging/linux/build-linux.sh
+  ```
 
 ---
 
@@ -251,7 +264,7 @@ cargo test -p memory-core -p memory-mcp -p memory-cli
 ```text
 memory-recall/
 ├── crates/
-│   ├── memory-core/   # SQLite WAL + CJK/EN FTS5 bigram engine, secret redaction, 6 agent adapters,
+│   ├── memory-core/   # SQLite WAL + CJK/EN FTS5 bigram engine, secret redaction, 15 agent adapters,
 │   │                  # native session transfer, AI provider HTTP engine, cc-switch/Magpie/DBX import,
 │   │                  # zero-LLM distill, headless CLI organizer, connect/hooks & clean uninstall
 │   ├── memory-cli/    # `mrecall` CLI binary (25 subcommands, wraps memory-core & memory-mcp)
@@ -259,7 +272,9 @@ memory-recall/
 │   └── memory-gui/    # `memory-recall-app` native desktop UI (Rust + GPUI / gpui-kit, system tray)
 ├── skills/
 │   └── memory-recall/ # Zero-Node cross-agent SKILL.md
-└── packaging/         # macOS (.app / .dmg) & Windows (NSIS setup.exe / portable.zip) packaging
+├── packaging/         # macOS (.app / .dmg), Windows (NSIS / portable.zip) & Linux (.deb / .tar.gz)
+├── AGENTS.md          # Universal coding-agent operating guide
+└── DESIGN.md          # Mica Quiet desktop design system specification
 ```
 
 ---

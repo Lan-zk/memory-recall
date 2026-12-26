@@ -1,13 +1,11 @@
-use std::path::Path;
-
 use memory_core::{
     adopt_native_memory, build_handoff_draft, describe_schema, distill_project_memories,
-    encode_claude_project_dir, execute_readonly_sql, get_memory, get_native_memory,
-    get_project_context, invalidate_memory, list_memories, list_native_memories,
-    migrate_session_native, propose_memory, read_l0, redact_secrets, redact_with_count,
-    save_handoff, upsert_memory, write_l0, HandoffDraftRequest, MemoryDb, MemoryHome, MemoryInput,
-    MigrationRequest, MigrationSupport, SaveHandoffRequest, SearchQuery, SessionFilter,
-    TargetRoots, DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT,
+    execute_readonly_sql, get_memory, get_native_memory, get_project_context, invalidate_memory,
+    list_memories, list_native_memories, migrate_session_native, propose_memory, read_l0,
+    redact_secrets, redact_with_count, save_handoff, target_migration_support, upsert_memory,
+    write_l0, HandoffDraftRequest, MemoryDb, MemoryHome, MemoryInput, MigrationRequest,
+    MigrationSupport, SaveHandoffRequest, SearchQuery, SessionFilter, TargetRoots,
+    DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT,
 };
 use serde_json::{json, Value};
 
@@ -44,7 +42,7 @@ pub fn list_tools_json(scope: &McpScope) -> Value {
                     "required": ["query"],
                     "properties": {
                         "query": { "type": "string", "description": "Search query (Chinese or English keywords)." },
-                        "source": { "type": "string", "description": "Optional agent source filter (claude, codex, dsh, opencode, antigravity, zcode, generic, manual)." },
+                        "source": { "type": "string", "description": "Optional agent source filter (claude, codex, dsh, opencode, antigravity, zcode, cursor, gemini_cli, workbuddy, hermes, pi, omp, qwen_work, trae_cn, grok_bot, generic, manual)." },
                         "project": { "type": "string", "description": "Optional project filter (must match pinned project in project-scoped mode)." },
                         "role": { "type": "string", "description": "Optional role filter (user, assistant, summary, tool)." },
                         "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Max hits to return (default: 20)." },
@@ -98,7 +96,7 @@ pub fn list_tools_json(scope: &McpScope) -> Value {
                     "required": ["target_agent"],
                     "properties": {
                         "project": { "type": "string", "description": "Project name (defaults to pinned project in project-scoped mode)." },
-                        "target_agent": { "type": "string", "description": "Target agent (claude, codex, dsh, opencode, antigravity, zcode)." },
+                        "target_agent": { "type": "string", "description": "Target agent (claude, codex, dsh, opencode, antigravity, zcode, cursor, gemini_cli, workbuddy, hermes, pi, omp, qwen_work, trae_cn, grok_bot)." },
                         "title": { "type": "string", "description": "Optional handoff title." },
                         "session_ids": { "type": "array", "items": { "type": "string" }, "description": "Source session IDs to summarize." },
                         "event_ids": { "type": "array", "items": { "type": "integer" }, "description": "Specific event IDs to include." },
@@ -220,7 +218,7 @@ pub fn list_tools_json(scope: &McpScope) -> Value {
                     "required": ["session_id", "target_agent"],
                     "properties": {
                         "session_id": { "type": "string", "description": "Source session ID." },
-                        "target_agent": { "type": "string", "description": "Target agent (claude, codex, dsh, opencode, antigravity, zcode)." },
+                        "target_agent": { "type": "string", "description": "Target agent (claude, codex, dsh, opencode, antigravity, zcode, cursor, gemini_cli, workbuddy, hermes, pi, omp, qwen_work, trae_cn, grok_bot)." },
                         "selected_event_ids": { "type": "array", "items": { "type": "integer" }, "description": "Optional subset of event IDs to migrate." },
                         "force_new": { "type": "boolean", "description": "Always create a new target session instead of reusing (default: false)." },
                         "allow_experimental": { "type": "boolean", "description": "Allow experimental targets such as antigravity (default: false)." },
@@ -1027,67 +1025,7 @@ fn preview_target_path(
     project: &str,
     project_path: &str,
 ) -> (MigrationSupport, String, Option<String>) {
-    let ppath = if !project_path.is_empty() {
-        project_path.to_string()
-    } else {
-        format!("/{project}")
-    };
-    match target {
-        "claude" | "claude-code" => {
-            let p = targets
-                .claude_root
-                .join("projects")
-                .join(encode_claude_project_dir(&ppath))
-                .join("<new-session-id>.jsonl");
-            (MigrationSupport::Native, p.to_string_lossy().into_owned(), None)
-        }
-        "codex" | "codex-cli" => {
-            let p = targets
-                .codex_root
-                .join("sessions")
-                .join("<YYYY/MM/DD/rollout-*.jsonl>");
-            (MigrationSupport::Native, p.to_string_lossy().into_owned(), None)
-        }
-        "dsh" => {
-            let p = targets.dsh_root.join("sessions/<new-session-id>.jsonl.zst");
-            (MigrationSupport::Native, p.to_string_lossy().into_owned(), None)
-        }
-        "opencode" | "open-code" => (
-            MigrationSupport::Native,
-            targets.opencode_db_path.to_string_lossy().into_owned(),
-            None,
-        ),
-        "antigravity" | "agy" | "orca" => (
-            MigrationSupport::Experimental,
-            targets
-                .antigravity_root
-                .join("<new-session-id>")
-                .to_string_lossy()
-                .into_owned(),
-            Some("Antigravity migration is experimental; pass allow_experimental=true to execute.".into()),
-        ),
-        "zcode" => {
-            let exists = Path::new(&targets.zcode_root).exists();
-            (
-                if exists {
-                    MigrationSupport::Experimental
-                } else {
-                    MigrationSupport::Unavailable
-                },
-                targets.zcode_root.to_string_lossy().into_owned(),
-                if exists {
-                    Some("ZCode format support is experimental.".into())
-                } else {
-                    Some("ZCode target directory does not exist.".into())
-                },
-            )
-        }
-        other => (
-            MigrationSupport::Unavailable,
-            String::new(),
-            Some(format!("unsupported target agent: {other}")),
-        ),
-    }
+    target_migration_support(targets, target, project, project_path)
 }
 
 fn tool_distill_project(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutcome {

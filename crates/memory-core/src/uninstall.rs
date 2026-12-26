@@ -65,23 +65,31 @@ pub struct UninstallReport {
 /// and database size without modifying anything.
 pub fn inspect_uninstall_plan(home: &MemoryHome, paths: &HomePaths) -> Result<UninstallPlan> {
     let mut agents = Vec::new();
-    for &(id, display, hook_supported) in KNOWN_AGENTS {
-        let mcp_cfg = paths.mcp_config_path(id)?;
-        let mcp_config_path = if mcp_cfg.exists() && has_mcp_config(&mcp_cfg, id) {
-            Some(mcp_cfg.to_string_lossy().into_owned())
+    for spec in KNOWN_AGENTS {
+        let mcp_config_path = if spec.mcp_supported {
+            let mcp_cfg = paths.mcp_config_path(spec.id)?;
+            if mcp_cfg.exists() && has_mcp_config(&mcp_cfg, spec.id) {
+                Some(mcp_cfg.to_string_lossy().into_owned())
+            } else {
+                None
+            }
         } else {
             None
         };
 
-        let skill_cfg = paths.skill_target_path(id)?;
-        let skill_path = if skill_cfg.exists() {
-            Some(skill_cfg.to_string_lossy().into_owned())
+        let skill_path = if spec.skill_supported {
+            let skill_cfg = paths.skill_target_path(spec.id)?;
+            if skill_cfg.exists() {
+                Some(skill_cfg.to_string_lossy().into_owned())
+            } else {
+                None
+            }
         } else {
             None
         };
 
-        let hook_config_path = if hook_supported {
-            let hook_cfg = paths.hook_config_path(id)?;
+        let hook_config_path = if spec.hook_supported {
+            let hook_cfg = paths.hook_config_path(spec.id)?;
             if hook_cfg.exists() && has_managed_hooks(&hook_cfg) {
                 Some(hook_cfg.to_string_lossy().into_owned())
             } else {
@@ -93,8 +101,8 @@ pub fn inspect_uninstall_plan(home: &MemoryHome, paths: &HomePaths) -> Result<Un
 
         if mcp_config_path.is_some() || skill_path.is_some() || hook_config_path.is_some() {
             agents.push(UninstallAgentItem {
-                agent: id.to_string(),
-                display_name: display.to_string(),
+                agent: spec.id.to_string(),
+                display_name: spec.display.to_string(),
                 mcp_config_path,
                 skill_path,
                 hook_config_path,

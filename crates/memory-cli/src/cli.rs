@@ -516,7 +516,8 @@ pub fn build_cli() -> Command {
                         .about("Extract keywords from user prompt and emit compact project-scoped recall hits"),
                 )
                 .subcommand(Command::new("stop").about("Run quiet incremental sync on session stop"))
-                .subcommand(Command::new("compact").about("Emit compact L0 + active handoff reminder on compaction")),
+                .subcommand(Command::new("compact").about("Emit compact L0 + active handoff reminder on compaction"))
+                .subcommand(Command::new("trae-capture").about("Capture redacted Trae CN UserPromptSubmit/Stop hook event")),
         )
         .subcommand(
             Command::new("install-hooks")

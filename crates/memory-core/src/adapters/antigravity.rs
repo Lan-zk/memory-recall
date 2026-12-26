@@ -271,78 +271,92 @@ pub(crate) fn load_conversation_summaries(
 }
 
 /// Sync Antigravity/Orca transcripts from
-/// `<antigravity_sessions_dir>/**/brain/*/.system_generated/logs/transcript.jsonl`.
-/// Parses `USER_INPUT` (stripping `<USER_REQUEST>` wrapper), `PLANNER_RESPONSE` + tool summaries,
-/// and `CHECKPOINT`. Skips noisy `GENERIC` and `SYSTEM_MESSAGE` entries.
+/// `<antigravity_sessions_dir>/**/brain/*/.system_generated/logs/transcript.jsonl`
+/// (falling back to `transcript_full.jsonl` when `transcript.jsonl` is absent).
 pub fn sync_antigravity(db: &MemoryDb, sessions_dir: &Path) -> Result<AdapterSyncStats> {
+    sync_antigravity_dirs(db, &[sessions_dir])
+}
+
+/// Sync Antigravity transcripts across multiple root directories (Orca + standalone IDE/CLI).
+pub fn sync_antigravity_dirs(db: &MemoryDb, dirs: &[&Path]) -> Result<AdapterSyncStats> {
     let mut stats = AdapterSyncStats {
         source: "antigravity".to_string(),
         ..Default::default()
     };
-    if !sessions_dir.exists() {
-        return Ok(stats);
-    }
-
     let mut summary_cache: HashMap<PathBuf, HashMap<String, ConversationSummaryMeta>> =
         HashMap::new();
 
-    for entry in WalkDir::new(sessions_dir)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(|e| e.ok())
-    {
-        let path = entry.path();
-        if !path.is_file() {
+    for sessions_dir in dirs {
+        if !sessions_dir.exists() {
             continue;
         }
-        let path_str = path.to_string_lossy();
-        if !path_str.ends_with(".system_generated/logs/transcript.jsonl")
-            && !path_str.ends_with(".system_generated\\logs\\transcript.jsonl")
+        for entry in WalkDir::new(sessions_dir)
+            .follow_links(false)
+            .into_iter()
+            .filter_map(|e| e.ok())
         {
-            continue;
-        }
-        stats.files_scanned += 1;
-        let Some((mtime, size)) = file_mtime_and_size(path) else {
-            continue;
-        };
-        let source_key = format!("antigravity:{}", path.display());
-        if should_skip_file(db, &source_key, mtime, size).is_some() {
-            stats.files_skipped += 1;
-            continue;
-        }
-
-        let conv_id = path
-            .ancestors()
-            .nth(3)
-            .and_then(|p| p.file_name())
-            .and_then(|s| s.to_str())
-            .unwrap_or("agy-session");
-
-        let summary_meta = sibling_summary_db_path(path).and_then(|db_path| {
-            if !summary_cache.contains_key(&db_path) {
-                match load_conversation_summaries(&db_path) {
-                    Ok(rows) => {
-                        summary_cache.insert(db_path.clone(), rows);
-                    }
-                    Err(msg) => {
-                        stats.warnings.push(msg);
-                        summary_cache.insert(db_path.clone(), HashMap::new());
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let path_str = path.to_string_lossy();
+            let is_compact = path_str.ends_with(".system_generated/logs/transcript.jsonl")
+                || path_str.ends_with(".system_generated\\logs\\transcript.jsonl");
+            let is_full = path_str.ends_with(".system_generated/logs/transcript_full.jsonl")
+                || path_str.ends_with(".system_generated\\logs\\transcript_full.jsonl");
+            if !is_compact && !is_full {
+                continue;
+            }
+            if is_full {
+                if let Some(parent) = path.parent() {
+                    if parent.join("transcript.jsonl").is_file() {
+                        continue;
                     }
                 }
             }
-            summary_cache
-                .get(&db_path)
-                .and_then(|rows| rows.get(conv_id))
-                .cloned()
-        });
-
-        match parse_antigravity_file(path, summary_meta.as_ref()) {
-            Ok(events) => {
-                apply_batch_stats(db, &events, &mut stats)?;
-                save_file_watermark(db, &source_key, "antigravity", path, mtime, size, size, 0)?;
+            stats.files_scanned += 1;
+            let Some((mtime, size)) = file_mtime_and_size(path) else {
+                continue;
+            };
+            let source_key = format!("antigravity:{}", path.display());
+            if should_skip_file(db, &source_key, mtime, size).is_some() {
+                stats.files_skipped += 1;
+                continue;
             }
-            Err(e) => {
-                stats.warnings.push(format!("{}: {e}", path.display()));
+
+            let conv_id = path
+                .ancestors()
+                .nth(3)
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("agy-session");
+
+            let summary_meta = sibling_summary_db_path(path).and_then(|db_path| {
+                if !summary_cache.contains_key(&db_path) {
+                    match load_conversation_summaries(&db_path) {
+                        Ok(rows) => {
+                            summary_cache.insert(db_path.clone(), rows);
+                        }
+                        Err(msg) => {
+                            stats.warnings.push(msg);
+                            summary_cache.insert(db_path.clone(), HashMap::new());
+                        }
+                    }
+                }
+                summary_cache
+                    .get(&db_path)
+                    .and_then(|rows| rows.get(conv_id))
+                    .cloned()
+            });
+
+            match parse_antigravity_file(path, summary_meta.as_ref()) {
+                Ok(events) => {
+                    apply_batch_stats(db, &events, &mut stats)?;
+                    save_file_watermark(db, &source_key, "antigravity", path, mtime, size, size, 0)?;
+                }
+                Err(e) => {
+                    stats.warnings.push(format!("{}: {e}", path.display()));
+                }
             }
         }
     }

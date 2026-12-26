@@ -27,13 +27,22 @@ use crate::theme::{
 };
 use crate::views::route_canvas;
 
-const AGENT_ORDER: [&str; 6] = [
+const ALL_OVERVIEW_AGENTS: [&str; 15] = [
     "claude",
     "codex",
     "zcode",
     "opencode",
     "antigravity",
     "dsh",
+    "cursor",
+    "gemini_cli",
+    "workbuddy",
+    "trae_cn",
+    "hermes",
+    "pi",
+    "omp",
+    "qwen_work",
+    "grok_bot",
 ];
 
 #[derive(Clone)]
@@ -413,7 +422,7 @@ fn render_agent_bar_card(
             if calls <= 0 {
                 return None;
             }
-            let idx = AGENT_ORDER
+            let idx = ALL_OVERVIEW_AGENTS
                 .iter()
                 .position(|a| *a == u.agent.as_str())
                 .unwrap_or(5);
@@ -831,16 +840,39 @@ fn render_compact_agent_matrix(
     wired_cnt: usize,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
+    let mut display_agents: Vec<&str> = ALL_OVERVIEW_AGENTS
+        .iter()
+        .copied()
+        .filter(|id| {
+            app.snapshot
+                .connect_agents
+                .iter()
+                .any(|a| a.agent == *id && a.detected)
+                || app
+                    .snapshot
+                    .sources
+                    .iter()
+                    .any(|s| s.source == *id && s.session_count > 0)
+        })
+        .collect();
+    if display_agents.is_empty() {
+        display_agents.extend_from_slice(&ALL_OVERVIEW_AGENTS[..6]);
+    }
     let mut rows = v_flex().w_full();
-    for (idx, agent_id) in AGENT_ORDER.iter().enumerate() {
+    for (idx, agent_id) in display_agents.iter().enumerate() {
         let st = app.snapshot.connect_agents.iter().find(|a| a.agent == *agent_id);
         let detected = st.map(|s| s.detected).unwrap_or(false);
+        let mcp_supported = st.map(|s| s.mcp_supported).unwrap_or(true);
+        let hook_supported = st.map(|s| s.hook_supported).unwrap_or(false);
+        let capture_only = detected && !mcp_supported && !hook_supported;
         let mcp = st.map(|s| s.mcp_configured).unwrap_or(false);
         let hook = st.map(|s| s.hook_enabled).unwrap_or(false);
         let skill = st.map(|s| s.skill_installed).unwrap_or(false);
         let wired = detected && (mcp || hook || skill);
         let dot_col = if wired {
             pal().ok_dot
+        } else if capture_only {
+            pal().teal
         } else if detected {
             pal().star_gold
         } else {
@@ -849,7 +881,10 @@ fn render_compact_agent_matrix(
 
         let mut tags = h_flex().flex_1().min_w_0().items_center().gap(px(4.)).flex_wrap();
         if hook {
-            tags = tags.child(pill("L0 注入", PillTone::Teal));
+            tags = tags.child(pill(
+                if *agent_id == "trae_cn" { "Hook 采集" } else { "L0 注入" },
+                PillTone::Teal,
+            ));
         }
         if mcp {
             tags = tags.child(pill("MCP", PillTone::Ok));
@@ -857,7 +892,9 @@ fn render_compact_agent_matrix(
         if skill {
             tags = tags.child(pill("Skill", PillTone::Neutral));
         }
-        if !wired && detected {
+        if capture_only {
+            tags = tags.child(pill("仅采集", PillTone::Neutral));
+        } else if !wired && detected {
             tags = tags.child(
                 div()
                     .text_size(px(FONT_CAPTION))
@@ -879,6 +916,13 @@ fn render_compact_agent_matrix(
                 .text_color(rgb(pal().ink_muted))
                 .flex_shrink_0()
                 .child("已生效")
+                .into_any_element()
+        } else if capture_only {
+            div()
+                .text_size(px(FONT_CAPTION))
+                .text_color(rgb(pal().ink_muted))
+                .flex_shrink_0()
+                .child("采集就绪")
                 .into_any_element()
         } else if detected {
             let target = (*agent_id).to_string();

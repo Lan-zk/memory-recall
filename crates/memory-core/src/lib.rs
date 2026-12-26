@@ -92,7 +92,7 @@ pub use tokenizer::{build_fts_query, build_fts_query_any, tokenize_for_fts};
 pub use transfer::{
     build_handoff_draft, delete_handoff, format_terminal_launch_command, launch_resume_in_terminal,
     list_handoffs, migrate_session_native, migrate_session_native_with_options, save_handoff,
-    set_handoff_active_next, TargetRoots,
+    set_handoff_active_next, target_migration_support, TargetRoots,
 };
 pub use uninstall::{
     execute_uninstall, inspect_uninstall_plan, UninstallAgentItem, UninstallOptions, UninstallPlan,

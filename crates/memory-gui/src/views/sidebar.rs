@@ -241,58 +241,83 @@ pub fn render_sidebar(
         }),
     ));
 
-    let source_order = ["codex", "claude", "opencode", "antigravity", "dsh", "zcode"];
-    let active_sources_cnt = source_order
+    let canonical_order = [
+        "codex",
+        "claude",
+        "cursor",
+        "gemini_cli",
+        "workbuddy",
+        "opencode",
+        "antigravity",
+        "dsh",
+        "zcode",
+        "hermes",
+        "pi",
+        "omp",
+        "qwen_work",
+        "trae_cn",
+        "grok_bot",
+    ];
+    let mut visible_sources: Vec<(&str, i64, bool, usize)> = canonical_order
         .iter()
-        .filter(|src_id| {
-            app.snapshot
+        .enumerate()
+        .filter_map(|(rank, &src_id)| {
+            let detected = app
+                .snapshot
                 .connect_agents
                 .iter()
-                .any(|a| a.agent == **src_id && a.detected)
-                || app
-                    .snapshot
-                    .sources
-                    .iter()
-                    .any(|s| s.source == **src_id && s.session_count > 0)
+                .find(|a| a.agent == src_id)
+                .map(|a| a.detected)
+                .unwrap_or(false);
+            let sess_cnt = app
+                .snapshot
+                .sources
+                .iter()
+                .find(|s| s.source == src_id)
+                .map(|s| s.session_count)
+                .unwrap_or(0);
+            let is_filtered = app.conv_source_filter.as_deref() == Some(src_id);
+            let has_data = detected || sess_cnt > 0;
+            (has_data || is_filtered).then_some((src_id, sess_cnt, has_data, rank))
         })
-        .count();
+        .collect();
+    visible_sources.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.3.cmp(&b.3)));
+    let active_sources_cnt = visible_sources.len();
+
     let mut source_rows = v_flex().gap(px(1.));
-    for src_id in source_order {
-        let detected = app
-            .snapshot
-            .connect_agents
-            .iter()
-            .find(|a| a.agent == src_id)
-            .map(|a| a.detected)
-            .unwrap_or(false);
-        let sess_cnt = app
-            .snapshot
-            .sources
-            .iter()
-            .find(|s| s.source == src_id)
-            .map(|s| s.session_count)
-            .unwrap_or(0);
-        let has_data = detected || sess_cnt > 0;
-        let active = app.active_view == ActiveView::Conversations
-            && app.conv_source_filter.as_deref() == Some(src_id);
-        let sid = src_id.to_string();
-        let trailing_label = if has_data {
-            sess_cnt.to_string()
-        } else {
-            "未检".to_string()
-        };
+    if visible_sources.is_empty() {
         source_rows = source_rows.child(nav_row(
-            SharedString::from(format!("sb-src-{src_id}")),
-            active,
-            !has_data,
-            status_dot(if has_data { pal().ok_dot } else { pal().dot_idle }).into_any_element(),
-            agent_short_name(src_id),
+            "sb-src-empty",
             false,
-            Some(quiet_count(trailing_label, !has_data)),
-            cx.listener(move |this, _, _, cx| {
-                this.toggle_source_filter(sid.clone(), cx);
+            false,
+            status_dot(pal().dot_idle).into_any_element(),
+            "暂未检出本地来源",
+            false,
+            None,
+            cx.listener(|this, _, _, cx| {
+                this.settings_tab = SettingsTab::Sources;
+                this.set_view(ActiveView::Settings);
+                cx.notify();
             }),
         ));
+    } else {
+        for (src_id, sess_cnt, has_data, _) in visible_sources {
+            let active = app.active_view == ActiveView::Conversations
+                && app.conv_source_filter.as_deref() == Some(src_id);
+            let sid = src_id.to_string();
+            source_rows = source_rows.child(nav_row(
+                SharedString::from(format!("sb-src-{src_id}")),
+                active,
+                false,
+                status_dot(if has_data { pal().ok_dot } else { pal().dot_idle }).into_any_element(),
+                agent_short_name(src_id),
+                false,
+                Some(quiet_count(sess_cnt.to_string(), sess_cnt == 0)),
+                cx.listener(move |this, _, _, cx| {
+                    this.toggle_source_filter(sid.clone(), cx);
+                }),
+            ));
+        }
     }
 
     let sources_open = app.sidebar_sources_open;
@@ -336,7 +361,7 @@ pub fn render_sidebar(
                         .child("本地来源"),
                 ),
         )
-        .child(quiet_count(format!("{active_sources_cnt}/6"), false));
+        .child(quiet_count(format!("{active_sources_cnt} 活跃"), active_sources_cnt == 0));
 
     let projects_header = div()
         .id("sb-toggle-projects")
