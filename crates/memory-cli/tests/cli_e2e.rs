@@ -90,7 +90,7 @@ fn cli_end_to_end_isolated_home() {
         mrecall_cmd(&fake_home, &mem_home).args(["--project", "demo-app", "search", "中文搜索"]),
     );
     assert_eq!(hits.as_array().unwrap().len(), 1);
-    assert_eq!(hits[0]["session_id"], "s1");
+    assert_eq!(hits[0]["session_id"], "generic:s1");
 
     // 4. overview & describe
     let ov = run_json(mrecall_cmd(&fake_home, &mem_home).arg("overview"));
@@ -102,9 +102,13 @@ fn cli_end_to_end_isolated_home() {
     let sessions = run_json(mrecall_cmd(&fake_home, &mem_home).args(["session", "list"]));
     assert_eq!(sessions.as_array().unwrap().len(), 3);
     let detail =
-        run_json(mrecall_cmd(&fake_home, &mem_home).args(["session", "s1", "--star", "--tags", "rust,fts"]));
+        run_json(mrecall_cmd(&fake_home, &mem_home).args(["session", "generic:s1", "--star", "--tags", "rust,fts"]));
     assert_eq!(detail["detail"]["session"]["is_starred"], true);
     assert_eq!(detail["detail"]["session"]["tags"][0], "rust");
+    assert!(!detail["detail"]["events"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("sk-secret1234567890abcdef"));
 
     // 6. sql read & write rejection
     let sql_ok = run_json(
@@ -204,7 +208,7 @@ fn cli_end_to_end_isolated_home() {
         "--target",
         "codex",
         "--sessions",
-        "s1",
+        "generic:s1",
         "--next-steps",
         "Implement pagination tests",
         "--save",
@@ -236,10 +240,10 @@ fn cli_end_to_end_isolated_home() {
     assert!(ctx["active_handoff"].is_object());
     assert_eq!(ctx["l1_cards"].as_array().unwrap().len(), 1);
 
-    // 9. transfer dry-run redaction check (no files written)
-    let tr = run_json(mrecall_cmd(&fake_home, &mem_home).args(["transfer", "s1", "--to", "claude"]));
+    // 9. transfer dry-run redaction check (already redacted at ingest; no files written)
+    let tr = run_json(mrecall_cmd(&fake_home, &mem_home).args(["transfer", "generic:s1", "--to", "claude"]));
     assert_eq!(tr["dry_run"], true);
-    assert!(tr["secrets_redacted"].as_u64().unwrap() >= 1);
+    assert_eq!(tr["secrets_redacted"], 0);
 
     // 10. connect detect / diff / apply / install-skill / hooks / test-mcp
     let agents = run_json(mrecall_cmd(&fake_home, &mem_home).args(["connect", "detect"]));
@@ -416,9 +420,9 @@ fn cli_parity_and_uninstall_e2e() {
 
     // search --since / --until / --sort time
     let hits_rel = run(&["--project", "parity-app", "search", "alphaword", "--sort", "relevance"]);
-    assert_eq!(hits_rel[0]["session_id"], "s-oct");
+    assert_eq!(hits_rel[0]["session_id"], "claude:s-oct");
     let hits_time = run(&["--project", "parity-app", "search", "alphaword", "--sort", "time"]);
-    assert_eq!(hits_time[0]["session_id"], "s-nov");
+    assert_eq!(hits_time[0]["session_id"], "claude:s-nov");
     let hits_range = run(&[
         "--project",
         "parity-app",
@@ -430,7 +434,7 @@ fn cli_parity_and_uninstall_e2e() {
         "2026-11-30",
     ]);
     assert_eq!(hits_range.as_array().unwrap().len(), 1);
-    assert_eq!(hits_range[0]["session_id"], "s-nov");
+    assert_eq!(hits_range[0]["session_id"], "claude:s-nov");
 
     // overview date filter + subagent filtering
     let ov_default = run(&["overview", "--since", "2026-11-01", "--until", "2026-11-30", "--source", "claude", "--limit", "10"]);
@@ -440,13 +444,13 @@ fn cli_parity_and_uninstall_e2e() {
         .iter()
         .map(|s| s["session_id"].as_str().unwrap())
         .collect();
-    assert_eq!(default_ids, vec!["s-nov"]);
+    assert_eq!(default_ids, vec!["claude:s-nov"]);
 
     let ov_sub = run(&["overview", "--since", "2026-11-01", "--until", "2026-11-30", "--include-subagents", "--limit", "10"]);
     assert_eq!(ov_sub["recent_sessions"].as_array().unwrap().len(), 3);
 
     // session --query --around 1
-    let detail = run(&["session", "s-nov", "--query", "分页报错", "--around", "1"]);
+    let detail = run(&["session", "claude:s-nov", "--query", "分页报错", "--around", "1"]);
     let events = detail["detail"]["events"].as_array().unwrap();
     assert_eq!(events.len(), 3);
     assert!(events[0]["content"].as_str().unwrap().contains("turn zero"));
@@ -532,7 +536,8 @@ fn cli_parity_and_uninstall_e2e() {
     assert_eq!(hook_res["hook"], "user-prompt-submit");
     assert_eq!(hook_res["project"], "parity-app");
     assert!(hook_res["hits"].as_array().unwrap().len() >= 1);
-    assert!(hook_res["reminder"].as_str().unwrap().contains("s-nov"));
+    assert!(hook_res["reminder"].as_str().unwrap().contains("claude:s-nov"));
+    assert!(hook_res["reminder"].as_str().unwrap().contains("verify against current code"));
     assert!(hook_res["reminder"].as_str().unwrap().contains("overview"));
 
     // Setup MCP (with unrelated server) + Skill + original session file for uninstall test
@@ -636,4 +641,246 @@ fn cli_organize_auto_dry_run_history_and_rollback() {
     assert_eq!(rb["restored_brief"], prev_text);
     let l0 = run(&["--project", "cli-auto-app", "memory", "l0-read"]);
     assert_eq!(l0["l0"]["body"], prev_text);
+}
+
+#[test]
+fn cli_hooks_trae_single_stdin_stop_fail_closed_session_start_and_recall_snr() {
+    let fake_home = TempDir::new().unwrap();
+    let mem_home = TempDir::new().unwrap();
+    let home_obj = memory_core::MemoryHome::from_path(mem_home.path());
+    home_obj.ensure_dirs().unwrap();
+
+    // 1. Trae CN single-stdin capture writes captured jsonl (not emptied by double stdin read)
+    let mut trae_child = mrecall_cmd(&fake_home, &mem_home)
+        .args(["hook", "trae-capture"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    trae_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(
+            json!({
+                "session_id": "trae-sess-1",
+                "hook_event_name": "UserPromptSubmit",
+                "prompt": "Capture test with secret sk-traesecret1234567890",
+                "cwd": "/work/wt-repo"
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+    let trae_out = trae_child.wait_with_output().unwrap();
+    assert!(
+        trae_out.status.success(),
+        "trae-capture failed: {}",
+        String::from_utf8_lossy(&trae_out.stderr)
+    );
+    let capture_dir = fake_home.path().join(".trae-cn/memory-recall");
+    let captured_files: Vec<_> = fs::read_dir(&capture_dir)
+        .expect("capture dir created")
+        .filter_map(|e| e.ok())
+        .collect();
+    assert_eq!(captured_files.len(), 1);
+    let captured_text = fs::read_to_string(captured_files[0].path()).unwrap();
+    assert!(captured_text.contains("Capture test with secret"));
+    assert!(!captured_text.contains("sk-traesecret1234567890"));
+
+    // 2. Stop hook fails closed on corrupt config file
+    fs::write(home_obj.config_path(), "{not valid json").unwrap();
+    let mut stop_child = mrecall_cmd(&fake_home, &mem_home)
+        .args(["--project", "myrepo", "hook", "stop"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    stop_child.stdin.as_mut().unwrap().write_all(b"{}").unwrap();
+    let stop_out = stop_child.wait_with_output().unwrap();
+    assert!(stop_out.status.success());
+    let stop_json: Value = serde_json::from_slice(&stop_out.stdout).unwrap();
+    assert_eq!(stop_json["paused"], true);
+    assert_eq!(stop_json["reason"], "config_load_error");
+    assert_eq!(stop_json["inserted"], 0);
+    let _ = fs::remove_file(home_obj.config_path());
+
+    // 3. session-start omits guardrail and L1 telemetry when project has no context
+    let mut empty_ss = mrecall_cmd(&fake_home, &mem_home)
+        .args(["--project", "empty-proj", "hook", "session-start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    empty_ss.stdin.as_mut().unwrap().write_all(b"{}").unwrap();
+    let empty_ss_out = empty_ss.wait_with_output().unwrap();
+    assert!(empty_ss_out.status.success());
+    let empty_ss_json: Value = serde_json::from_slice(&empty_ss_out.stdout).unwrap();
+    assert_eq!(empty_ss_json["summary"], "");
+    assert_eq!(empty_ss_json["tokens"], 0);
+    let db = memory_core::MemoryDb::open_home(&home_obj).unwrap();
+    let empty_stats = db.cache_telemetry_summary(Some("empty-proj"), 20).unwrap();
+    let empty_l1_hits = empty_stats
+        .tiers
+        .iter()
+        .find(|t| t.tier == "l1")
+        .map(|t| t.hits_7d)
+        .unwrap_or(0);
+    assert_eq!(empty_l1_hits, 0);
+
+    // 4. session-start with worktree path resolves canonical repo key, prepends guardrail,
+    // emits L1 compact titles, and records accurate L1 hit telemetry.
+    let worktree_arg = "/Users/dev/orca/workspaces/myrepo/feat-hardening";
+    memory_core::write_l0(&db, "myrepo", "Canonical brief for myrepo.", Some("claude")).unwrap();
+    memory_core::upsert_memory(
+        &db,
+        &memory_core::MemoryInput {
+            id: None,
+            scope: "project".into(),
+            project: "myrepo".into(),
+            tier: "l1".into(),
+            kind: "decision".into(),
+            title: "Use WAL SQLite backups".into(),
+            summary: "Use online backup API".into(),
+            body: "Always use backup_sqlite_file for SQLite databases.".into(),
+            status: Some("active".into()),
+            auto_load: true,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: Some("claude".into()),
+        },
+    )
+    .unwrap();
+    drop(db);
+
+    let mut ss_child = mrecall_cmd(&fake_home, &mem_home)
+        .args(["--project", worktree_arg, "hook", "session-start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    ss_child.stdin.as_mut().unwrap().write_all(b"{}").unwrap();
+    let ss_out = ss_child.wait_with_output().unwrap();
+    assert!(ss_out.status.success());
+    let ss_json: Value = serde_json::from_slice(&ss_out.stdout).unwrap();
+    assert_eq!(ss_json["project"], "myrepo");
+    let summary = ss_json["summary"].as_str().unwrap();
+    assert!(summary.starts_with(memory_core::MEMORY_GUARDRAIL_NOTICE));
+    assert!(summary.contains("Use WAL SQLite backups"));
+    assert_eq!(
+        ss_json["tokens"].as_u64().unwrap() as usize,
+        memory_core::estimate_tokens(summary)
+    );
+    let db = memory_core::MemoryDb::open_home(&home_obj).unwrap();
+    let stats = db.cache_telemetry_summary(Some("myrepo"), 20).unwrap();
+    let l1_tier = stats
+        .tiers
+        .iter()
+        .find(|t| t.tier == "l1")
+        .expect("l1 tier stats");
+    assert_eq!(l1_tier.hits_7d, 1);
+    assert_eq!(
+        l1_tier.tokens_served_7d as usize,
+        memory_core::estimate_tokens("Key memories: [decision] Use WAL SQLite backups")
+    );
+
+    // 5. user-prompt-submit recall SNR: filters subagent & tool-only sessions, deduplicates
+    // by session_id, drops old weak hits (>180 days), allows 0 hits cleanly, and redacts.
+    let now_epoch = memory_core::now_iso_and_epoch().1;
+    let old_epoch = now_epoch - (220 * 86_400);
+    let recent_epoch = now_epoch - (5 * 86_400);
+    let mk_ev = |uid: &str, sid: &str, title: &str, role: &str, content: &str, ep: i64| {
+        memory_core::NewEvent {
+            event_uid: uid.into(),
+            source: "claude".into(),
+            session_id: sid.into(),
+            project: "myrepo".into(),
+            project_path: "/work/myrepo".into(),
+            title: title.into(),
+            role: role.into(),
+            content: content.into(),
+            raw_tool_summary: String::new(),
+            ts: memory_core::normalize_timestamp(None, Some(ep)).0,
+            ts_epoch: ep,
+            origin_path: "/fake.jsonl".into(),
+            meta_json: "{}".into(),
+        }
+    };
+    db.insert_events_batch(&[
+        mk_ev("u1", "sess-good-1", "Retry Logic", "user", "cache_retry_bug event one", recent_epoch),
+        mk_ev("u2", "sess-good-1", "Retry Logic", "assistant", "cache_retry_bug event two", recent_epoch + 10),
+        mk_ev("u3", "sess-good-2", "Retry Notes", "user", "cache_retry_bug fallback", recent_epoch + 20),
+        mk_ev("u4", "sess-subagent", "Subagent", "user", "cache_retry_bug subagent noise", recent_epoch + 30),
+        mk_ev("u5", "sess-tool-only", "Tools", "tool", "cache_retry_bug tool output", recent_epoch + 40),
+        mk_ev("u6", "sess-old-weak", "Misc", "user", "auth old weak note", old_epoch),
+    ])
+    .unwrap();
+    db.conn()
+        .execute("UPDATE sessions SET is_subagent = 1 WHERE session_id = 'sess-subagent'", [])
+        .unwrap();
+    db.conn()
+        .execute("UPDATE sessions SET has_human_turns = 0 WHERE session_id = 'sess-tool-only'", [])
+        .unwrap();
+    // Inject raw unredacted secret directly into DB row to verify outbound hook redaction.
+    db.conn()
+        .execute(
+            "UPDATE events SET content = 'cache_retry_bug event one sk-rawdbsecret9876543210' WHERE event_uid = 'u1'",
+            [],
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "UPDATE sessions SET title = 'Retry Logic sk-titlesecret9876543210' WHERE session_id = 'sess-good-1'",
+            [],
+        )
+        .unwrap();
+    drop(db);
+
+    let mut recall_child = mrecall_cmd(&fake_home, &mem_home)
+        .args(["--project", "myrepo", "hook", "user-prompt-submit"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    recall_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(json!({ "prompt": "fix cache_retry_bug" }).to_string().as_bytes())
+        .unwrap();
+    let recall_out = recall_child.wait_with_output().unwrap();
+    assert!(recall_out.status.success());
+    let recall_json: Value = serde_json::from_slice(&recall_out.stdout).unwrap();
+    let hits = recall_json["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2, "expected 1 hit per eligible session: {hits:?}");
+    let hit_ids: Vec<&str> = hits
+        .iter()
+        .map(|h| h["session_id"].as_str().unwrap())
+        .collect();
+    assert!(hit_ids.contains(&"sess-good-1"));
+    assert!(hit_ids.contains(&"sess-good-2"));
+    assert!(!hit_ids.contains(&"sess-subagent"));
+    assert!(!hit_ids.contains(&"sess-tool-only"));
+    let reminder = recall_json["reminder"].as_str().unwrap();
+    assert!(reminder.contains("verify against current code"));
+    assert!(!reminder.contains("sk-rawdbsecret9876543210"));
+    assert!(!reminder.contains("sk-titlesecret9876543210"));
+
+    // Weak match older than 180 days returns 0 hits cleanly
+    let mut old_child = mrecall_cmd(&fake_home, &mem_home)
+        .args(["--project", "myrepo", "hook", "user-prompt-submit"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    old_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(json!({ "prompt": "auth" }).to_string().as_bytes())
+        .unwrap();
+    let old_out = old_child.wait_with_output().unwrap();
+    assert!(old_out.status.success());
+    let old_json: Value = serde_json::from_slice(&old_out.stdout).unwrap();
+    assert_eq!(old_json["hits"].as_array().unwrap().len(), 0);
 }

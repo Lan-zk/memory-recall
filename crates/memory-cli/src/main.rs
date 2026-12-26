@@ -1,7 +1,7 @@
 mod cli;
 mod output;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -14,21 +14,20 @@ use memory_core::adapters::generic::{import_generic_file, save_turn, sync_generi
 use memory_core::{
     adopt_native_memory, apply_mcp_patch, approve_memory, archive_memory, build_handoff_draft,
     delete_memory, describe_schema, detect_agents, detect_caller_agent_from_env,
-    discover_by_needle, distill_project_memories,
+    discover_by_needle, distill_project_memories, estimate_tokens,
     evaluate_auto_organize_candidates, execute_readonly_sql, execute_uninstall,
     get_daily_organize_usage, get_memory, get_project_context, inspect_uninstall_plan,
     install_skill, invalidate_memory, list_handoffs, list_hooks, list_memories,
     list_native_memories, list_organize_runs, migrate_session_native, normalize_caller_agent,
-    now_iso_and_epoch,
-    parse_date_bound, preview_mcp_patch, preview_organize_scope, project_name_from_path,
-    propose_memory, read_l0, redact_with_count, resolve_conflict, rollback_organize_run_brief,
-    run_agent_organize, run_auto_organize_tick, save_handoff, set_hook_enabled,
-    set_hook_enabled_with_options, sync_all, sync_native_memories, sync_project_markdown,
-    sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots, AutoOrganizeTickReport,
-    ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome,
-    MemoryInput, MemoryWatcher, MigrationRequest, NewCacheEvent, OrganizeRequest,
-    OrganizeWriteMode, SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind, TargetRoots,
-    UninstallOptions,
+    now_iso_and_epoch, parse_date_bound, preview_mcp_patch, preview_organize_scope,
+    propose_memory, read_l0, redact_secrets, redact_with_count, resolve_conflict,
+    resolve_project_key, rollback_organize_run_brief, run_agent_organize, run_auto_organize_tick,
+    save_handoff, set_hook_enabled, set_hook_enabled_with_options, sync_all, sync_native_memories,
+    sync_project_markdown, sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots,
+    AppConfig, AutoOrganizeTickReport, ConflictResolution, ConnectScope, HandoffDraftRequest,
+    HomePaths, MemoryDb, MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest, NewCacheEvent,
+    OrganizeRequest, OrganizeWriteMode, SaveHandoffRequest, SearchHit, SearchQuery, SessionFilter,
+    SourceKind, TargetRoots, UninstallOptions, MEMORY_GUARDRAIL_NOTICE,
 };
 use memory_mcp::{run_stdio, McpScope};
 use serde_json::{json, Value};
@@ -90,16 +89,10 @@ fn resolve_cli_caller(matches: &ArgMatches) -> String {
 
 fn resolve_project_name(raw: Option<&str>) -> String {
     if let Some(arg) = raw.map(str::trim).filter(|s| !s.is_empty()) {
-        let p = Path::new(arg);
-        if p.exists() {
-            if let Ok(canon) = std::fs::canonicalize(p) {
-                return project_name_from_path(&canon.to_string_lossy());
-            }
-        }
-        return project_name_from_path(arg);
+        return resolve_project_key(arg);
     }
     std::env::current_dir()
-        .map(|d| project_name_from_path(&d.to_string_lossy()))
+        .map(|d| resolve_project_key(&d.to_string_lossy()))
         .unwrap_or_else(|_| "general".to_string())
 }
 
@@ -244,7 +237,11 @@ fn parse_optional_date(opt: Option<&String>, flag: &str, end_of_day: bool) -> Re
 }
 
 fn is_subagent_session_id(session_id: &str) -> bool {
-    session_id.starts_with("sess_subagent_") || session_id.starts_with("agent-")
+    let bare = session_id
+        .split_once(':')
+        .map(|(_, rest)| rest)
+        .unwrap_or(session_id);
+    bare.starts_with("sess_subagent_") || bare.starts_with("agent-")
 }
 
 fn cmd_discover(sub: &ArgMatches, json_mode: bool) -> Result<()> {
@@ -495,7 +492,7 @@ fn cmd_overview(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Result<
         ..Default::default()
     })?;
     if !include_subagents {
-        recent.retain(|s| !is_subagent_session_id(&s.session_id));
+        recent.retain(|s| !s.is_subagent && !is_subagent_session_id(&s.session_id));
     }
     recent.truncate(limit);
     if json_mode {
@@ -1410,11 +1407,42 @@ fn locate_default_skill() -> Result<PathBuf> {
         .context("could not locate skills/memory-recall/SKILL.md; pass --skill <path>")
 }
 
-fn read_hook_stdin_json() -> Value {
-    let mut buf = String::new();
+fn read_hook_stdin_bytes() -> Vec<u8> {
+    let mut raw = Vec::new();
     // Never fail hook invocation on empty or malformed stdin.
-    let _ = io::stdin().read_to_string(&mut buf);
-    serde_json::from_str(buf.trim()).unwrap_or(Value::Null)
+    let _ = io::stdin().lock().read_to_end(&mut raw);
+    raw
+}
+
+fn is_strong_exact_match(term: &str, hit: &SearchHit) -> bool {
+    let t_lower = term.to_lowercase();
+    let in_title = hit.title.to_lowercase().contains(&t_lower);
+    let in_content = hit.content.to_lowercase().contains(&t_lower);
+    let char_len = term.chars().count();
+    let cjk_count = term.chars().filter(|c| memory_core::is_cjk(*c)).count();
+    let has_ident_sep = term.contains(['_', '-', '/', ':']);
+    (in_title && char_len >= 3)
+        || (in_content && char_len >= 6)
+        || (in_content && has_ident_sep && char_len >= 5)
+        || (in_content && cjk_count >= 4)
+}
+
+fn session_eligible_for_recall(
+    db: &MemoryDb,
+    cache: &mut HashMap<String, bool>,
+    session_id: &str,
+) -> bool {
+    if let Some(&ok) = cache.get(session_id) {
+        return ok;
+    }
+    let ok = db
+        .get_session_detail(session_id, 1)
+        .ok()
+        .flatten()
+        .map(|d| !d.session.is_subagent && d.session.has_human_turns)
+        .unwrap_or(false);
+    cache.insert(session_id.to_string(), ok);
+    ok
 }
 
 fn extract_prompt_terms(prompt: &str) -> Vec<String> {
@@ -1537,7 +1565,15 @@ fn looks_like_recap(prompt: &str) -> bool {
 }
 
 fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -> Result<()> {
-    let payload = read_hook_stdin_json();
+    let raw_bytes = read_hook_stdin_bytes();
+    if let Some(("trae-capture", _)) = sub.subcommand() {
+        let home_paths = HomePaths::default_local();
+        let capture_dir = home_paths.home_dir.join(".trae-cn/memory-recall");
+        let _ = memory_core::adapters::trae_cn::capture_trae_hook_event(&capture_dir, &raw_bytes)?;
+        return Ok(());
+    }
+    let clean_bytes = raw_bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&raw_bytes);
+    let payload: Value = serde_json::from_slice(clean_bytes).unwrap_or(Value::Null);
     let cwd_hint = payload
         .get("cwd")
         .or_else(|| payload.get("workspace"))
@@ -1583,14 +1619,65 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
 
     match sub.subcommand() {
         Some(("session-start", _)) => {
+            const SESSION_START_BUDGET: usize = 2000;
             let start = Instant::now();
-            let ctx = get_project_context(&db, &project, 2000)?;
+            let ctx = get_project_context(&db, &project, SESSION_START_BUDGET)?;
             let elapsed = start.elapsed().as_millis() as i64;
-            let l0_hit = ctx.l0_summary.is_some();
-            let l0_tok = ctx
+
+            let l0_line = ctx
                 .l0_summary
                 .as_ref()
-                .map(|m| m.token_estimate)
+                .map(|l0| format!("Project brief ({project}): {}", redact_secrets(&l0.summary)));
+            let ho_line = ctx
+                .active_handoff
+                .as_ref()
+                .map(|ho| format!("Active handoff: {}", redact_secrets(&ho.title)));
+            let status_line = (ctx.pending_count > 0 || ctx.conflict_count > 0).then(|| {
+                format!(
+                    "Pending proposals: {}, conflicts: {}",
+                    ctx.pending_count, ctx.conflict_count
+                )
+            });
+
+            let assemble_summary = |l1_items: &[String]| -> String {
+                let has_context =
+                    l0_line.is_some() || ho_line.is_some() || !l1_items.is_empty();
+                let mut lines = Vec::new();
+                if has_context {
+                    lines.push(MEMORY_GUARDRAIL_NOTICE.to_string());
+                }
+                if let Some(ref line) = l0_line {
+                    lines.push(line.clone());
+                }
+                if let Some(ref line) = ho_line {
+                    lines.push(line.clone());
+                }
+                if !l1_items.is_empty() {
+                    lines.push(format!("Key memories: {}", l1_items.join("; ")));
+                }
+                if let Some(ref line) = status_line {
+                    lines.push(line.clone());
+                }
+                lines.join("\n")
+            };
+
+            let mut emitted_l1_items: Vec<String> = Vec::new();
+            for card in &ctx.l1_cards {
+                let item = format!("[{}] {}", card.kind, redact_secrets(&card.title));
+                emitted_l1_items.push(item);
+                let candidate = assemble_summary(&emitted_l1_items);
+                if estimate_tokens(&candidate) > SESSION_START_BUDGET {
+                    emitted_l1_items.pop();
+                    break;
+                }
+            }
+
+            let summary = assemble_summary(&emitted_l1_items);
+            let total_tokens_served = estimate_tokens(&summary);
+            let l0_hit = l0_line.is_some();
+            let l0_tokens_served = l0_line
+                .as_deref()
+                .map(|s| estimate_tokens(s) as i64)
                 .unwrap_or(0);
             let _ = db.record_cache_event(&NewCacheEvent {
                 tier: "l0".into(),
@@ -1603,14 +1690,21 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 action: "hook:session-start".into(),
                 hit: l0_hit,
                 items_returned: i64::from(l0_hit),
-                tokens_served: l0_tok,
+                tokens_served: l0_tokens_served,
                 latency_ms: elapsed,
                 detail: if l0_hit { "brief injected" } else { "no brief" }.into(),
             });
-            if !ctx.l1_cards.is_empty() || ctx.active_handoff.is_some() {
-                let l1_items =
-                    (ctx.l1_cards.len() + usize::from(ctx.active_handoff.is_some())) as i64;
-                let l1_tok = (ctx.total_tokens as i64 - l0_tok).max(0);
+
+            let l1_emitted_items = emitted_l1_items.len() + usize::from(ho_line.is_some());
+            if l1_emitted_items > 0 {
+                let mut l1_parts = Vec::new();
+                if let Some(ref line) = ho_line {
+                    l1_parts.push(line.clone());
+                }
+                if !emitted_l1_items.is_empty() {
+                    l1_parts.push(format!("Key memories: {}", emitted_l1_items.join("; ")));
+                }
+                let l1_tokens_served = estimate_tokens(&l1_parts.join("\n")) as i64;
                 let _ = db.record_cache_event(&NewCacheEvent {
                     tier: "l1".into(),
                     channel: "hook".into(),
@@ -1621,40 +1715,34 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                     operation: "read".into(),
                     action: "hook:session-start".into(),
                     hit: true,
-                    items_returned: l1_items,
-                    tokens_served: l1_tok,
+                    items_returned: l1_emitted_items as i64,
+                    tokens_served: l1_tokens_served,
                     latency_ms: elapsed,
                     detail: format!(
                         "cards={} handoff={}",
-                        ctx.l1_cards.len(),
-                        ctx.active_handoff.is_some()
+                        emitted_l1_items.len(),
+                        ho_line.is_some()
                     ),
                 });
-            }
-            let mut summary = String::new();
-            if let Some(ref l0) = ctx.l0_summary {
-                summary.push_str(&format!("Project brief ({project}): {}\n", l0.summary));
-            }
-            if let Some(ref ho) = ctx.active_handoff {
-                summary.push_str(&format!("Active handoff: {}\n", ho.title));
-            }
-            if ctx.pending_count > 0 || ctx.conflict_count > 0 {
-                summary.push_str(&format!(
-                    "Pending proposals: {}, conflicts: {}\n",
-                    ctx.pending_count, ctx.conflict_count
-                ));
             }
             output::print_json(&json!({
                 "hook": "session-start",
                 "project": project,
-                "tokens": ctx.total_tokens,
-                "summary": summary.trim(),
-                "has_active_handoff": ctx.active_handoff.is_some(),
+                "tokens": total_tokens_served,
+                "summary": summary,
+                "has_active_handoff": ho_line.is_some(),
                 "pending_count": ctx.pending_count,
                 "conflict_count": ctx.conflict_count,
             }))?;
         }
         Some(("user-prompt-submit", _)) => {
+            const RECALL_MAX_AGE_SECS: i64 = 180 * 86_400;
+            struct RecallCandidate {
+                matched_terms: HashSet<usize>,
+                has_strong_exact: bool,
+                best_hit: SearchHit,
+            }
+
             let start = Instant::now();
             let prompt = payload
                 .get("prompt")
@@ -1664,37 +1752,95 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 .and_then(Value::as_str)
                 .unwrap_or("");
             let terms = extract_prompt_terms(prompt);
-            let mut hits = Vec::new();
-            let mut seen_events = HashSet::new();
-            for term in &terms {
-                if hits.len() >= 3 {
-                    break;
-                }
+            let (_, now_epoch) = now_iso_and_epoch();
+            let mut eligible_cache: HashMap<String, bool> = HashMap::new();
+            let mut by_session: HashMap<String, RecallCandidate> = HashMap::new();
+
+            for (term_idx, term) in terms.iter().enumerate() {
+                let term_lower = term.to_lowercase();
                 let found = db
                     .search_events(&SearchQuery {
                         text: term.clone(),
                         project: Some(project.clone()),
                         include_private: false,
-                        limit: Some(3),
+                        limit: Some(12),
                         ..Default::default()
                     })
                     .unwrap_or_default();
                 for h in found {
-                    if seen_events.insert(h.event_id) {
-                        hits.push(json!({
-                            "session_id": h.session_id,
-                            "source": h.source,
-                            "title": h.title,
-                            "role": h.role,
-                            "snippet": h.snippet,
-                            "ts": h.ts,
-                        }));
-                        if hits.len() >= 3 {
-                            break;
-                        }
+                    if !session_eligible_for_recall(&db, &mut eligible_cache, &h.session_id) {
+                        continue;
+                    }
+                    let exact_verbatim = h.title.to_lowercase().contains(&term_lower)
+                        || h.content.to_lowercase().contains(&term_lower);
+                    let strong = is_strong_exact_match(term, &h);
+                    if !exact_verbatim && terms.len() == 1 {
+                        continue;
+                    }
+                    let entry = by_session
+                        .entry(h.session_id.clone())
+                        .or_insert_with(|| RecallCandidate {
+                            matched_terms: HashSet::new(),
+                            has_strong_exact: false,
+                            best_hit: h.clone(),
+                        });
+                    entry.matched_terms.insert(term_idx);
+                    entry.has_strong_exact |= strong;
+                    let better_score = h.score.total_cmp(&entry.best_hit.score).is_gt();
+                    let tie_newer = h.score.total_cmp(&entry.best_hit.score).is_eq()
+                        && h.ts_epoch > entry.best_hit.ts_epoch;
+                    if better_score || tie_newer {
+                        entry.best_hit = h;
                     }
                 }
             }
+
+            let mut ranked: Vec<RecallCandidate> = by_session
+                .into_values()
+                .filter(|c| {
+                    let age = now_epoch.saturating_sub(c.best_hit.ts_epoch);
+                    if age > RECALL_MAX_AGE_SECS && !c.has_strong_exact {
+                        return false;
+                    }
+                    if terms.len() >= 2 && c.matched_terms.len() < 2 && !c.has_strong_exact {
+                        let any_exact = terms.iter().any(|t| {
+                            let tl = t.to_lowercase();
+                            c.best_hit.title.to_lowercase().contains(&tl)
+                                || c.best_hit.content.to_lowercase().contains(&tl)
+                        });
+                        if !any_exact {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .collect();
+
+            ranked.sort_by(|a, b| {
+                b.matched_terms
+                    .len()
+                    .cmp(&a.matched_terms.len())
+                    .then_with(|| b.has_strong_exact.cmp(&a.has_strong_exact))
+                    .then_with(|| b.best_hit.score.total_cmp(&a.best_hit.score))
+                    .then_with(|| b.best_hit.ts_epoch.cmp(&a.best_hit.ts_epoch))
+            });
+            ranked.truncate(3);
+
+            let hits: Vec<Value> = ranked
+                .into_iter()
+                .map(|c| {
+                    let h = c.best_hit;
+                    json!({
+                        "session_id": h.session_id,
+                        "source": h.source,
+                        "title": redact_secrets(&h.title),
+                        "role": h.role,
+                        "snippet": redact_secrets(&h.snippet),
+                        "ts": h.ts,
+                    })
+                })
+                .collect();
+
             let elapsed = start.elapsed().as_millis() as i64;
             let _ = db.record_cache_event(&NewCacheEvent {
                 tier: "l2".into(),
@@ -1726,7 +1872,7 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                     })
                     .collect();
                 reminder_parts.push(format!(
-                    "[memory-recall] Related history:\n{}",
+                    "[memory-recall] Related history (verify against current code — hints may be stale):\n{}",
                     lines.join("\n")
                 ));
             }
@@ -1745,22 +1891,36 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
             }))?;
         }
         Some(("stop", _)) => {
-            let cfg = home.load_config().unwrap_or_default();
+            let cfg = match home.load_config() {
+                Ok(c) => c,
+                Err(_) if home.config_path().exists() => {
+                    output::print_json(&json!({
+                        "hook": "stop",
+                        "project": project,
+                        "paused": true,
+                        "reason": "config_load_error",
+                        "inserted": 0,
+                    }))?;
+                    return Ok(());
+                }
+                Err(_) => AppConfig::default(),
+            };
+            if cfg.privacy_paused {
+                output::print_json(&json!({
+                    "hook": "stop",
+                    "project": project,
+                    "paused": true,
+                    "inserted": 0,
+                }))?;
+                return Ok(());
+            }
             let report = sync_all(&db, &AdapterRoots::default_local(), &cfg).ok();
             output::print_json(&json!({
                 "hook": "stop",
                 "project": project,
-                "paused": cfg.privacy_paused,
+                "paused": false,
                 "inserted": report.as_ref().map(|r| r.total_inserted).unwrap_or(0),
             }))?;
-        }
-        Some(("trae-capture", _)) => {
-            use std::io::Read;
-            let mut raw = Vec::new();
-            std::io::stdin().lock().read_to_end(&mut raw)?;
-            let home_paths = HomePaths::default_local();
-            let capture_dir = home_paths.home_dir.join(".trae-cn/memory-recall");
-            let _ = memory_core::adapters::trae_cn::capture_trae_hook_event(&capture_dir, &raw)?;
         }
         Some(("compact", _)) => {
             let start = Instant::now();

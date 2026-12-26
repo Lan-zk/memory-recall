@@ -1,3 +1,5 @@
+use std::path::{Component, Path, PathBuf};
+
 use memory_core::{
     adopt_native_memory, build_handoff_draft, describe_schema, distill_project_memories,
     execute_readonly_sql, get_memory, get_native_memory, get_project_context, invalidate_memory,
@@ -52,7 +54,7 @@ pub fn list_tools_json(scope: &McpScope) -> Value {
             },
             {
                 "name": "memory_sql_query",
-                "description": "只读 SQLite 查询（禁止写入、多语句、ATTACH/PRAGMA，强制行数上限）/ Execute a read-only SELECT/WITH/EXPLAIN SQL query against memory.db with strict guards and row limits.",
+                "description": "只读 SQLite 查询（仅全库 Archive 模式可用；ProjectScoped 模式禁用，禁止写入、多语句、ATTACH/PRAGMA，强制行数上限）/ Execute a read-only SELECT/WITH/EXPLAIN SQL query against memory.db with strict guards and row limits (archive mode only; disabled in project-scoped mode).",
                 "inputSchema": {
                     "type": "object",
                     "required": ["sql"],
@@ -388,10 +390,10 @@ fn opt_i64_vec(args: &Value, key: &str) -> Vec<i64> {
 /// Resolve optional project parameter while enforcing `McpScope::Project`.
 fn resolve_optional_project(scope: &McpScope, arg: Option<&str>) -> Result<Option<String>, String> {
     match scope {
-        McpScope::Archive => Ok(arg.map(memory_core::project_name_from_path)),
+        McpScope::Archive => Ok(arg.map(memory_core::resolve_project_key)),
         McpScope::Project(pinned) => {
             if let Some(req) = arg {
-                let normalized = memory_core::project_name_from_path(req);
+                let normalized = memory_core::resolve_project_key(req);
                 if normalized != *pinned {
                     return Err(format!(
                         "project-scoped MCP server is pinned to `{pinned}`; cannot access `{normalized}`"
@@ -401,6 +403,77 @@ fn resolve_optional_project(scope: &McpScope, arg: Option<&str>) -> Result<Optio
             Ok(Some(pinned.clone()))
         }
     }
+}
+
+fn resolve_path_preserving_tail(raw: &Path) -> Result<PathBuf, String> {
+    if raw
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("write_repo_file must not contain `..` path traversal".to_string());
+    }
+    let abs = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("failed to resolve current directory: {e}"))?
+            .join(raw)
+    };
+    let mut existing = abs.as_path();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    while !existing.exists() {
+        if let Some(name) = existing.file_name() {
+            tail.push(name.to_os_string());
+        }
+        match existing.parent() {
+            Some(parent) => existing = parent,
+            None => return Ok(abs),
+        }
+    }
+    let mut resolved = std::fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
+    for part in tail.into_iter().rev() {
+        resolved.push(part);
+    }
+    Ok(resolved)
+}
+
+fn validate_handoff_repo_dir(db: &MemoryDb, pinned: &str, repo_arg: &str) -> Result<(), String> {
+    let target = resolve_path_preserving_tail(Path::new(repo_arg))?;
+    let mut known_paths: Vec<String> = Vec::new();
+    if let Ok(sessions) = db.list_sessions(&SessionFilter {
+        project: Some(pinned.to_string()),
+        include_private: true,
+        include_subagents: true,
+        limit: Some(1000),
+        ..Default::default()
+    }) {
+        for s in sessions {
+            let p = s.project_path.trim();
+            if !p.is_empty() && !known_paths.iter().any(|existing| existing == p) {
+                known_paths.push(p.to_string());
+            }
+        }
+    }
+    if known_paths.is_empty() {
+        let key = memory_core::resolve_project_key(&target.to_string_lossy());
+        if key != pinned {
+            return Err(format!(
+                "write_repo_file `{repo_arg}` resolves to project `{key}`, outside scoped project `{pinned}`"
+            ));
+        }
+        return Ok(());
+    }
+    let allowed = known_paths.iter().any(|kp| {
+        resolve_path_preserving_tail(Path::new(kp))
+            .map(|resolved_kp| target.starts_with(&resolved_kp))
+            .unwrap_or(false)
+    });
+    if !allowed {
+        return Err(format!(
+            "write_repo_file `{repo_arg}` is outside scoped project `{pinned}` directory"
+        ));
+    }
+    Ok(())
 }
 
 /// Resolve required project parameter while enforcing `McpScope::Project`.
@@ -466,21 +539,35 @@ fn tool_search(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutcome {
         ..Default::default()
     };
     match db.search_events(&q) {
-        Ok(hits) => {
+        Ok(mut hits) => {
+            for hit in &mut hits {
+                hit.title = redact_secrets(&hit.title);
+                hit.snippet = redact_secrets(&hit.snippet);
+                hit.content = redact_secrets(&hit.content);
+            }
+            let safe_query = redact_secrets(query_text);
             let count = hits.len();
             let payload = json!({
-                "query": query_text,
+                "query": safe_query,
                 "project": project,
                 "count": count,
                 "hits": hits,
             });
-            ToolOutcome::ok(payload, project, format!("hits={count} query={}", redact_secrets(query_text)))
+            ToolOutcome::ok(payload, project, format!("hits={count} query={safe_query}"))
         }
         Err(e) => ToolOutcome::err(e.to_string(), project),
     }
 }
 
 fn tool_sql_query(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutcome {
+    if let McpScope::Project(pinned) = scope {
+        return ToolOutcome::err(
+            format!(
+                "arbitrary SQL queries are disabled in project-scoped mode (pinned to `{pinned}`) because raw SQL bypasses project and privacy filtering; use `memory_search`, `memory_session_read`, or `get_project_context` instead"
+            ),
+            Some(pinned.clone()),
+        );
+    }
     let Some(sql) = opt_str(args, "sql") else {
         return ToolOutcome::err("missing required field: sql", scope.project().map(str::to_string));
     };
@@ -565,7 +652,7 @@ fn tool_session_read(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutco
     let limit = opt_usize(args, "limit", 100).clamp(1, 500);
     let include_private = opt_bool(args, "include_private", false);
 
-    let detail = match db.get_session_detail(session_id, 5000) {
+    let mut detail = match db.get_session_detail(session_id, 5000) {
         Ok(Some(d)) => d,
         Ok(None) => {
             return ToolOutcome::err(
@@ -589,6 +676,15 @@ fn tool_session_read(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutco
             format!("session `{session_id}` is marked private (pass include_private=true to read)"),
             Some(detail.session.project.clone()),
         );
+    }
+
+    // Redact before filtering so query substrings cannot probe raw secrets.
+    detail.session.title = redact_secrets(&detail.session.title);
+    detail.session.summary = redact_secrets(&detail.session.summary);
+    for ev in &mut detail.events {
+        ev.title = redact_secrets(&ev.title);
+        ev.content = redact_secrets(&ev.content);
+        ev.raw_tool_summary = redact_secrets(&ev.raw_tool_summary);
     }
 
     let filtered: Vec<_> = match query {
@@ -622,6 +718,19 @@ fn tool_handoff(db: &MemoryDb, home: &MemoryHome, scope: &McpScope, args: &Value
         Ok(p) => p,
         Err(e) => return ToolOutcome::err(e, scope.project().map(str::to_string)),
     };
+    if let McpScope::Project(pinned) = scope {
+        if project != *pinned {
+            return ToolOutcome::err(
+                format!("project-scoped MCP server is pinned to `{pinned}`; cannot hand off `{project}`"),
+                Some(pinned.clone()),
+            );
+        }
+        if let Some(repo_arg) = opt_str(args, "write_repo_file") {
+            if let Err(e) = validate_handoff_repo_dir(db, pinned, repo_arg) {
+                return ToolOutcome::err(e, Some(pinned.clone()));
+            }
+        }
+    }
     let Some(target_agent) = opt_str(args, "target_agent") else {
         return ToolOutcome::err("missing required field: target_agent", Some(project));
     };
@@ -680,7 +789,26 @@ fn tool_get_project_context(
         .unwrap_or(4000);
     let budget = opt_usize(args, "budget_tokens", default_budget).clamp(200, 100_000);
     match get_project_context(db, &project, budget) {
-        Ok(ctx) => {
+        Ok(mut ctx) => {
+            for g in &mut ctx.global_preferences {
+                g.title = redact_secrets(&g.title);
+                g.summary = redact_secrets(&g.summary);
+                g.body = redact_secrets(&g.body);
+            }
+            if let Some(ref mut l0) = ctx.l0_summary {
+                l0.title = redact_secrets(&l0.title);
+                l0.summary = redact_secrets(&l0.summary);
+                l0.body = redact_secrets(&l0.body);
+            }
+            if let Some(ref mut ho) = ctx.active_handoff {
+                ho.title = redact_secrets(&ho.title);
+                ho.content_md = redact_secrets(&ho.content_md);
+            }
+            for c in &mut ctx.l1_cards {
+                c.title = redact_secrets(&c.title);
+                c.summary = redact_secrets(&c.summary);
+                c.body = redact_secrets(&c.body);
+            }
             let summary = format!(
                 "project={} tokens={}/{} l1={} pending={} conflicts={}",
                 ctx.project,
@@ -880,20 +1008,61 @@ fn tool_l1_write(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutcome {
         return ToolOutcome::err("missing required field: body", scope.project().map(str::to_string));
     };
     let mem_scope = opt_str(args, "scope").unwrap_or("project");
-    let project = if mem_scope.eq_ignore_ascii_case("global") {
+    let is_global = mem_scope.eq_ignore_ascii_case("global");
+    let kind = opt_str(args, "kind").unwrap_or("decision");
+    let explicit_id = opt_str(args, "id").map(str::to_string);
+    let project = if is_global {
+        if let McpScope::Project(pinned) = scope {
+            if !kind.eq_ignore_ascii_case("preference") {
+                return ToolOutcome::err(
+                    format!(
+                        "project-scoped MCP server (pinned to `{pinned}`) only allows global writes with kind=\"preference\""
+                    ),
+                    Some(pinned.clone()),
+                );
+            }
+            if explicit_id.is_some() {
+                return ToolOutcome::err(
+                    format!(
+                        "project-scoped MCP server (pinned to `{pinned}`) cannot overwrite an existing global memory by id; omit `id` to create a new global preference"
+                    ),
+                    Some(pinned.clone()),
+                );
+            }
+        }
         String::new()
     } else {
-        match resolve_required_project(scope, opt_str(args, "project")) {
+        let proj = match resolve_required_project(scope, opt_str(args, "project")) {
             Ok(p) => p,
             Err(e) => return ToolOutcome::err(e, scope.project().map(str::to_string)),
+        };
+        if let (McpScope::Project(pinned), Some(ref existing_id)) = (scope, &explicit_id) {
+            match get_memory(db, existing_id) {
+                Ok(Some(existing))
+                    if existing.scope != "project"
+                        || existing.project != *pinned
+                        || existing.tier != "l1" =>
+                {
+                    return ToolOutcome::err(
+                        format!(
+                            "cannot overwrite memory `{existing_id}`: outside scoped project `{pinned}` L1 ownership ({}/{}/{})",
+                            existing.scope, existing.project, existing.tier
+                        ),
+                        Some(pinned.clone()),
+                    );
+                }
+                Ok(_) => {}
+                Err(e) => return ToolOutcome::err(e.to_string(), Some(pinned.clone())),
+            }
         }
+        proj
     };
     let input = MemoryInput {
-        id: opt_str(args, "id").map(str::to_string),
+        id: explicit_id,
         scope: mem_scope.to_string(),
         project: project.clone(),
         tier: "l1".to_string(),
-        kind: opt_str(args, "kind").unwrap_or("decision").to_string(),
+        kind: kind.to_string(),
         title: title.to_string(),
         summary: opt_str(args, "summary").unwrap_or("").to_string(),
         body: body.to_string(),

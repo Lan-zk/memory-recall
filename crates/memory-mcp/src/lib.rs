@@ -8,12 +8,11 @@ pub mod resources;
 pub mod tools;
 
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
 
 use memory_core::{
-    normalize_caller_agent, project_name_from_path, redact_secrets, truncate_chars, MemoryDb,
+    normalize_caller_agent, redact_secrets, resolve_project_key, truncate_chars, MemoryDb,
     MemoryHome, NewCacheEvent, TargetRoots,
 };
 use serde_json::{json, Value};
@@ -46,16 +45,7 @@ pub enum McpScope {
 impl McpScope {
     /// Resolve a project scope from either a directory path or a project name.
     pub fn from_project_arg(arg: &str) -> Self {
-        let trimmed = arg.trim();
-        let path = Path::new(trimmed);
-        let resolved = if path.exists() {
-            std::fs::canonicalize(path)
-                .map(|p| project_name_from_path(&p.to_string_lossy()))
-                .unwrap_or_else(|_| project_name_from_path(trimmed))
-        } else {
-            project_name_from_path(trimmed)
-        };
-        McpScope::Project(resolved)
+        McpScope::Project(resolve_project_key(arg))
     }
 
     pub fn project(&self) -> Option<&str> {
@@ -174,7 +164,7 @@ impl McpServer {
                 "memory-recall MCP (full archive mode). Progressive retrieval: get_project_context / memory_overview -> memory_search -> memory_sql_query (read-only) -> memory_session_read -> memory_handoff / propose_project_memory."
             }
             McpScope::Project(_) => {
-                "memory-recall MCP (project-scoped mode). Progressive retrieval: get_project_context -> memory_search -> memory_sql_query (read-only) -> memory_session_read -> memory_handoff / propose_project_memory."
+                "memory-recall MCP (project-scoped mode). Progressive retrieval: get_project_context -> memory_search -> memory_session_read -> memory_handoff / propose_project_memory. Arbitrary SQL (memory_sql_query) is disabled in project-scoped mode."
             }
         };
 

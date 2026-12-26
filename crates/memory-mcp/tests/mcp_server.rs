@@ -337,7 +337,7 @@ fn tools_sql_guard_traces_and_workflows() {
     assert!(ctx["active_handoff"].is_object());
     assert!(ctx["l0_summary"].is_object());
 
-    // Transfer native dry-run (default) -> no files created
+    // Transfer native dry-run (default) -> secrets already redacted at ingest; no files created
     let (err, dry) = call_tool(
         &server,
         17,
@@ -346,10 +346,10 @@ fn tools_sql_guard_traces_and_workflows() {
     );
     assert!(!err);
     assert_eq!(dry["dry_run"], true);
-    assert!(dry["secrets_redacted"].as_u64().unwrap() >= 1);
+    assert_eq!(dry["secrets_redacted"], 0);
     assert!(!dir.path().join("targets/claude/projects").exists());
 
-    // Transfer native execute -> writes redacted target file
+    // Transfer native execute -> writes redacted target file with zero raw secret leaks
     let (err, exec) = call_tool(
         &server,
         18,
@@ -358,9 +358,10 @@ fn tools_sql_guard_traces_and_workflows() {
     );
     assert!(!err);
     assert_eq!(exec["reused"], false);
-    assert!(exec["secrets_redacted"].as_u64().unwrap() >= 1);
+    assert_eq!(exec["secrets_redacted"], 0);
     let target_path = exec["target_path"].as_str().unwrap();
     let written = std::fs::read_to_string(target_path).unwrap();
+    assert!(written.contains("***"));
     assert!(!written.contains("sk-1234567890abcdefghijklmnop"));
 
     // Verify traces recorded all calls & redacted secret in args_json
@@ -556,4 +557,217 @@ fn mcp_records_cache_events_with_client_agent() {
         .unwrap()
         .iter()
         .any(|t| t.tool_name == "resource:memory://l0/hot" && !t.is_error));
+}
+
+#[test]
+fn project_scope_hardening_and_outbound_redaction() {
+    // Worktree path resolves to canonical repo key `alpha`
+    let (dir, server, _) = setup_server(McpScope::from_project_arg(
+        "/Users/dev/orca/workspaces/alpha/feat-branch",
+    ));
+    assert_eq!(server.scope.project(), Some("alpha"));
+
+    // Arbitrary SQL disabled in ProjectScoped mode
+    let (err, sql_resp) = call_tool(
+        &server,
+        1,
+        "memory_sql_query",
+        json!({"sql": "SELECT session_id FROM sessions"}),
+    );
+    assert!(err);
+    let sql_err = sql_resp["error"].as_str().unwrap();
+    assert!(sql_err.contains("disabled"));
+    assert!(sql_err.contains("memory_search"));
+
+    // Global preference creation (id=None, kind="preference") IS allowed
+    let (err, new_pref) = call_tool(
+        &server,
+        2,
+        "memory_l1_write",
+        json!({
+            "scope": "global",
+            "kind": "preference",
+            "title": "Concise Responses",
+            "body": "Keep replies concise."
+        }),
+    );
+    assert!(!err, "expected new global preference to succeed: {new_pref}");
+    let pref_id = new_pref["id"].as_str().unwrap().to_string();
+    assert_eq!(new_pref["scope"], "global");
+    assert_eq!(new_pref["kind"], "preference");
+
+    // Global non-preference write rejected
+    let (err, bad_global_kind) = call_tool(
+        &server,
+        3,
+        "memory_l1_write",
+        json!({
+            "scope": "global",
+            "kind": "decision",
+            "title": "Global Override",
+            "body": "Should be rejected."
+        }),
+    );
+    assert!(err);
+    assert!(bad_global_kind["error"].as_str().unwrap().contains("preference"));
+
+    // Global overwrite by explicit id rejected
+    let (err, bad_global_id) = call_tool(
+        &server,
+        4,
+        "memory_l1_write",
+        json!({
+            "id": pref_id,
+            "scope": "global",
+            "kind": "preference",
+            "title": "Hijacked Preference",
+            "body": "Should be rejected."
+        }),
+    );
+    assert!(err);
+    assert!(bad_global_id["error"].as_str().unwrap().contains("overwrite"));
+
+    // Cross-project and cross-tier overwrite by explicit id rejected
+    let beta_card = memory_core::upsert_memory(
+        &server.db,
+        &memory_core::MemoryInput {
+            id: None,
+            scope: "project".into(),
+            project: "beta".into(),
+            tier: "l1".into(),
+            kind: "decision".into(),
+            title: "Beta Card".into(),
+            summary: String::new(),
+            body: "Beta body".into(),
+            status: Some("active".into()),
+            auto_load: true,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: None,
+        },
+    )
+    .unwrap();
+    let alpha_l0 = memory_core::write_l0(&server.db, "alpha", "Alpha L0 brief", None).unwrap();
+
+    let (err, hijack_beta) = call_tool(
+        &server,
+        5,
+        "memory_l1_write",
+        json!({
+            "id": beta_card.id,
+            "project": "alpha",
+            "title": "Hijack Beta",
+            "body": "Should fail"
+        }),
+    );
+    assert!(err);
+    assert!(hijack_beta["error"].as_str().unwrap().contains("outside scoped project"));
+
+    let (err, hijack_l0) = call_tool(
+        &server,
+        6,
+        "memory_l1_write",
+        json!({
+            "id": alpha_l0.id,
+            "project": "alpha",
+            "title": "Hijack L0",
+            "body": "Should fail"
+        }),
+    );
+    assert!(err);
+    assert!(hijack_l0["error"].as_str().unwrap().contains("outside scoped project"));
+
+    // memory_handoff rejects write_repo_file outside scoped project directory (and `..` traversal)
+    let outside_dir = dir.path().join("beta-repo");
+    let (err, bad_ho) = call_tool(
+        &server,
+        7,
+        "memory_handoff",
+        json!({
+            "project": "alpha",
+            "target_agent": "codex",
+            "save": true,
+            "write_repo_file": outside_dir.to_string_lossy()
+        }),
+    );
+    assert!(err);
+    assert!(bad_ho["error"].as_str().unwrap().contains("outside scoped project"));
+    assert!(!outside_dir.join(".ai-memory/HANDOFF.md").exists());
+
+    let (err, traversal_ho) = call_tool(
+        &server,
+        8,
+        "memory_handoff",
+        json!({
+            "project": "alpha",
+            "target_agent": "codex",
+            "save": true,
+            "write_repo_file": "/work/alpha/../beta"
+        }),
+    );
+    assert!(err);
+    assert!(traversal_ho["error"].as_str().unwrap().contains(".."));
+
+    // Outbound redaction on tool_session_read, tool_search, and tool_get_project_context
+    server
+        .db
+        .conn()
+        .execute(
+            "UPDATE sessions SET title = 'Alpha sk-sessrawsecret123456' WHERE session_id = 'sess-alpha'",
+            [],
+        )
+        .unwrap();
+    server
+        .db
+        .conn()
+        .execute(
+            "UPDATE events SET title = 'Evt sk-evtitleraw123456', content = '中文全文检索 sk-evbodyraw123456', raw_tool_summary = 'Bearer rawbearertoken12345' WHERE event_uid = 'ev-1'",
+            [],
+        )
+        .unwrap();
+    server
+        .db
+        .conn()
+        .execute(
+            &format!(
+                "UPDATE memories SET body = 'Brief sk-l0rawsecret123456', summary = 'Sum sk-l0sumsecret123456' WHERE id = '{}'",
+                alpha_l0.id.replace('\'', "''")
+            ),
+            [],
+        )
+        .unwrap();
+
+    let (err, sr) = call_tool(
+        &server,
+        9,
+        "memory_session_read",
+        json!({"session_id": "sess-alpha"}),
+    );
+    assert!(!err);
+    let sr_str = serde_json::to_string(&sr).unwrap();
+    for leaked in [
+        "sk-sessrawsecret123456",
+        "sk-evtitleraw123456",
+        "sk-evbodyraw123456",
+        "rawbearertoken12345",
+    ] {
+        assert!(!sr_str.contains(leaked), "leaked secret {leaked} in session_read: {sr_str}");
+    }
+
+    let (err, search) = call_tool(&server, 10, "memory_search", json!({"query": "全文检索"}));
+    assert!(!err);
+    let search_str = serde_json::to_string(&search).unwrap();
+    assert!(!search_str.contains("sk-evbodyraw123456"));
+    assert!(!search_str.contains("sk-sessrawsecret123456"));
+
+    let (err, ctx) = call_tool(
+        &server,
+        11,
+        "get_project_context",
+        json!({"project": "alpha", "budget_tokens": 2000}),
+    );
+    assert!(!err);
+    let ctx_str = serde_json::to_string(&ctx).unwrap();
+    assert!(!ctx_str.contains("sk-l0rawsecret123456"));
+    assert!(!ctx_str.contains("sk-l0sumsecret123456"));
 }
