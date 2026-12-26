@@ -11,12 +11,19 @@ use crate::redact::redact_secrets;
 use crate::text::{estimate_tokens, now_iso_and_epoch, truncate_chars};
 use crate::tokenizer::tokenize_for_fts;
 
+/// Anti-anchoring notice attached to recalled memory context for coding agents.
+pub const MEMORY_GUARDRAIL_NOTICE: &str = "以下记忆为历史工作参考，可能随代码演进过期；如与当前仓库代码或 git 状态冲突，请以当前代码为准，并顺手调用 memory_invalidate / memory_propose 修正。";
+
 /// Upsert a memory record directly (without overlap conflict gating).
 pub fn upsert_memory(db: &MemoryDb, input: &MemoryInput) -> Result<MemoryRecord> {
-    let id = input
+    let explicit_id = input
         .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let id = explicit_id
         .clone()
-        .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let (now, _) = now_iso_and_epoch();
     let scope = normalize_scope(&input.scope);
@@ -31,6 +38,16 @@ pub fn upsert_memory(db: &MemoryDb, input: &MemoryInput) -> Result<MemoryRecord>
     } else {
         input.project.trim().to_string()
     };
+    if let Some(ref existing_id) = explicit_id {
+        if let Some(existing) = get_memory(db, existing_id)? {
+            if existing.scope != scope || existing.project != project || existing.tier != tier {
+                return Err(MemoryError::InvalidInput(format!(
+                    "cannot overwrite memory '{existing_id}': ownership mismatch (existing={}/{}/{}, requested={scope}/{project}/{tier})",
+                    existing.scope, existing.project, existing.tier
+                )));
+            }
+        }
+    }
     let title = input.title.trim().to_string();
     if title.is_empty() {
         return Err(MemoryError::InvalidInput("memory title cannot be empty".into()));
@@ -367,8 +384,11 @@ pub fn write_l0(db: &MemoryDb, project: &str, body: &str, source_agent: Option<&
     upsert_memory(db, &input)
 }
 
-/// Aggregate project context within a token budget: global preferences, project L0 brief,
-/// active handoff, and budget-trimmed L1 cards plus pending/conflict counts.
+/// Aggregate project context within a hard token budget: project L0 brief (capped at
+/// 45% of budget, min 120 tok), active handoff (capped at 35% of budget), global preferences
+/// that fit remaining budget, and hot (`auto_load == true`) L1 cards filling remaining budget.
+/// Cold (`auto_load == false`) and budget-exceeded L1 cards are excluded and counted in
+/// `truncated_cards`.
 pub fn get_project_context(
     db: &MemoryDb,
     project: &str,
@@ -376,8 +396,8 @@ pub fn get_project_context(
 ) -> Result<ProjectContext> {
     let budget = budget_tokens.max(200);
     let global_preferences = list_memories(db, Some("global"), None, None, Some("active"))?;
-    let l0_summary = read_l0(db, project)?;
-    let active_handoff: Option<HandoffRecord> = db
+    let mut l0_summary = read_l0(db, project)?;
+    let mut active_handoff: Option<HandoffRecord> = db
         .conn()
         .query_row(
             "SELECT id, project, title, mode, target_agent, source_session_ids_json,
@@ -392,25 +412,75 @@ pub fn get_project_context(
         .optional()?;
 
     let mut total_tokens = 0usize;
+
+    // 1. L0 brief: truncate body (then summary/title if needed) if exceeding 45% of budget (min 120 tok).
+    if let Some(ref mut l0) = l0_summary {
+        let l0_cap = ((budget * 45) / 100).max(120).min(budget);
+        let current_tok = estimate_tokens(&format!("{}\n{}\n{}", l0.title, l0.summary, l0.body))
+            .max(l0.token_estimate.max(0) as usize);
+        if current_tok > l0_cap {
+            let fits_with = |title: &str, summary: &str, body: &str| {
+                estimate_tokens(&format!("{title}\n{summary}\n{body}")) <= l0_cap
+            };
+            if fits_with(&l0.title, &l0.summary, "") {
+                l0.body = truncate_with_predicate(&l0.body, |cand| {
+                    fits_with(&l0.title, &l0.summary, cand)
+                });
+            } else {
+                l0.body.clear();
+                if fits_with(&l0.title, "", "") {
+                    l0.summary = truncate_with_predicate(&l0.summary, |cand| {
+                        fits_with(&l0.title, cand, "")
+                    });
+                } else {
+                    l0.summary.clear();
+                    l0.title = truncate_with_predicate(&l0.title, |cand| fits_with(cand, "", ""));
+                }
+            }
+            let updated_tok =
+                estimate_tokens(&format!("{}\n{}\n{}", l0.title, l0.summary, l0.body));
+            l0.token_estimate = updated_tok as i64;
+            total_tokens += updated_tok;
+        } else {
+            total_tokens += current_tok;
+        }
+    }
+
+    // 2. Active handoff: truncate content_md if exceeding 35% of budget or remaining budget.
+    if let Some(ref mut ho) = active_handoff {
+        let remaining = budget.saturating_sub(total_tokens);
+        let ho_cap = ((budget * 35) / 100).min(remaining);
+        if ho_cap == 0 {
+            active_handoff = None;
+        } else {
+            if estimate_tokens(&ho.content_md) > ho_cap {
+                ho.content_md = truncate_with_predicate(&ho.content_md, |cand| {
+                    estimate_tokens(cand) <= ho_cap
+                });
+            }
+            total_tokens += estimate_tokens(&ho.content_md);
+        }
+    }
+
+    // 3. Global preferences: only include items that fit remaining budget (never exceed budget).
     let mut kept_globals = Vec::new();
     for g in global_preferences {
         let tok = g.token_estimate.max(1) as usize;
-        if total_tokens + tok <= budget || kept_globals.is_empty() {
+        if total_tokens + tok <= budget {
             total_tokens += tok;
             kept_globals.push(g);
         }
     }
-    if let Some(ref l0) = l0_summary {
-        total_tokens += l0.token_estimate.max(1) as usize;
-    }
-    if let Some(ref ho) = active_handoff {
-        total_tokens += estimate_tokens(&ho.content_md);
-    }
 
+    // 4. Hot L1 cards only (`auto_load == true`); cold cards stay out of opening context.
     let all_l1 = list_memories(db, Some("project"), Some(project), Some("l1"), Some("active"))?;
     let mut l1_cards = Vec::new();
     let mut truncated_cards = 0usize;
     for card in all_l1 {
+        if !card.auto_load {
+            truncated_cards += 1;
+            continue;
+        }
         let tok = card.token_estimate.max(1) as usize;
         if total_tokens + tok <= budget {
             total_tokens += tok;
@@ -441,6 +511,33 @@ pub fn get_project_context(
         total_tokens,
         truncated_cards,
     })
+}
+
+fn truncate_with_predicate(text: &str, fits: impl Fn(&str) -> bool) -> String {
+    if text.is_empty() || fits(text) {
+        return text.to_string();
+    }
+    let total_chars = text.chars().count();
+    let mut lo = 0usize;
+    let mut hi = total_chars;
+    let mut best = String::new();
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let candidate = truncate_chars(text, mid);
+        if fits(&candidate) {
+            best = candidate;
+            if mid == total_chars {
+                break;
+            }
+            lo = mid + 1;
+        } else {
+            if mid == 0 {
+                break;
+            }
+            hi = mid - 1;
+        }
+    }
+    best
 }
 
 pub(crate) fn title_overlap_score(a: &str, b: &str) -> f64 {

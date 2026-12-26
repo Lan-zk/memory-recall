@@ -274,13 +274,20 @@ fn parse_generic_obj(
     if content.is_empty() && tools.is_empty() {
         return None;
     }
-    let session_id = obj
+    let raw_sid = obj
         .get("session_id")
         .or_else(|| obj.get("sessionId"))
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .unwrap_or(fallback_sid)
-        .to_string();
+        .unwrap_or(fallback_sid);
+    let prefix = format!("{source_label}:");
+    let session_id = if (raw_sid.len() < 24 || !raw_sid.contains('-'))
+        && !raw_sid.starts_with(&prefix)
+    {
+        format!("{source_label}:{raw_sid}")
+    } else {
+        raw_sid.to_string()
+    };
     let project_path = obj
         .get("project_path")
         .or_else(|| obj.get("cwd"))

@@ -487,7 +487,16 @@ fn native_migration_redaction_reuse_and_handoff() {
     .unwrap();
     assert_eq!(m_codex.support, MigrationSupport::Native);
     assert!(m_codex.resume_command.starts_with("codex resume "));
-    assert!(m_codex.secrets_redacted >= 1);
+    // Secrets are now redacted at ingest before SQLite/FTS storage, so transfer sees 0 remaining raw secrets.
+    let stored_claude = db.get_session_detail("claude-s1", 20).unwrap().unwrap();
+    assert!(stored_claude
+        .events
+        .iter()
+        .all(|ev| !ev.content.contains("eyJhbGciOiJIUzI1NiJ9")));
+    assert!(stored_claude
+        .events
+        .iter()
+        .any(|ev| ev.content.contains("Bearer ***")));
     let codex_written = fs::read_to_string(&m_codex.target_path).unwrap();
     assert!(codex_written.contains("Bearer ***"));
     assert!(!codex_written.contains("eyJhbGciOiJIUzI1NiJ9"));
@@ -630,7 +639,9 @@ fn native_migration_redaction_reuse_and_handoff() {
         },
     )
     .unwrap();
-    assert!(draft.redacted_count >= 1);
+    // Already redacted on ingest, so handoff builder sees no raw secrets left to mask.
+    assert_eq!(draft.redacted_count, 0);
+    assert!(draft.content_md.contains("Bearer ***"));
     assert!(!draft.content_md.contains("eyJhbGciOiJIUzI1NiJ9"));
     let saved = save_handoff(
         &db,
@@ -2211,6 +2222,10 @@ fn organize_runner_modes_conflicts_obsolete_cancel_and_config_defaults() {
     assert_eq!(old_cfg.organize.write_mode, OrganizeWriteMode::DirectApply);
 
     let db = MemoryDb::open_in_memory().unwrap();
+    let now_ep = memory_core::now_iso_and_epoch().1;
+    seed_event(&db, "org-ev-1", "os-t", "orgtest", "/work/orgtest", "user", "Run cargo fmt across the workspace.", now_ep - 300);
+    seed_event(&db, "org-ev-2", "os-t", "orgtest", "/work/orgtest", "user", "Switch cache backend to SQLite mmap.", now_ep - 200);
+    seed_event(&db, "org-ev-3", "os-t", "orgtest", "/work/orgtest", "user", "Cap digest tokens before spawning CLI.", now_ep - 100);
     write_l0(&db, "orgtest", "Original L0 Brief", Some("user")).unwrap();
     let existing = propose_memory(
         &db,
@@ -2300,11 +2315,20 @@ fn organize_runner_modes_conflicts_obsolete_cancel_and_config_defaults() {
     assert_eq!(pending_res.proposed_brief.as_deref(), Some("Updated L0 Brief"));
     assert_eq!(memory_core::read_l0(&db, "orgtest").unwrap().unwrap().body, "Original L0 Brief");
     assert_eq!(pending_res.cards[0].status, "pending");
-    assert_eq!(pending_res.obsolete_marked_count, 1);
-    assert_eq!(pending_res.obsolete_memory_ids, vec![obsolete_target.id.clone()]);
+    assert_eq!(pending_res.obsolete_marked_count, 0);
+    assert!(pending_res.obsolete_memory_ids.is_empty());
+    assert!(
+        pending_res
+            .raw_warning
+            .as_deref()
+            .unwrap_or("")
+            .contains(&obsolete_target.id),
+        "expected skipped obsolete id in warning: {:?}",
+        pending_res.raw_warning
+    );
     assert_eq!(
         memory_core::get_memory(&db, &obsolete_target.id).unwrap().unwrap().status,
-        "stale"
+        "active"
     );
     assert!(stages.contains(&OrganizeStage::Done));
 
@@ -2349,7 +2373,9 @@ fn organize_runner_modes_conflicts_obsolete_cancel_and_config_defaults() {
     let active_card = apply_res.cards.iter().find(|c| c.title == "Token Limit Guard").unwrap();
     assert_eq!(replaced_card.status, "active");
     assert_eq!(active_card.status, "active");
-    assert_eq!(memory_core::get_memory(&db, &existing.id).unwrap().unwrap().status, "stale");
+    let old_existing = memory_core::get_memory(&db, &existing.id).unwrap().unwrap();
+    assert_eq!(old_existing.status, "active");
+    assert!(!old_existing.auto_load);
 
     // Cancel path returns promptly with Cancelled stage
     let cancel = Arc::new(AtomicBool::new(true));
@@ -3009,20 +3035,22 @@ fn auto_organize_tick_incremental_quality_gates_and_noop() {
     assert_eq!(run1.previous_brief.as_deref(), Some(prev_brief));
     assert_eq!(run1.applied_brief.as_deref(), Some(new_brief));
     assert!(run1.brief_updated);
-    assert_eq!(run1.cards_applied, 2);
+    assert_eq!(run1.cards_applied, 3);
     assert_eq!(run1.cards_conflicted, 0);
     assert_eq!(run1.obsolete_marked, 1);
     assert_eq!(run1.input_tokens, 1200);
     assert_eq!(memory_core::read_l0(&db, "delta-app").unwrap().unwrap().body, new_brief);
 
-    // Old decision superseded cleanly -> stale; dup target untouched; new cards respect gates
+    // Old decision superseded cleanly -> stale; dup target untouched; new cards respect 3-tier gates
     assert_eq!(memory_core::get_memory(&db, &old_decision.id).unwrap().unwrap().status, "stale");
     assert_eq!(memory_core::get_memory(&db, &dup_target.id).unwrap().unwrap().status, "active");
 
     let all_mems = list_memories(&db, Some("project"), Some("delta-app"), Some("l1"), None).unwrap();
     assert!(!all_mems.iter().any(|m| m.title == "Low Conf Card"));
     assert!(!all_mems.iter().any(|m| m.title == "Too Short"));
-    assert!(!all_mems.iter().any(|m| m.title == "Medium Conf Pitfall"));
+    let cold_med = all_mems.iter().find(|m| m.title == "Medium Conf Pitfall").unwrap();
+    assert_eq!(cold_med.status, "active");
+    assert!(!cold_med.auto_load);
     let sup = all_mems.iter().find(|m| m.title == "Persistent SQLite Queue").unwrap();
     assert_eq!(sup.status, "active");
     assert!(sup.auto_load);

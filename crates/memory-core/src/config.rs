@@ -534,12 +534,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Create a timestamped backup copy of `src` inside `backups_dir`. Returns `None` if `src` does not exist.
-pub fn backup_file(src: &Path, backups_dir: &Path, label: &str) -> Result<Option<PathBuf>> {
-    if !src.exists() {
-        return Ok(None);
-    }
-    fs::create_dir_all(backups_dir)?;
+fn build_backup_path(src: &Path, backups_dir: &Path, label: &str) -> PathBuf {
     let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
     let base = src
         .file_name()
@@ -548,10 +543,86 @@ pub fn backup_file(src: &Path, backups_dir: &Path, label: &str) -> Result<Option
     let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
     let safe_label: String = label
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
-    let dst = backups_dir.join(format!("{ts}-{safe_label}-{short_id}-{base}"));
+    backups_dir.join(format!("{ts}-{safe_label}-{short_id}-{base}"))
+}
+
+fn sibling_sqlite_sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+/// Create a timestamped backup copy of `src` inside `backups_dir`. Returns `None` if `src` does not exist.
+pub fn backup_file(src: &Path, backups_dir: &Path, label: &str) -> Result<Option<PathBuf>> {
+    if !src.exists() {
+        return Ok(None);
+    }
+    fs::create_dir_all(backups_dir)?;
+    let dst = build_backup_path(src, backups_dir, label);
     fs::copy(src, &dst)?;
+    Ok(Some(dst))
+}
+
+fn has_sqlite_magic_header(path: &Path) -> bool {
+    use std::io::Read;
+    const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 16];
+    file.read_exact(&mut header).is_ok() && &header == SQLITE_MAGIC
+}
+
+/// Create a consistent timestamped backup of a SQLite database file inside `backups_dir`.
+///
+/// Opens `src` read-only and snapshots it with SQLite's online Backup API so uncheckpointed
+/// WAL state is preserved consistently without mutating the source. If `src` is not a valid
+/// SQLite database, falls back to copying the main file plus any sibling `-wal` and `-shm`
+/// files. Returns `Ok(None)` if `src` does not exist.
+pub fn backup_sqlite_file(src: &Path, backups_dir: &Path, label: &str) -> Result<Option<PathBuf>> {
+    if !src.exists() {
+        return Ok(None);
+    }
+    fs::create_dir_all(backups_dir)?;
+    let dst = build_backup_path(src, backups_dir, label);
+
+    let sqlite_backup_ok = if has_sqlite_magic_header(src) {
+        (|| -> std::result::Result<(), rusqlite::Error> {
+            let src_conn = rusqlite::Connection::open_with_flags(
+                src,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            let _ = src_conn.busy_timeout(std::time::Duration::from_millis(500));
+            let mut dst_conn = rusqlite::Connection::open(&dst)?;
+            let backup = rusqlite::backup::Backup::new(&src_conn, &mut dst_conn)?;
+            backup.run_to_completion(100, std::time::Duration::from_millis(10), None)?;
+            Ok(())
+        })()
+        .is_ok()
+    } else {
+        false
+    };
+
+    if !sqlite_backup_ok {
+        let _ = fs::remove_file(&dst);
+        fs::copy(src, &dst)?;
+        for suffix in ["-wal", "-shm"] {
+            let sidecar_src = sibling_sqlite_sidecar(src, suffix);
+            if sidecar_src.exists() {
+                let sidecar_dst = sibling_sqlite_sidecar(&dst, suffix);
+                fs::copy(&sidecar_src, &sidecar_dst)?;
+            }
+        }
+    }
+
     Ok(Some(dst))
 }
 

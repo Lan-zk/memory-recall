@@ -26,7 +26,7 @@ use crate::organizer::{
     CliAgentInfo, CliCommandSpec, CliRunnerOutput, OrganizeFailure, OrganizeProgress,
     OrganizeRequest, OrganizeResult, OrganizeWriteMode,
 };
-use crate::text::{is_noise_project_path, now_iso_and_epoch};
+use crate::text::{estimate_tokens, is_noise_project_path, now_iso_and_epoch};
 
 const LOCK_FILE_NAME: &str = "organize.lock";
 const STALE_LOCK_SECS: u64 = 600;
@@ -72,6 +72,70 @@ pub struct OrganizeRunRecord {
     pub error_message: String,
     pub created_at: String,
     pub created_epoch: i64,
+    #[serde(default)]
+    pub l1_snapshot_json: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct L1RowSnapshot {
+    pub id: String,
+    pub status: String,
+    pub auto_load: bool,
+    pub title: String,
+    pub summary: String,
+    pub body: String,
+    pub updated_at: String,
+    pub invalidated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct OrganizeL1Snapshot {
+    pub before: Vec<L1RowSnapshot>,
+    pub created_ids: Vec<String>,
+}
+
+pub(crate) fn count_project_brief_updates(db: &MemoryDb, project: &str) -> Result<i64> {
+    let count: i64 = db.conn().query_row(
+        "SELECT COUNT(*) FROM organize_runs WHERE project = ?1 AND brief_updated = 1",
+        params![project.trim()],
+        |row| row.get(0),
+    )?;
+    Ok(count)
+}
+
+pub(crate) fn capture_project_l1_snapshot(
+    db: &MemoryDb,
+    project: &str,
+) -> Result<OrganizeL1Snapshot> {
+    let mut stmt = db.conn().prepare(
+        "SELECT id, status, auto_load, title, summary, body, updated_at, invalidated_at
+         FROM memories
+         WHERE scope = 'project'
+           AND project = ?1
+           AND tier = 'l1'
+           AND status IN ('active', 'stale', 'pending', 'conflict')
+         ORDER BY id ASC",
+    )?;
+    let rows = stmt.query_map(params![project.trim()], |row| {
+        Ok(L1RowSnapshot {
+            id: row.get(0)?,
+            status: row.get(1)?,
+            auto_load: row.get::<_, i64>(2)? != 0,
+            title: row.get(3)?,
+            summary: row.get(4)?,
+            body: row.get(5)?,
+            updated_at: row.get(6)?,
+            invalidated_at: row.get(7)?,
+        })
+    })?;
+    let mut before = Vec::new();
+    for r in rows {
+        before.push(r?);
+    }
+    Ok(OrganizeL1Snapshot {
+        before,
+        created_ids: Vec::new(),
+    })
 }
 
 /// Delta metrics and eligibility verdict for one project during auto-organize evaluation.
@@ -188,8 +252,9 @@ pub(crate) fn insert_organize_run(db: &MemoryDb, run: &OrganizeRunRecord) -> Res
             id, project, trigger, agent_id, model, effort,
             events_consumed, native_memories_consumed, input_tokens, output_tokens,
             cards_applied, cards_conflicted, obsolete_marked, brief_updated,
-            previous_brief, applied_brief, status, error_message, created_at, created_epoch
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            previous_brief, applied_brief, status, error_message, created_at, created_epoch,
+            l1_snapshot_json
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
         params![
             run.id,
             run.project,
@@ -211,6 +276,7 @@ pub(crate) fn insert_organize_run(db: &MemoryDb, run: &OrganizeRunRecord) -> Res
             run.error_message,
             run.created_at,
             run.created_epoch,
+            run.l1_snapshot_json,
         ],
     )?;
     Ok(())
@@ -231,7 +297,8 @@ pub fn list_organize_runs(
             "SELECT id, project, trigger, agent_id, model, effort,
                     events_consumed, native_memories_consumed, input_tokens, output_tokens,
                     cards_applied, cards_conflicted, obsolete_marked, brief_updated,
-                    previous_brief, applied_brief, status, error_message, created_at, created_epoch
+                    previous_brief, applied_brief, status, error_message, created_at, created_epoch,
+                    l1_snapshot_json
              FROM organize_runs
              WHERE project = ?1
              ORDER BY created_epoch DESC, rowid DESC
@@ -246,7 +313,8 @@ pub fn list_organize_runs(
             "SELECT id, project, trigger, agent_id, model, effort,
                     events_consumed, native_memories_consumed, input_tokens, output_tokens,
                     cards_applied, cards_conflicted, obsolete_marked, brief_updated,
-                    previous_brief, applied_brief, status, error_message, created_at, created_epoch
+                    previous_brief, applied_brief, status, error_message, created_at, created_epoch,
+                    l1_snapshot_json
              FROM organize_runs
              ORDER BY created_epoch DESC, rowid DESC
              LIMIT ?1",
@@ -1397,7 +1465,8 @@ fn resolve_auto_organize_agent(cfg: &AutoOrganizeConfig) -> Option<CliAgentInfo>
     None
 }
 
-/// Roll back a project's L0 brief to the `previous_brief` captured before `run_id`.
+/// Roll back a project's L0 brief (and L1 card snapshot when recorded) to the state
+/// captured immediately before `run_id` inside a single SQLite transaction.
 /// If `previous_brief` was `None` or empty, invalidates the current active L0 brief.
 pub fn rollback_organize_run_brief(db: &MemoryDb, run_id: &str) -> Result<Option<String>> {
     let run = db
@@ -1406,7 +1475,8 @@ pub fn rollback_organize_run_brief(db: &MemoryDb, run_id: &str) -> Result<Option
             "SELECT id, project, trigger, agent_id, model, effort,
                     events_consumed, native_memories_consumed, input_tokens, output_tokens,
                     cards_applied, cards_conflicted, obsolete_marked, brief_updated,
-                    previous_brief, applied_brief, status, error_message, created_at, created_epoch
+                    previous_brief, applied_brief, status, error_message, created_at, created_epoch,
+                    l1_snapshot_json
              FROM organize_runs WHERE id = ?1",
             params![run_id.trim()],
             map_organize_run_row,
@@ -1414,18 +1484,79 @@ pub fn rollback_organize_run_brief(db: &MemoryDb, run_id: &str) -> Result<Option
         .optional()?
         .ok_or_else(|| MemoryError::NotFound(format!("organize run not found: {run_id}")))?;
 
-    match run.previous_brief.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let snapshot = if run.l1_snapshot_json.trim().is_empty() {
+        None
+    } else {
+        Some(
+            serde_json::from_str::<OrganizeL1Snapshot>(&run.l1_snapshot_json).map_err(|e| {
+                MemoryError::Other(format!(
+                    "invalid l1_snapshot_json for organize run {}: {e}",
+                    run.id
+                ))
+            })?,
+        )
+    };
+
+    let tx = db.conn().unchecked_transaction()?;
+
+    let restored_brief = match run
+        .previous_brief
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(prev) => {
             let _ = write_l0(db, &run.project, prev, Some("rollback"))?;
-            Ok(Some(prev.to_string()))
+            Some(prev.to_string())
         }
         None => {
             if let Some(current_l0) = read_l0(db, &run.project)? {
                 let _ = invalidate_memory(db, &current_l0.id)?;
             }
-            Ok(None)
+            None
+        }
+    };
+
+    if let Some(snap) = snapshot {
+        for created_id in &snap.created_ids {
+            db.conn().execute(
+                "DELETE FROM memories
+                 WHERE id = ?1 AND scope = 'project' AND project = ?2 AND tier = 'l1'",
+                params![created_id, run.project],
+            )?;
+        }
+        for row in &snap.before {
+            let token_estimate =
+                estimate_tokens(&format!("{}\n{}\n{}", row.title, row.summary, row.body)) as i64;
+            db.conn().execute(
+                "UPDATE memories
+                 SET status = ?2,
+                     auto_load = ?3,
+                     title = ?4,
+                     summary = ?5,
+                     body = ?6,
+                     token_estimate = ?7,
+                     updated_at = ?8,
+                     invalidated_at = ?9
+                 WHERE id = ?1 AND scope = 'project' AND project = ?10 AND tier = 'l1'",
+                params![
+                    row.id,
+                    row.status,
+                    if row.auto_load { 1 } else { 0 },
+                    row.title,
+                    row.summary,
+                    row.body,
+                    token_estimate,
+                    row.updated_at,
+                    row.invalidated_at,
+                    run.project,
+                ],
+            )?;
         }
     }
+
+    tx.commit()?;
+    Ok(restored_brief)
 }
 
 fn map_organize_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OrganizeRunRecord> {
@@ -1450,6 +1581,7 @@ fn map_organize_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OrganizeRun
         error_message: row.get(17)?,
         created_at: row.get(18)?,
         created_epoch: row.get(19)?,
+        l1_snapshot_json: row.get(20)?,
     })
 }
 

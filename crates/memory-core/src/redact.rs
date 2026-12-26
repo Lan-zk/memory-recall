@@ -89,3 +89,54 @@ pub fn redact_secrets(input: &str) -> String {
 pub fn contains_secret(input: &str) -> bool {
     rules().iter().any(|rule| rule.re.is_match(input))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_secret_identifiers_shas_and_uuids_are_not_redacted() {
+        let samples = [
+            "commit 27d99f0123456789abcdef0123456789abcdef01 on main",
+            "session_id = 550e8400-e29b-41d4-a716-446655440000",
+            "let token_estimate = 1234;",
+            "max_output_tokens: 8192",
+            "prompt_tokens=4096 completion_tokens=512",
+        ];
+        for sample in samples {
+            assert!(!contains_secret(sample), "false positive on: {sample}");
+            let (out, count) = redact_with_count(sample);
+            assert_eq!(out, sample, "unexpected redaction on: {sample}");
+            assert_eq!(count, 0, "unexpected count on: {sample}");
+        }
+    }
+
+    #[test]
+    fn known_secret_formats_are_redacted() {
+        let cases = [
+            (
+                "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload",
+                "eyJhbGciOi",
+            ),
+            ("OPENAI_KEY=sk-proj1234567890abcdef", "sk-proj1234567890abcdef"),
+            ("GH=ghp_1234567890abcdef1234", "ghp_1234567890abcdef1234"),
+            ("AWS=AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
+            ("api_key=\"supersecretvalue\"", "supersecretvalue"),
+            ("token=abcdef123456", "abcdef123456"),
+            ("password=hunter2!", "hunter2!"),
+            ("数据库密码：mySecret99", "mySecret99"),
+            (
+                "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----",
+                "MIIEowIBAAKCAQEA",
+            ),
+        ];
+        for (input, needle) in cases {
+            assert!(contains_secret(input), "expected secret match on: {input}");
+            let redacted = redact_secrets(input);
+            assert!(
+                !redacted.contains(needle),
+                "secret leaked in `{redacted}` from `{input}`"
+            );
+        }
+    }
+}

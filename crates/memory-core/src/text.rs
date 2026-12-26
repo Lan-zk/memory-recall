@@ -293,6 +293,33 @@ pub fn is_noise_project_path(path: &str) -> bool {
     canonical_project_from_path(path).2
 }
 
+/// Resolve a raw project query or directory path into a canonical project key.
+///
+/// Empty strings map to `"general"`. Existing filesystem paths (canonicalized when
+/// possible) and strings containing `/` or `\` are normalized via
+/// [`canonical_project_from_path`]; bare project names are returned trimmed as-is.
+pub fn resolve_project_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "general".to_string();
+    }
+    let path = std::path::Path::new(trimmed);
+    let exists = path.exists();
+    if exists || trimmed.contains('/') || trimmed.contains('\\') {
+        let path_str = if exists {
+            std::fs::canonicalize(path)
+                .unwrap_or_else(|_| path.to_path_buf())
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            trimmed.to_string()
+        };
+        canonical_project_from_path(&path_str).0
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Encode a filesystem path into Claude Code's project directory naming style (`/a/b_c` -> `-a-b-c`).
 pub fn encode_claude_project_dir(path: &str) -> String {
     path.trim()

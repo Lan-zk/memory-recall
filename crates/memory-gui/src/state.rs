@@ -1459,6 +1459,7 @@ mod tests {
             error_message: String::new(),
             created_at: "2026-12-25T06:48:46+00:00".into(),
             created_epoch: epoch,
+            l1_snapshot_json: String::new(),
         }
     }
 

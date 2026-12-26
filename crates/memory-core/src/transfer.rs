@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::json;
 
-use crate::config::{atomic_write, backup_file, MemoryHome};
+use crate::config::{atomic_write, backup_file, backup_sqlite_file, configure_background_command, MemoryHome};
 use crate::db::MemoryDb;
 use crate::error::{MemoryError, Result};
 use crate::memory_mgr::get_memory;
@@ -133,7 +133,7 @@ pub fn target_migration_support(
                 },
                 targets.zcode_root.to_string_lossy().into_owned(),
                 if exists {
-                    Some("ZCode format support is experimental.".into())
+                    Some("ZCode format support is experimental; pass allow_experimental=true to execute.".into())
                 } else {
                     Some("ZCode target directory does not exist.".into())
                 },
@@ -262,35 +262,17 @@ pub fn migrate_session_native_with_options(
     home.ensure_dirs()?;
     let target = req.target_agent.trim().to_ascii_lowercase();
     let detail = db
-        .get_session_detail(&req.session_id, 5000)?
+        .get_session_events_tail(&req.session_id, 5000)?
         .ok_or_else(|| MemoryError::NotFound(format!("session {}", req.session_id)))?;
 
-    // Check idempotent reuse when force_new is false
-    if !req.force_new {
-        if let Some(existing) = find_reusable_migration(db, &req.session_id, &target)? {
-            if let Some(target_path) = extract_meta_target_path(&existing.content_md) {
-                if Path::new(&target_path).exists() {
-                    let target_sid = extract_resume_id(&existing.resume_command)
-                        .unwrap_or_else(|| existing.id.clone());
-                    return Ok(MigrationResult {
-                        handoff_id: existing.id,
-                        source_session_id: req.session_id.clone(),
-                        target_agent: target,
-                        target_session_id: target_sid,
-                        target_path,
-                        resume_command: existing.resume_command,
-                        backup_path: existing.backup_path,
-                        support: MigrationSupport::Native,
-                        reused: true,
-                        events_written: 0,
-                        secrets_redacted: 0,
-                        warnings: vec!["Reused existing native migration (force_new=false)".into()],
-                    });
-                }
-            }
-        }
+    if detail.session.is_private {
+        return Err(MemoryError::InvalidInput(format!(
+            "session {} is marked private and cannot be migrated",
+            req.session_id
+        )));
     }
 
+    let latest_source_event = detail.events.last().map(|e| (e.id, e.ts_epoch));
     let selected: Vec<EventRecord> = match req.selected_event_ids {
         Some(ref ids) if !ids.is_empty() => {
             let allow: HashSet<i64> = ids.iter().copied().collect();
@@ -307,8 +289,52 @@ pub fn migrate_session_native_with_options(
         return Err(MemoryError::InvalidInput("no events selected for migration".into()));
     }
 
+    let migration_fp = compute_migration_fingerprint(
+        &req.session_id,
+        &target,
+        include_l0_brief,
+        req.selected_event_ids.as_deref(),
+        &selected,
+        latest_source_event,
+    );
+
+    // Check content-bound idempotent reuse after resolving selected events
+    let experimental_blocked =
+        !req.allow_experimental && matches!(target.as_str(), "antigravity" | "agy" | "zcode");
+    if !req.force_new && !experimental_blocked {
+        if let Some(existing) = find_reusable_migration(db, &req.session_id, &target, &migration_fp)? {
+            if let Some(target_path) = extract_meta_target_path(&existing.content_md) {
+                if Path::new(&target_path).exists() {
+                    let target_sid = extract_resume_id(&existing.resume_command)
+                        .unwrap_or_else(|| existing.id.clone());
+                    let support = if matches!(target.as_str(), "antigravity" | "agy" | "zcode") {
+                        MigrationSupport::Experimental
+                    } else {
+                        MigrationSupport::Native
+                    };
+                    return Ok(MigrationResult {
+                        handoff_id: existing.id,
+                        source_session_id: req.session_id.clone(),
+                        target_agent: target,
+                        target_session_id: target_sid,
+                        target_path,
+                        resume_command: existing.resume_command,
+                        backup_path: existing.backup_path,
+                        support,
+                        reused: true,
+                        events_written: 0,
+                        secrets_redacted: 0,
+                        warnings: vec!["Reused existing native migration (force_new=false)".into()],
+                    });
+                }
+            }
+        }
+    }
+
     let mut redacted_events = Vec::with_capacity(selected.len());
     let mut secrets_redacted = 0usize;
+    let (clean_title, title_redacted) = redact_with_count(&detail.session.title);
+    secrets_redacted += title_redacted;
     for mut ev in selected {
         if !matches!(ev.role.as_str(), "user" | "assistant" | "summary") {
             continue;
@@ -325,7 +351,7 @@ pub fn migrate_session_native_with_options(
             .filter(|b| !b.trim().is_empty());
         let (banner, count) = redact_with_count(&build_l0_opening_context(
             l0_body.as_deref(),
-            &detail.session.title,
+            &clean_title,
             &detail.session.source,
             &detail.session.project,
             &req.session_id,
@@ -339,7 +365,7 @@ pub fn migrate_session_native_with_options(
             session_id: req.session_id.clone(),
             project: detail.session.project.clone(),
             project_path: detail.session.project_path.clone(),
-            title: detail.session.title.clone(),
+            title: clean_title.clone(),
             role: "user".to_string(),
             content: banner,
             raw_tool_summary: String::new(),
@@ -373,7 +399,7 @@ pub fn migrate_session_native_with_options(
                 json!({
                     "type": "ai-title",
                     "sessionId": target_sid,
-                    "aiTitle": detail.session.title,
+                    "aiTitle": clean_title,
                 })
                 .to_string(),
             );
@@ -512,7 +538,7 @@ pub fn migrate_session_native_with_options(
                     "type": "session/title",
                     "seq": 1,
                     "time": now_epoch * 1000,
-                    "data": { "title": detail.session.title, "source": "memory-recall" }
+                    "data": { "title": clean_title, "source": "memory-recall" }
                 })
                 .to_string(),
             )?;
@@ -558,13 +584,13 @@ pub fn migrate_session_native_with_options(
             if let Some(parent) = targets.opencode_db_path.parent() {
                 fs::create_dir_all(parent)?;
             }
-            backup_path = backup_file(&targets.opencode_db_path, &home.backups_dir(), "migrate-opencode")?;
+            backup_path = backup_sqlite_file(&targets.opencode_db_path, &home.backups_dir(), "migrate-opencode")?;
             write_opencode_session(
                 &targets.opencode_db_path,
                 &target_sid,
                 &detail.session.project,
                 &project_path,
-                &detail.session.title,
+                &clean_title,
                 &redacted_events,
                 now_epoch * 1000,
             )?;
@@ -650,6 +676,26 @@ pub fn migrate_session_native_with_options(
                     )],
                 });
             }
+            warnings.push(
+                "ZCode native migration is experimental; pass allow_experimental=true to execute."
+                    .into(),
+            );
+            if !req.allow_experimental {
+                return Ok(MigrationResult {
+                    handoff_id: String::new(),
+                    source_session_id: req.session_id.clone(),
+                    target_agent: "zcode".to_string(),
+                    target_session_id: String::new(),
+                    target_path: String::new(),
+                    resume_command: String::new(),
+                    backup_path: None,
+                    support: MigrationSupport::Experimental,
+                    reused: false,
+                    events_written: 0,
+                    secrets_redacted,
+                    warnings,
+                });
+            }
             let dir = targets.zcode_root.join("sessions");
             fs::create_dir_all(&dir)?;
             let path = dir.join(format!("{target_sid}.jsonl"));
@@ -660,7 +706,7 @@ pub fn migrate_session_native_with_options(
                     json!({
                         "session_id": target_sid,
                         "cwd": project_path,
-                        "title": detail.session.title,
+                        "title": clean_title,
                         "role": if ev.role == "user" { "user" } else { "assistant" },
                         "content": ev.content,
                         "timestamp": ev.ts,
@@ -672,7 +718,7 @@ pub fn migrate_session_native_with_options(
             (
                 path,
                 format!("zcode --resume {target_sid}"),
-                MigrationSupport::Native,
+                MigrationSupport::Experimental,
             )
         }
         "gemini_cli" | "gemini-cli" | "geminicli" => {
@@ -681,7 +727,7 @@ pub fn migrate_session_native_with_options(
                 &home.backups_dir(),
                 &target_sid,
                 &project_path,
-                &detail.session.title,
+                &clean_title,
                 &redacted_events,
                 &now_iso,
                 &mut backup_path,
@@ -694,7 +740,7 @@ pub fn migrate_session_native_with_options(
                 &home.backups_dir(),
                 &target_sid,
                 &project_path,
-                &detail.session.title,
+                &clean_title,
                 &redacted_events,
                 now_epoch * 1000,
                 &mut backup_path,
@@ -707,7 +753,7 @@ pub fn migrate_session_native_with_options(
                 &home.backups_dir(),
                 &target_sid,
                 &project_path,
-                &detail.session.title,
+                &clean_title,
                 &redacted_events,
                 now_epoch * 1000,
                 false,
@@ -721,7 +767,7 @@ pub fn migrate_session_native_with_options(
                 &home.backups_dir(),
                 &target_sid,
                 &project_path,
-                &detail.session.title,
+                &clean_title,
                 &redacted_events,
                 now_epoch * 1000,
                 true,
@@ -749,12 +795,12 @@ pub fn migrate_session_native_with_options(
                     )],
                 });
             }
-            backup_path = backup_file(&targets.hermes_db_path, &home.backups_dir(), "migrate-hermes")?;
+            backup_path = backup_sqlite_file(&targets.hermes_db_path, &home.backups_dir(), "migrate-hermes")?;
             let (path, resume) = write_hermes_session(
                 &targets.hermes_db_path,
                 &target_sid,
                 &project_path,
-                &detail.session.title,
+                &clean_title,
                 &redacted_events,
             )?;
             (path, resume, MigrationSupport::Native)
@@ -784,13 +830,13 @@ pub fn migrate_session_native_with_options(
                     ],
                 });
             };
-            let _ = backup_file(&ws_db, &home.backups_dir(), "migrate-cursor-ws")?;
-            backup_path = backup_file(&global_db, &home.backups_dir(), "migrate-cursor-global")?;
+            let _ = backup_sqlite_file(&ws_db, &home.backups_dir(), "migrate-cursor-ws")?;
+            backup_path = backup_sqlite_file(&global_db, &home.backups_dir(), "migrate-cursor-global")?;
             let path = write_cursor_session(
                 &global_db,
                 &ws_db,
                 &target_sid,
-                &detail.session.title,
+                &clean_title,
                 &redacted_events,
                 now_epoch * 1000,
             )?;
@@ -801,13 +847,13 @@ pub fn migrate_session_native_with_options(
                 .qwen_work_root
                 .join(".harness/flash-cli/qwenwork/qwenwork.db");
             if flash_db.is_file() {
-                backup_path = backup_file(&flash_db, &home.backups_dir(), "migrate-qwen-work")?;
+                backup_path = backup_sqlite_file(&flash_db, &home.backups_dir(), "migrate-qwen-work")?;
                 write_opencode_session(
                     &flash_db,
                     &target_sid,
                     &detail.session.project,
                     &project_path,
-                    &detail.session.title,
+                    &clean_title,
                     &redacted_events,
                     now_epoch * 1000,
                 )?;
@@ -818,7 +864,7 @@ pub fn migrate_session_native_with_options(
                     &home.backups_dir(),
                     &target_sid,
                     &project_path,
-                    &detail.session.title,
+                    &clean_title,
                     &redacted_events,
                     now_epoch * 1000,
                     &mut backup_path,
@@ -855,8 +901,8 @@ pub fn migrate_session_native_with_options(
     let handoff_id = uuid::Uuid::new_v4().to_string();
     let target_path_str = target_path.to_string_lossy().into_owned();
     let content_md = format!(
-        "<!-- target_path: {target_path_str} -->\n# Native Migration: {}\n\n- Source session: `{}` ({})\n- Target agent: `{target}`\n- Target session: `{target_sid}`\n- Resume command: `{resume_command}`\n- Events written: {}\n- Secrets redacted: {secrets_redacted}\n",
-        detail.session.title,
+        "<!-- target_path: {target_path_str} -->\n<!-- migration_fp: {migration_fp} -->\n# Native Migration: {}\n\n- Source session: `{}` ({})\n- Target agent: `{target}`\n- Target session: `{target_sid}`\n- Resume command: `{resume_command}`\n- Events written: {}\n- Secrets redacted: {secrets_redacted}\n",
+        clean_title,
         req.session_id,
         detail.session.source,
         redacted_events.len()
@@ -873,7 +919,7 @@ pub fn migrate_session_native_with_options(
         params![
             handoff_id,
             detail.session.project,
-            format!("Migrate: {}", detail.session.title),
+            format!("Migrate: {}", clean_title),
             target,
             src_ids_json,
             content_md,
@@ -1394,7 +1440,7 @@ fn write_workbuddy_session(
 
     let wb_db = workbuddy_root.join("workbuddy.db");
     if wb_db.is_file() {
-        let _ = backup_file(&wb_db, backups_dir, "migrate-workbuddy-db")?;
+        let _ = backup_sqlite_file(&wb_db, backups_dir, "migrate-workbuddy-db")?;
         if let Ok(conn) = Connection::open(&wb_db) {
             let _ = conn.execute_batch("PRAGMA busy_timeout = 3000;");
             let cols: HashSet<String> = conn
@@ -1740,23 +1786,34 @@ fn write_cursor_session(
             obj.insert("conversationMap".into(), json!({}));
         }
     } else {
-        let old_raw: String = tx
+        let old_raw: Option<String> = tx
             .query_row(
                 "SELECT CAST(value AS TEXT) FROM workspace.ItemTable WHERE key='composer.composerData'",
                 [],
                 |r| r.get(0),
             )
-            .unwrap_or_else(|_| r#"{"allComposers":[]}"#.to_string());
-        let mut index: serde_json::Value =
-            serde_json::from_str(&old_raw).unwrap_or_else(|_| json!({"allComposers":[]}));
-        if let Some(obj) = index.as_object_mut() {
-            let entry = obj
-                .entry("allComposers")
-                .or_insert_with(|| json!([]));
-            if let Some(arr) = entry.as_array_mut() {
-                arr.insert(0, meta.clone());
-            }
-        }
+            .optional()?;
+        let mut index: serde_json::Value = match old_raw {
+            None => json!({"allComposers": []}),
+            Some(raw) => serde_json::from_str(&raw).map_err(|e| {
+                MemoryError::Config(format!(
+                    "refusing to overwrite corrupt Cursor composer.composerData JSON: {e}"
+                ))
+            })?,
+        };
+        let obj = index.as_object_mut().ok_or_else(|| {
+            MemoryError::Config(
+                "refusing to overwrite Cursor composer.composerData: expected JSON object".into(),
+            )
+        })?;
+        let entry = obj.entry("allComposers").or_insert_with(|| json!([]));
+        let arr = entry.as_array_mut().ok_or_else(|| {
+            MemoryError::Config(
+                "refusing to overwrite Cursor composer.composerData: allComposers is not an array"
+                    .into(),
+            )
+        })?;
+        arr.insert(0, meta.clone());
         tx.execute(
             "INSERT OR REPLACE INTO workspace.ItemTable (key, value) VALUES ('composer.composerData', ?1)",
             params![index.to_string()],
@@ -1826,12 +1883,15 @@ fn write_qwen_work_jsonl_session(
 /// Build a redacted selective handoff draft from chosen sessions, events, and memory cards.
 pub fn build_handoff_draft(db: &MemoryDb, req: &HandoffDraftRequest) -> Result<HandoffDraft> {
     let mut md = String::new();
-    let title = req
+    let raw_title = req
         .title
         .clone()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("{} → {} Handoff", req.project, req.target_agent));
     let mut redacted_count = 0usize;
+    let (title, title_c) = redact_with_count(&raw_title);
+    redacted_count += title_c;
+    let mut resolved_project_path: Option<String> = None;
 
     md.push_str(&format!("# {title}\n\n"));
     md.push_str(&format!(
@@ -1845,45 +1905,123 @@ pub fn build_handoff_draft(db: &MemoryDb, req: &HandoffDraftRequest) -> Result<H
         md.push_str("## Selected Project Context\n\n");
         for mid in &req.memory_ids {
             if let Some(mem) = get_memory(db, mid)? {
-                let (body, c) = redact_with_count(&mem.body);
-                redacted_count += c;
-                md.push_str(&format!("### {}\n\n{}\n\n", mem.title, body.trim()));
+                if mem.status != "active" {
+                    return Err(MemoryError::InvalidInput(format!(
+                        "memory {mid} is not active (status={})",
+                        mem.status
+                    )));
+                }
+                if mem.scope == "project" && mem.project != req.project {
+                    return Err(MemoryError::InvalidInput(format!(
+                        "memory {mid} belongs to project '{}', not '{}'",
+                        mem.project, req.project
+                    )));
+                }
+                let (clean_mem_title, tc) = redact_with_count(&mem.title);
+                let (body, bc) = redact_with_count(&mem.body);
+                redacted_count += tc + bc;
+                md.push_str(&format!("### {}\n\n{}\n\n", clean_mem_title, body.trim()));
             }
+        }
+    }
+
+    // Validate all requested session IDs up front (ownership, privacy, and git path resolution).
+    let mut validated_sessions = Vec::new();
+    for sid in &req.session_ids {
+        if let Some(detail) = db.get_session_detail(sid, 1)? {
+            if detail.session.project != req.project {
+                return Err(MemoryError::InvalidInput(format!(
+                    "session {sid} belongs to project '{}', not '{}'",
+                    detail.session.project, req.project
+                )));
+            }
+            if detail.session.is_private {
+                return Err(MemoryError::InvalidInput(format!(
+                    "session {sid} is marked private and cannot be included in a handoff"
+                )));
+            }
+            if resolved_project_path.is_none() && !detail.session.project_path.trim().is_empty() {
+                resolved_project_path = Some(detail.session.project_path.clone());
+            }
+            validated_sessions.push(detail.session);
         }
     }
 
     if !req.event_ids.is_empty() {
         md.push_str("## Selected Conversation Highlights\n\n");
         for eid in &req.event_ids {
-            if let Some((role, content)) = db
+            if let Some((role, content, ev_project, is_private, ev_ppath)) = db
                 .conn()
                 .query_row(
-                    "SELECT role, content FROM events WHERE id = ?1",
+                    "SELECT e.role, e.content, e.project, COALESCE(s.is_private, 0), e.project_path
+                     FROM events e
+                     JOIN sessions s ON s.session_id = e.session_id
+                     WHERE e.id = ?1",
                     params![eid],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, i64>(3)?,
+                            r.get::<_, String>(4)?,
+                        ))
+                    },
                 )
                 .optional()?
             {
+                if ev_project != req.project {
+                    return Err(MemoryError::InvalidInput(format!(
+                        "event {eid} belongs to project '{ev_project}', not '{}'",
+                        req.project
+                    )));
+                }
+                if is_private != 0 {
+                    return Err(MemoryError::InvalidInput(format!(
+                        "event {eid} belongs to a private session and cannot be included in a handoff"
+                    )));
+                }
+                if resolved_project_path.is_none() && !ev_ppath.trim().is_empty() {
+                    resolved_project_path = Some(ev_ppath);
+                }
                 let (clean, c) = redact_with_count(&content);
                 redacted_count += c;
                 md.push_str(&format!("**{}**: {}\n\n", role, truncate_chars(clean.trim(), 800)));
             }
         }
-    } else if !req.session_ids.is_empty() {
+    } else if !validated_sessions.is_empty() {
         md.push_str("## Source Sessions\n\n");
-        for sid in &req.session_ids {
-            if let Some(detail) = db.get_session_detail(sid, 200)? {
-                md.push_str(&format!("### {} ({})\n\n", detail.session.title, detail.session.source));
-                for ev in detail.events.iter().rev().take(6).collect::<Vec<_>>().into_iter().rev() {
-                    if !matches!(ev.role.as_str(), "user" | "assistant") {
-                        continue;
-                    }
-                    let (clean, c) = redact_with_count(&ev.content);
-                    redacted_count += c;
-                    md.push_str(&format!("- **{}**: {}\n", ev.role, truncate_chars(clean.trim(), 320)));
-                }
-                md.push('\n');
+        for session in &validated_sessions {
+            let (clean_sess_title, tc) = redact_with_count(&session.title);
+            redacted_count += tc;
+            md.push_str(&format!("### {} ({})\n\n", clean_sess_title, session.source));
+            for ev in db.get_session_tail_turns(&session.session_id, 6)? {
+                let (clean, c) = redact_with_count(&ev.content);
+                redacted_count += c;
+                md.push_str(&format!("- **{}**: {}\n", ev.role, truncate_chars(clean.trim(), 320)));
             }
+            md.push('\n');
+        }
+    }
+
+    if resolved_project_path.is_none() {
+        resolved_project_path = db
+            .conn()
+            .query_row(
+                "SELECT project_path FROM sessions
+                 WHERE project = ?1 AND TRIM(project_path) != '' AND COALESCE(is_private, 0) = 0
+                 ORDER BY last_ts_epoch DESC LIMIT 1",
+                params![req.project],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+    }
+
+    if let Some(ref ppath) = resolved_project_path {
+        if let Some(snapshot) = collect_git_snapshot(Path::new(ppath)) {
+            let (clean_snapshot, sc) = redact_with_count(&snapshot);
+            redacted_count += sc;
+            md.push_str(&clean_snapshot);
         }
     }
 
@@ -1914,6 +2052,178 @@ pub fn build_handoff_draft(db: &MemoryDb, req: &HandoffDraftRequest) -> Result<H
     })
 }
 
+fn truncate_lines(text: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.len() <= max_lines {
+        return lines.join("\n");
+    }
+    let extra = lines.len() - max_lines;
+    let mut out = lines[..max_lines].join("\n");
+    out.push_str(&format!("\n... (+{extra} more lines)"));
+    out
+}
+
+fn run_git_readonly(repo: &Path, args: &[&str], timeout: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    let mut cmd = Command::new("git");
+    cmd.args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    configure_background_command(&mut cmd);
+
+    let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        const MAX_CAPTURE: usize = 64 * 1024;
+        let mut captured = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while let Ok(n) = stdout.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            if captured.len() < MAX_CAPTURE {
+                let keep = (MAX_CAPTURE - captured.len()).min(n);
+                captured.extend_from_slice(&chunk[..keep]);
+            }
+        }
+        let _ = tx.send(captured);
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let bytes = rx
+        .recv_timeout(remaining.max(std::time::Duration::from_millis(20)))
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn collect_git_snapshot(repo: &Path) -> Option<String> {
+    if !repo.is_dir() || !repo.join(".git").exists() {
+        return None;
+    }
+    let timeout = std::time::Duration::from_millis(500);
+    let branch = run_git_readonly(repo, &["rev-parse", "--abbrev-ref", "HEAD"], timeout)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let head = run_git_readonly(repo, &["rev-parse", "--short", "HEAD"], timeout)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let status = run_git_readonly(repo, &["status", "--short"], timeout);
+    let diff_stat = run_git_readonly(repo, &["diff", "--stat"], timeout);
+
+    if branch.is_none() && head.is_none() && status.is_none() && diff_stat.is_none() {
+        return None;
+    }
+
+    let mut out = String::from("## Repository Snapshot\n\n");
+    if let Some(b) = branch {
+        out.push_str(&format!("- Branch: `{b}`\n"));
+    }
+    if let Some(h) = head {
+        out.push_str(&format!("- HEAD: `{h}`\n"));
+    }
+    if let Some(st) = status {
+        let trimmed = truncate_lines(&st, 20);
+        if trimmed.is_empty() {
+            out.push_str("- Status: clean\n");
+        } else {
+            out.push_str(&format!("\n### Working Tree (`git status --short`)\n\n```text\n{trimmed}\n```\n"));
+        }
+    }
+    if let Some(ds) = diff_stat {
+        let trimmed = truncate_lines(&ds, 20);
+        if !trimmed.is_empty() {
+            out.push_str(&format!("\n### Diff Summary (`git diff --stat`)\n\n```text\n{trimmed}\n```\n"));
+        }
+    }
+    out.push('\n');
+    Some(out)
+}
+
+fn resolve_safe_repo_handoff_path(repo: &str) -> Result<PathBuf> {
+    let trimmed = repo.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(MemoryError::InvalidInput(
+            "write_repo_file path must not be empty".into(),
+        ));
+    }
+    let repo_path = Path::new(trimmed);
+    if repo_path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(MemoryError::InvalidInput(
+            "write_repo_file path must not contain '..' traversal segments".into(),
+        ));
+    }
+    if repo_path.exists() {
+        if !repo_path.is_dir() {
+            return Err(MemoryError::InvalidInput(
+                "write_repo_file path must be a directory".into(),
+            ));
+        }
+        let repo_canon = fs::canonicalize(repo_path)?;
+        let ai_dir = repo_canon.join(".ai-memory");
+        if ai_dir.exists() {
+            let ai_dir_canon = fs::canonicalize(&ai_dir)?;
+            if !ai_dir_canon.starts_with(&repo_canon) {
+                return Err(MemoryError::InvalidInput(
+                    "write_repo_file .ai-memory directory escapes repository root".into(),
+                ));
+            }
+        }
+        let target = ai_dir.join("HANDOFF.md");
+        if let Ok(meta) = fs::symlink_metadata(&target) {
+            if meta.file_type().is_symlink() {
+                if let Ok(target_canon) = fs::canonicalize(&target) {
+                    if !target_canon.starts_with(&repo_canon) {
+                        return Err(MemoryError::InvalidInput(
+                            "write_repo_file HANDOFF.md symlink escapes repository root".into(),
+                        ));
+                    }
+                } else {
+                    return Err(MemoryError::InvalidInput(
+                        "write_repo_file HANDOFF.md is a dangling symlink".into(),
+                    ));
+                }
+            }
+        }
+        Ok(target)
+    } else {
+        Ok(repo_path.join(".ai-memory").join("HANDOFF.md"))
+    }
+}
+
 /// Persist a selective handoff draft, optionally marking it `is_active_next` for the project
 /// and exporting `<repo>/.ai-memory/HANDOFF.md` with backup.
 pub fn save_handoff(
@@ -1927,7 +2237,7 @@ pub fn save_handoff(
 
     let mut backup_path: Option<String> = None;
     if let Some(ref repo) = req.write_repo_file {
-        let target = Path::new(repo).join(".ai-memory/HANDOFF.md");
+        let target = resolve_safe_repo_handoff_path(repo)?;
         if let Some(bak) = backup_file(&target, &home.backups_dir(), "handoff-md")? {
             backup_path = Some(bak.to_string_lossy().into_owned());
         }
@@ -2034,34 +2344,83 @@ pub fn delete_handoff(db: &MemoryDb, handoff_id: &str) -> Result<bool> {
     Ok(rows > 0)
 }
 
+fn compute_migration_fingerprint(
+    source_session_id: &str,
+    target_agent: &str,
+    include_l0_brief: bool,
+    selected_event_ids: Option<&[i64]>,
+    selected: &[EventRecord],
+    latest_source: Option<(i64, i64)>,
+) -> String {
+    let selection_repr = match selected_event_ids {
+        Some(ids) if !ids.is_empty() => {
+            let mut sorted: Vec<i64> = selected.iter().map(|e| e.id).collect();
+            sorted.sort_unstable();
+            sorted.dedup();
+            serde_json::to_string(&sorted).unwrap_or_default()
+        }
+        _ => "ALL".to_string(),
+    };
+    let (latest_id, latest_ts) = latest_source.unwrap_or((0, 0));
+    let payload = json!({
+        "source_session_id": source_session_id,
+        "target_agent": target_agent,
+        "include_l0_brief": include_l0_brief,
+        "selected": selection_repr,
+        "latest_event_id": latest_id,
+        "latest_ts_epoch": latest_ts,
+    })
+    .to_string();
+    sha256_hex_short(&payload, 16)
+}
+
 fn find_reusable_migration(
     db: &MemoryDb,
     source_session_id: &str,
     target_agent: &str,
+    migration_fp: &str,
 ) -> Result<Option<HandoffRecord>> {
     let needle = format!("\"{source_session_id}\"");
-    db.conn()
-        .query_row(
-            "SELECT id, project, title, mode, target_agent, source_session_ids_json,
-                    selected_memory_ids_json, content_md, resume_command, backup_path,
-                    is_active_next, created_at
-             FROM handoffs
-             WHERE mode = 'native_migration'
-               AND target_agent = ?1
-               AND source_session_ids_json LIKE '%' || ?2 || '%'
-             ORDER BY created_at DESC LIMIT 1",
-            params![target_agent, needle],
-            map_handoff_row,
-        )
-        .optional()
-        .map_err(Into::into)
+    let fp_marker = format!("<!-- migration_fp: {migration_fp} -->");
+    let mut stmt = db.conn().prepare(
+        "SELECT id, project, title, mode, target_agent, source_session_ids_json,
+                selected_memory_ids_json, content_md, resume_command, backup_path,
+                is_active_next, created_at
+         FROM handoffs
+         WHERE mode = 'native_migration'
+           AND target_agent = ?1
+           AND source_session_ids_json LIKE '%' || ?2 || '%'
+           AND content_md LIKE '%' || ?3 || '%'
+         ORDER BY created_at DESC",
+    )?;
+    let rows = stmt.query_map(params![target_agent, needle, fp_marker], map_handoff_row)?;
+    for row in rows {
+        let rec = row?;
+        if rec.source_session_ids.iter().any(|s| s == source_session_id)
+            && extract_meta_migration_fp(&rec.content_md).as_deref() == Some(migration_fp)
+            && extract_meta_target_path(&rec.content_md)
+                .map(|p| Path::new(&p).exists())
+                .unwrap_or(false)
+        {
+            return Ok(Some(rec));
+        }
+    }
+    Ok(None)
+}
+
+fn extract_meta_comment(md: &str, key: &str) -> Option<String> {
+    let prefix = format!("<!-- {key}: ");
+    let start = md.find(&prefix)? + prefix.len();
+    let end = md[start..].find(" -->")? + start;
+    Some(md[start..end].trim().to_string())
 }
 
 fn extract_meta_target_path(md: &str) -> Option<String> {
-    let prefix = "<!-- target_path: ";
-    let start = md.find(prefix)? + prefix.len();
-    let end = md[start..].find(" -->")? + start;
-    Some(md[start..end].trim().to_string())
+    extract_meta_comment(md, "target_path")
+}
+
+fn extract_meta_migration_fp(md: &str) -> Option<String> {
+    extract_meta_comment(md, "migration_fp")
 }
 
 fn extract_resume_id(cmd: &str) -> Option<String> {

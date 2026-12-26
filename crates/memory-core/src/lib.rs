@@ -47,9 +47,10 @@ pub use auto_organize::{
     ProjectDeltaCandidate,
 };
 pub use config::{
-    atomic_write, backup_file, configure_background_command, AppConfig, AutoOrganizeConfig,
-    AutoOrganizeMode, AutoOrganizeScope, CustomProjectConfig, CustomSourceConfig, MemoryHome,
-    OrganizeEngine, OrganizePreferences, UiPreferences, UpdateSource,
+    atomic_write, backup_file, backup_sqlite_file, configure_background_command, AppConfig,
+    AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeScope, CustomProjectConfig,
+    CustomSourceConfig, MemoryHome, OrganizeEngine, OrganizePreferences, UiPreferences,
+    UpdateSource,
 };
 pub use connect::{
     apply_mcp_patch, detect_agents, format_hook_command, format_hook_command_for,
@@ -64,7 +65,7 @@ pub use markdown_sync::{has_static_ai_memory_sync, sync_project_markdown};
 pub use memory_mgr::{
     approve_memory, archive_memory, bulk_resolve_legacy_pending, delete_memory, get_memory,
     get_project_context, invalidate_memory, list_memories, propose_memory, read_l0,
-    resolve_conflict, upsert_memory, write_l0,
+    resolve_conflict, upsert_memory, write_l0, MEMORY_GUARDRAIL_NOTICE,
 };
 pub use models::*;
 pub use native_memories::{
@@ -86,7 +87,8 @@ pub use text::{
     canonical_project_from_path, compact_whitespace, detect_caller_agent_from_env,
     encode_claude_project_dir, estimate_tokens, is_cjk, is_noise_project_path,
     normalize_caller_agent, normalize_timestamp, now_iso_and_epoch, parse_date_bound,
-    project_name_from_path, slice_chars, slugify, snippet_around, truncate_chars,
+    project_name_from_path, resolve_project_key, slice_chars, slugify, snippet_around,
+    truncate_chars,
 };
 pub use tokenizer::{build_fts_query, build_fts_query_any, tokenize_for_fts};
 pub use transfer::{

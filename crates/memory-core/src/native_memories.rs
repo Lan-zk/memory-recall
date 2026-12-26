@@ -60,6 +60,8 @@ struct Frontmatter {
     description: Option<String>,
     mem_type: Option<String>,
     origin_session_id: Option<String>,
+    globs: Vec<String>,
+    always_apply: Option<bool>,
 }
 
 struct ParsedNativeEntry {
@@ -113,6 +115,9 @@ pub fn sync_native_memories(
     let (now, _) = now_iso_and_epoch();
     let tx = db.conn().unchecked_transaction()?;
     {
+        let mut prev_native_stmt = tx.prepare_cached(
+            "SELECT title, body, adopted_memory_id FROM native_memories WHERE id = ?1",
+        )?;
         let mut stmt = tx.prepare_cached(
             "INSERT INTO native_memories (
                 id, source_agent, scope, project, project_path, kind, title, summary, body,
@@ -134,6 +139,13 @@ pub fn sync_native_memories(
                 file_mtime = excluded.file_mtime,
                 token_estimate = excluded.token_estimate,
                 updated_at = excluded.updated_at",
+        )?;
+        let mut mem_lookup_stmt =
+            tx.prepare_cached("SELECT status, body FROM memories WHERE id = ?1")?;
+        let mut mem_refresh_stmt = tx.prepare_cached(
+            "UPDATE memories
+             SET title = ?2, summary = ?3, body = ?4, token_estimate = ?5, updated_at = ?6
+             WHERE id = ?1",
         )?;
 
         for entry in &collected {
@@ -162,6 +174,10 @@ pub fn sync_native_memories(
                 entry.project_path.as_str()
             };
 
+            let prev_native: Option<(String, String, Option<String>)> = prev_native_stmt
+                .query_row(params![&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .optional()?;
+
             stmt.execute(params![
                 id,
                 entry.source_agent,
@@ -179,6 +195,25 @@ pub fn sync_native_memories(
                 tok,
                 now,
             ])?;
+
+            // Propagate source edits to active, unedited L1 cards adopted from this native memory.
+            if let Some((old_title, old_body, Some(mem_id))) = prev_native {
+                if old_body != body || old_title != title {
+                    let linked: Option<(String, String)> = mem_lookup_stmt
+                        .query_row(params![&mem_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .optional()?;
+                    if let Some((status, current_body)) = linked {
+                        if status == "active" && current_body.trim() == old_body.trim() {
+                            let mem_tok =
+                                estimate_tokens(&format!("{title}\n{summary}\n{body}")) as i64;
+                            mem_refresh_stmt.execute(params![
+                                mem_id, title, summary, body, mem_tok, now,
+                            ])?;
+                        }
+                    }
+                }
+            }
+
             stats.upserted += 1;
             *by_agent_map
                 .entry(entry.source_agent.to_string())
@@ -270,17 +305,23 @@ pub fn adopt_native_memory(
 ) -> Result<MemoryRecord> {
     let rec = get_native_memory(db, native_id)?
         .ok_or_else(|| MemoryError::NotFound(format!("native memory not found: {native_id}")))?;
+    // Conditional Cursor rules (alwaysApply=false or non-empty globs) stay in cold index.
+    let effective_auto_load = if is_conditional_cursor_rule(&rec) {
+        false
+    } else {
+        auto_load
+    };
 
     if let Some(ref existing_id) = rec.adopted_memory_id {
         if let Some(mut existing) = get_memory(db, existing_id)? {
             if existing.status == "active" {
-                if existing.auto_load != auto_load {
+                if existing.auto_load != effective_auto_load {
                     let (now, _) = now_iso_and_epoch();
                     db.conn().execute(
                         "UPDATE memories SET auto_load = ?2, updated_at = ?3 WHERE id = ?1",
-                        params![existing.id, if auto_load { 1 } else { 0 }, now],
+                        params![existing.id, if effective_auto_load { 1 } else { 0 }, now],
                     )?;
-                    existing.auto_load = auto_load;
+                    existing.auto_load = effective_auto_load;
                     existing.updated_at = now;
                 }
                 return Ok(existing);
@@ -300,7 +341,7 @@ pub fn adopt_native_memory(
             summary: rec.summary.clone(),
             body: rec.body.clone(),
             status: Some("active".to_string()),
-            auto_load,
+            auto_load: effective_auto_load,
             source_session_id: rec.origin_session_id.clone(),
             source_event_id: None,
             source_agent: Some(rec.source_agent.clone()),
@@ -815,6 +856,19 @@ fn sync_cursor_rules(
             continue;
         }
         let title = derive_md_title(&fm, body, path);
+        let has_globs = !fm.globs.is_empty();
+        let always_apply = match fm.always_apply {
+            Some(val) => val,
+            None => !has_globs && ext == "md",
+        };
+        let body = if !always_apply || has_globs {
+            format!(
+                "{}\n{body}",
+                format_cursor_applicability_header(&fm.globs, always_apply)
+            )
+        } else {
+            body.to_string()
+        };
         out.push(ParsedNativeEntry {
             source_agent: "cursor",
             scope: "global",
@@ -822,7 +876,7 @@ fn sync_cursor_rules(
             project_path: String::new(),
             kind: "rule",
             title,
-            body: body.to_string(),
+            body,
             origin_path: normalize_origin_path(path),
             section_key: String::new(),
             origin_session_id: fm.origin_session_id,
@@ -901,6 +955,7 @@ fn parse_yaml_frontmatter(raw: &str) -> (Frontmatter, &str) {
 
     let mut fm = Frontmatter::default();
     let mut in_metadata = false;
+    let mut in_globs = false;
     let mut offset = 0usize;
     let mut found_end = None;
 
@@ -917,15 +972,33 @@ fn parse_yaml_frontmatter(raw: &str) -> (Frontmatter, &str) {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
+        if in_globs {
+            if let Some(item_raw) = trimmed
+                .strip_prefix("- ")
+                .or_else(|| trimmed.strip_prefix("-\t"))
+            {
+                let item = unquote_yaml_value(item_raw.trim());
+                if !item.is_empty() && !matches!(item.as_str(), "null" | "~") {
+                    fm.globs.push(item);
+                }
+                continue;
+            }
+            if is_indented {
+                continue;
+            }
+            in_globs = false;
+        }
         let Some((key, val_raw)) = trimmed.split_once(':') else {
             continue;
         };
         let key = key.trim();
-        let val = unquote_yaml_value(val_raw.trim());
+        let val_trimmed = val_raw.trim();
+        let val = unquote_yaml_value(val_trimmed);
 
         if !is_indented {
             if key == "metadata" {
                 in_metadata = true;
+                in_globs = false;
                 continue;
             }
             in_metadata = false;
@@ -935,6 +1008,16 @@ fn parse_yaml_frontmatter(raw: &str) -> (Frontmatter, &str) {
                 "type" if !val.is_empty() => fm.mem_type = Some(val),
                 "originSessionId" | "origin_session_id" if !val.is_empty() => {
                     fm.origin_session_id = Some(val);
+                }
+                "globs" => {
+                    if val_trimmed.is_empty() {
+                        in_globs = true;
+                    } else {
+                        fm.globs = parse_yaml_globs_value(val_trimmed);
+                    }
+                }
+                "alwaysApply" | "always_apply" => {
+                    fm.always_apply = parse_yaml_bool(&val);
                 }
                 _ => {}
             }
@@ -963,6 +1046,62 @@ fn parse_yaml_frontmatter(raw: &str) -> (Frontmatter, &str) {
         Some(end) => (fm, &after_open[end..]),
         None => (Frontmatter::default(), s),
     }
+}
+
+fn parse_yaml_globs_value(val_trimmed: &str) -> Vec<String> {
+    if matches!(val_trimmed, "[]" | "null" | "~") {
+        return Vec::new();
+    }
+    if val_trimmed.starts_with('[') && val_trimmed.ends_with(']') {
+        let inner = &val_trimmed[1..val_trimmed.len() - 1];
+        return inner
+            .split(',')
+            .map(|part| unquote_yaml_value(part.trim()))
+            .filter(|s| !s.is_empty() && !matches!(s.as_str(), "null" | "~"))
+            .collect();
+    }
+    let single = unquote_yaml_value(val_trimmed);
+    if single.is_empty() || matches!(single.as_str(), "null" | "~") {
+        Vec::new()
+    } else {
+        vec![single]
+    }
+}
+
+fn parse_yaml_bool(val: &str) -> Option<bool> {
+    match val.trim().to_ascii_lowercase().as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn format_cursor_applicability_header(globs: &[String], always_apply: bool) -> String {
+    if globs.is_empty() {
+        format!("[适用范围: alwaysApply={always_apply}]")
+    } else {
+        format!("[适用范围: globs={} | alwaysApply={always_apply}]", globs.join(", "))
+    }
+}
+
+fn is_conditional_cursor_rule(rec: &NativeMemoryRecord) -> bool {
+    if rec.source_agent != "cursor" {
+        return false;
+    }
+    let first_line = rec.body.lines().next().unwrap_or("").trim();
+    let Some(inner) = first_line
+        .strip_prefix("[适用范围: ")
+        .and_then(|s| s.strip_suffix(']'))
+    else {
+        return false;
+    };
+    inner.split('|').map(str::trim).any(|part| {
+        part == "alwaysApply=false"
+            || part
+                .strip_prefix("globs=")
+                .map(|g| !g.trim().is_empty())
+                .unwrap_or(false)
+    })
 }
 
 fn unquote_yaml_value(v: &str) -> String {

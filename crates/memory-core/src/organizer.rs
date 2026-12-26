@@ -3,7 +3,7 @@
 //! isolated headless mode with progress/cancel/timeout control, parses strict JSON output,
 //! and applies brief/card/obsolete updates safely.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -19,8 +19,9 @@ use crate::ai_provider::{
     invoke_builtin_llm, redact_ai_error, AiConfig, AiConfigItem, BuiltinLlmResponse,
 };
 use crate::auto_organize::{
-    epoch_to_iso_rfc3339, get_organize_watermark, insert_organize_run, is_quota_or_auth_error,
-    upsert_organize_watermark, OrganizeRunRecord, OrganizeWatermarkRecord,
+    capture_project_l1_snapshot, count_project_brief_updates, epoch_to_iso_rfc3339,
+    get_organize_watermark, insert_organize_run, is_quota_or_auth_error, upsert_organize_watermark,
+    OrganizeRunRecord, OrganizeWatermarkRecord,
 };
 use crate::config::{configure_background_command, resolve_user_home_dir, AppConfig, OrganizeEngine};
 use crate::db::MemoryDb;
@@ -41,12 +42,15 @@ const CANCEL_POLL_MS: u64 = 150;
 const PROGRESS_TICK_MS: u64 = 400;
 const DIGEST_PREVIEW_CHARS: usize = 1200;
 const MAX_EVENTS_PER_SESSION: usize = 80;
-const AUTO_APPLY_ACTIVE_CONFIDENCE: f32 = 0.70;
+const AUTO_APPLY_HOT_CONFIDENCE: f32 = 0.75;
+const AUTO_APPLY_COLD_CONFIDENCE: f32 = 0.55;
+const DEFAULT_CARD_CONFIDENCE: f32 = 0.50;
 const AUTO_APPLY_MIN_CONTENT_CHARS: usize = 12;
 const AUTO_LOAD_MAX_CARDS: usize = 12;
 const AUTO_LOAD_MAX_TOKENS: usize = 2_800;
 const MIN_L0_BRIEF_CHARS: usize = 20;
 const MAX_L0_BRIEF_CHARS: usize = 800;
+const L0_REGROUND_INTERVAL: i64 = 8;
 const CLAUDE_ORGANIZE_SYSTEM_PROMPT: &str =
     "你是精准的软件工程记忆整理器。仅依据输入脱敏摘要输出严格 JSON，禁止调用工具或输出额外解释。";
 
@@ -150,6 +154,10 @@ pub struct OrganizePreview {
     pub global_native_memory_count: usize,
     pub max_event_id: i64,
     pub max_native_mtime: i64,
+    #[serde(default)]
+    pub included_event_ids: Vec<i64>,
+    #[serde(default)]
+    pub next_event_id: Option<i64>,
     pub digest_preview: String,
     pub digest: String,
 }
@@ -412,43 +420,70 @@ pub fn preview_organize_scope(db: &MemoryDb, req: &OrganizeRequest) -> Result<Or
     Ok(preview)
 }
 
-fn fetch_session_events_since(
+fn fetch_delta_events_since(
     db: &MemoryDb,
-    session_id: &str,
+    project_key: &str,
     since_event_id: i64,
-    limit: usize,
-) -> Result<Vec<EventRecord>> {
-    let mut stmt = db.conn().prepare(
-        "SELECT id, event_uid, source, session_id, project, project_path, title, role,
-                content, raw_tool_summary, ts, ts_epoch, meta_json
-         FROM events
-         WHERE session_id = ?1 AND id > ?2
-         ORDER BY ts_epoch ASC, id ASC
-         LIMIT ?3",
-    )?;
-    let rows = stmt.query_map(
-        rusqlite::params![session_id, since_event_id, limit as i64],
-        |row| {
-            Ok(EventRecord {
-                id: row.get(0)?,
-                event_uid: row.get(1)?,
-                source: row.get(2)?,
-                session_id: row.get(3)?,
-                project: row.get(4)?,
-                project_path: row.get(5)?,
-                title: row.get(6)?,
-                role: row.get(7)?,
-                content: row.get(8)?,
-                raw_tool_summary: row.get(9)?,
-                ts: row.get(10)?,
-                ts_epoch: row.get(11)?,
-                meta_json: row.get(12)?,
-            })
-        },
-    )?;
+    since_epoch: Option<i64>,
+) -> Result<Vec<(EventRecord, String)>> {
+    let map_row = |row: &rusqlite::Row<'_>| {
+        let ev = EventRecord {
+            id: row.get(0)?,
+            event_uid: row.get(1)?,
+            source: row.get(2)?,
+            session_id: row.get(3)?,
+            project: row.get(4)?,
+            project_path: row.get(5)?,
+            title: row.get(6)?,
+            role: row.get(7)?,
+            content: row.get(8)?,
+            raw_tool_summary: row.get(9)?,
+            ts: row.get(10)?,
+            ts_epoch: row.get(11)?,
+            meta_json: row.get(12)?,
+        };
+        let sess_title: String = row.get(13)?;
+        Ok((ev, sess_title))
+    };
+
     let mut out = Vec::new();
-    for r in rows {
-        out.push(r?);
+    if let Some(cutoff) = since_epoch {
+        let mut stmt = db.conn().prepare(
+            "SELECT e.id, e.event_uid, e.source, e.session_id, e.project, e.project_path,
+                    e.title, e.role, e.content, e.raw_tool_summary, e.ts, e.ts_epoch, e.meta_json,
+                    COALESCE(NULLIF(s.title, ''), e.title)
+             FROM events e
+             LEFT JOIN sessions s ON s.session_id = e.session_id
+             WHERE e.project = ?1
+               AND e.id > ?2
+               AND e.ts_epoch >= ?3
+               AND COALESCE(s.is_private, 0) = 0
+               AND LOWER(e.role) != 'tool'
+               AND TRIM(e.content) != ''
+             ORDER BY e.id ASC",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![project_key, since_event_id, cutoff], map_row)?;
+        for r in rows {
+            out.push(r?);
+        }
+    } else {
+        let mut stmt = db.conn().prepare(
+            "SELECT e.id, e.event_uid, e.source, e.session_id, e.project, e.project_path,
+                    e.title, e.role, e.content, e.raw_tool_summary, e.ts, e.ts_epoch, e.meta_json,
+                    COALESCE(NULLIF(s.title, ''), e.title)
+             FROM events e
+             LEFT JOIN sessions s ON s.session_id = e.session_id
+             WHERE e.project = ?1
+               AND e.id > ?2
+               AND COALESCE(s.is_private, 0) = 0
+               AND LOWER(e.role) != 'tool'
+               AND TRIM(e.content) != ''
+             ORDER BY e.id ASC",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![project_key, since_event_id], map_row)?;
+        for r in rows {
+            out.push(r?);
+        }
     }
     Ok(out)
 }
@@ -472,42 +507,6 @@ fn preview_organize_scope_inner(
         .filter(|s| !s.is_empty())
         .collect();
 
-    let fetch_limit = if source_filter.is_empty() && req.since_event_id.is_none() {
-        max_sessions
-    } else {
-        (max_sessions * 4).clamp(100, 1000)
-    };
-
-    let mut sessions = if project_key.is_empty() {
-        Vec::new()
-    } else {
-        db.list_sessions(&SessionFilter {
-            project: Some(project_key.clone()),
-            since_epoch,
-            include_private: false,
-            limit: Some(fetch_limit),
-            ..Default::default()
-        })?
-    };
-
-    if !source_filter.is_empty() {
-        sessions.retain(|s| source_filter.contains(&s.source.to_ascii_lowercase()));
-    }
-    if let Some(since_id) = req.since_event_id {
-        let mut stmt = db.conn().prepare(
-            "SELECT DISTINCT session_id FROM events WHERE project = ?1 AND id > ?2",
-        )?;
-        let rows = stmt.query_map(rusqlite::params![project_key, since_id], |r| {
-            r.get::<_, String>(0)
-        })?;
-        let mut delta_sids = HashSet::new();
-        for r in rows {
-            delta_sids.insert(r?);
-        }
-        sessions.retain(|s| delta_sids.contains(&s.session_id));
-    }
-    sessions.truncate(max_sessions);
-
     let existing_memories = if project_key.is_empty() {
         Vec::new()
     } else {
@@ -529,6 +528,8 @@ fn preview_organize_scope_inner(
     let mut max_event_id = req.since_event_id.unwrap_or(0);
     let mut max_native_mtime = req.since_native_mtime.unwrap_or(0);
     let mut max_event_epoch = 0i64;
+    let mut included_event_ids: Vec<i64> = Vec::new();
+    let mut next_event_id: Option<i64> = None;
 
     if req.include_native_memories {
         let mut proj_native = if project_key.is_empty() {
@@ -600,104 +601,260 @@ fn preview_organize_scope_inner(
         }
     }
 
-    'outer: for sess in &sessions {
-        let events = if let Some(since_id) = req.since_event_id {
-            fetch_session_events_since(db, &sess.session_id, since_id, MAX_EVENTS_PER_SESSION)?
+    let session_count = if let Some(since_id) = req.since_event_id {
+        let delta_events = if project_key.is_empty() {
+            Vec::new()
         } else {
-            let Some(detail) = db.get_session_detail(&sess.session_id, MAX_EVENTS_PER_SESSION)? else {
-                continue;
-            };
-            detail.events
+            fetch_delta_events_since(db, &project_key, since_id, since_epoch)?
         };
-        if events.is_empty() {
-            continue;
+
+        struct GroupedSession {
+            source: String,
+            header: String,
+            lines: Vec<String>,
+            event_count: usize,
         }
-        let title_clean = compact_whitespace(&redact_secrets(&sess.title));
-        let header = format!(
-            "\n### Session {} [source={} title={}]",
-            sess.session_id,
-            sess.source,
-            truncate_chars(&title_clean, 64)
-        );
-        let header_tokens = estimate_tokens(&header);
-        if used_tokens + header_tokens > token_cap && !digest_parts.is_empty() {
-            will_truncate = true;
-            break 'outer;
-        }
-        let mut added_session_header = false;
+        let mut grouped: Vec<GroupedSession> = Vec::new();
+        let mut session_idx: HashMap<String, usize> = HashMap::new();
 
-        for ev in &events {
-            if ev.role.eq_ignore_ascii_case("tool") {
-                excluded_noise_count += 1;
-                max_event_id = max_event_id.max(ev.id);
-                max_event_epoch = max_event_epoch.max(ev.ts_epoch);
-                continue;
-            }
-            let raw = ev.content.trim();
-            if raw.is_empty() {
-                excluded_noise_count += 1;
-                max_event_id = max_event_id.max(ev.id);
-                max_event_epoch = max_event_epoch.max(ev.ts_epoch);
-                continue;
-            }
-            if is_xml_noise(raw) || is_candidate_noise(raw) {
-                excluded_noise_count += 1;
-                max_event_id = max_event_id.max(ev.id);
-                max_event_epoch = max_event_epoch.max(ev.ts_epoch);
-                continue;
-            }
-
-            let redacted = compact_whitespace(&redact_secrets(raw));
-            let clipped = truncate_chars(&redacted, 900);
-            let date: String = ev.ts.chars().take(10).collect();
-            let line = format!(
-                "- [event:{} {} {}] {}",
-                ev.id, ev.role, date, clipped
-            );
-            let line_tokens = estimate_tokens(&line);
-            let extra_header = if added_session_header {
-                0
-            } else {
-                header_tokens
-            };
-
-            if used_tokens + extra_header + line_tokens > token_cap {
-                if digest_parts.is_empty() {
-                    let remaining = token_cap.saturating_sub(extra_header).max(16);
-                    let max_chars = (remaining * 2).min(clipped.chars().count());
-                    if !added_session_header {
-                        digest_parts.push(header.clone());
-                        *sources_map.entry(sess.source.clone()).or_insert(0) += 1;
-                    }
-                    let short_line = format!(
-                        "- [event:{} {} {}] {}",
-                        ev.id,
-                        ev.role,
-                        date,
-                        truncate_chars(&clipped, max_chars)
-                    );
-                    digest_parts.push(short_line);
-                    event_count += 1;
+        if will_truncate {
+            next_event_id = delta_events
+                .iter()
+                .find(|(ev, _)| {
+                    source_filter.is_empty()
+                        || source_filter.contains(&ev.source.to_ascii_lowercase())
+                })
+                .map(|(ev, _)| ev.id);
+        } else {
+            for (idx, (ev, sess_title)) in delta_events.iter().enumerate() {
+                if !source_filter.is_empty()
+                    && !source_filter.contains(&ev.source.to_ascii_lowercase())
+                {
+                    continue;
+                }
+                let raw = ev.content.trim();
+                if raw.is_empty() || is_xml_noise(raw) || is_candidate_noise(raw) {
+                    excluded_noise_count += 1;
                     max_event_id = max_event_id.max(ev.id);
                     max_event_epoch = max_event_epoch.max(ev.ts_epoch);
+                    continue;
                 }
+
+                let existing_pos = session_idx.get(&ev.session_id).copied();
+                if let Some(pos) = existing_pos {
+                    if grouped[pos].event_count >= MAX_EVENTS_PER_SESSION {
+                        will_truncate = true;
+                        next_event_id = Some(ev.id);
+                        break;
+                    }
+                } else if grouped.len() >= max_sessions {
+                    will_truncate = true;
+                    next_event_id = Some(ev.id);
+                    break;
+                }
+
+                let title_clean = compact_whitespace(&redact_secrets(sess_title));
+                let header = if existing_pos.is_none() {
+                    Some(format!(
+                        "\n### Session {} [source={} title={}]",
+                        ev.session_id,
+                        ev.source,
+                        truncate_chars(&title_clean, 64)
+                    ))
+                } else {
+                    None
+                };
+                let extra_header = header.as_deref().map(estimate_tokens).unwrap_or(0);
+
+                let redacted = compact_whitespace(&redact_secrets(raw));
+                let clipped = truncate_chars(&redacted, 900);
+                let date: String = ev.ts.chars().take(10).collect();
+                let line = format!("- [event:{} {} {}] {}", ev.id, ev.role, date, clipped);
+                let line_tokens = estimate_tokens(&line);
+
+                if used_tokens + extra_header + line_tokens > token_cap {
+                    if digest_parts.is_empty() && grouped.is_empty() {
+                        let remaining = token_cap.saturating_sub(extra_header).max(16);
+                        let max_chars = (remaining * 2).min(clipped.chars().count());
+                        let short_line = format!(
+                            "- [event:{} {} {}] {}",
+                            ev.id,
+                            ev.role,
+                            date,
+                            truncate_chars(&clipped, max_chars)
+                        );
+                        let pos = grouped.len();
+                        session_idx.insert(ev.session_id.clone(), pos);
+                        grouped.push(GroupedSession {
+                            source: ev.source.clone(),
+                            header: header.unwrap_or_default(),
+                            lines: vec![short_line],
+                            event_count: 1,
+                        });
+                        event_count += 1;
+                        included_event_ids.push(ev.id);
+                        max_event_id = max_event_id.max(ev.id);
+                        max_event_epoch = max_event_epoch.max(ev.ts_epoch);
+                        next_event_id = delta_events[idx + 1..]
+                            .iter()
+                            .find(|(next_ev, _)| {
+                                source_filter.is_empty()
+                                    || source_filter
+                                        .contains(&next_ev.source.to_ascii_lowercase())
+                            })
+                            .map(|(next_ev, _)| next_ev.id);
+                    } else {
+                        next_event_id = Some(ev.id);
+                    }
+                    will_truncate = true;
+                    break;
+                }
+
+                let pos = if let Some(p) = existing_pos {
+                    p
+                } else {
+                    let p = grouped.len();
+                    session_idx.insert(ev.session_id.clone(), p);
+                    grouped.push(GroupedSession {
+                        source: ev.source.clone(),
+                        header: header.unwrap_or_default(),
+                        lines: Vec::new(),
+                        event_count: 0,
+                    });
+                    used_tokens += extra_header;
+                    p
+                };
+                grouped[pos].lines.push(line);
+                grouped[pos].event_count += 1;
+                used_tokens += line_tokens;
+                event_count += 1;
+                included_event_ids.push(ev.id);
+                max_event_id = max_event_id.max(ev.id);
+                max_event_epoch = max_event_epoch.max(ev.ts_epoch);
+            }
+        }
+
+        for g in &grouped {
+            digest_parts.push(g.header.clone());
+            digest_parts.extend(g.lines.iter().cloned());
+            *sources_map.entry(g.source.clone()).or_insert(0) += 1;
+        }
+        grouped.len()
+    } else {
+        let fetch_limit = if source_filter.is_empty() {
+            max_sessions
+        } else {
+            (max_sessions * 4).clamp(100, 1000)
+        };
+        let mut sessions = if project_key.is_empty() {
+            Vec::new()
+        } else {
+            db.list_sessions(&SessionFilter {
+                project: Some(project_key.clone()),
+                since_epoch,
+                include_private: false,
+                limit: Some(fetch_limit),
+                ..Default::default()
+            })?
+        };
+        if !source_filter.is_empty() {
+            sessions.retain(|s| source_filter.contains(&s.source.to_ascii_lowercase()));
+        }
+        sessions.truncate(max_sessions);
+
+        'outer: for sess in &sessions {
+            let Some(detail) = db.get_session_detail(&sess.session_id, MAX_EVENTS_PER_SESSION)?
+            else {
+                continue;
+            };
+            let events = detail.events;
+            if events.is_empty() {
+                continue;
+            }
+            let title_clean = compact_whitespace(&redact_secrets(&sess.title));
+            let header = format!(
+                "\n### Session {} [source={} title={}]",
+                sess.session_id,
+                sess.source,
+                truncate_chars(&title_clean, 64)
+            );
+            let header_tokens = estimate_tokens(&header);
+            if used_tokens + header_tokens > token_cap && !digest_parts.is_empty() {
                 will_truncate = true;
                 break 'outer;
             }
+            let mut added_session_header = false;
 
-            if !added_session_header {
-                digest_parts.push(header.clone());
-                used_tokens += header_tokens;
-                *sources_map.entry(sess.source.clone()).or_insert(0) += 1;
-                added_session_header = true;
+            for ev in &events {
+                if ev.role.eq_ignore_ascii_case("tool") {
+                    excluded_noise_count += 1;
+                    max_event_id = max_event_id.max(ev.id);
+                    max_event_epoch = max_event_epoch.max(ev.ts_epoch);
+                    continue;
+                }
+                let raw = ev.content.trim();
+                if raw.is_empty() || is_xml_noise(raw) || is_candidate_noise(raw) {
+                    excluded_noise_count += 1;
+                    max_event_id = max_event_id.max(ev.id);
+                    max_event_epoch = max_event_epoch.max(ev.ts_epoch);
+                    continue;
+                }
+
+                let redacted = compact_whitespace(&redact_secrets(raw));
+                let clipped = truncate_chars(&redacted, 900);
+                let date: String = ev.ts.chars().take(10).collect();
+                let line = format!("- [event:{} {} {}] {}", ev.id, ev.role, date, clipped);
+                let line_tokens = estimate_tokens(&line);
+                let extra_header = if added_session_header {
+                    0
+                } else {
+                    header_tokens
+                };
+
+                if used_tokens + extra_header + line_tokens > token_cap {
+                    if digest_parts.is_empty() {
+                        let remaining = token_cap.saturating_sub(extra_header).max(16);
+                        let max_chars = (remaining * 2).min(clipped.chars().count());
+                        if !added_session_header {
+                            digest_parts.push(header.clone());
+                            *sources_map.entry(sess.source.clone()).or_insert(0) += 1;
+                        }
+                        let short_line = format!(
+                            "- [event:{} {} {}] {}",
+                            ev.id,
+                            ev.role,
+                            date,
+                            truncate_chars(&clipped, max_chars)
+                        );
+                        digest_parts.push(short_line);
+                        event_count += 1;
+                        included_event_ids.push(ev.id);
+                        max_event_id = max_event_id.max(ev.id);
+                        max_event_epoch = max_event_epoch.max(ev.ts_epoch);
+                    }
+                    will_truncate = true;
+                    break 'outer;
+                }
+
+                if !added_session_header {
+                    digest_parts.push(header.clone());
+                    used_tokens += header_tokens;
+                    *sources_map.entry(sess.source.clone()).or_insert(0) += 1;
+                    added_session_header = true;
+                }
+                digest_parts.push(line);
+                used_tokens += line_tokens;
+                event_count += 1;
+                included_event_ids.push(ev.id);
+                max_event_id = max_event_id.max(ev.id);
+                max_event_epoch = max_event_epoch.max(ev.ts_epoch);
             }
-            digest_parts.push(line);
-            used_tokens += line_tokens;
-            event_count += 1;
-            max_event_id = max_event_id.max(ev.id);
-            max_event_epoch = max_event_epoch.max(ev.ts_epoch);
         }
-    }
+        sessions.len()
+    };
+
+    included_event_ids.sort_unstable();
+    included_event_ids.dedup();
 
     let digest = digest_parts.join("\n").trim().to_string();
     let estimated_input_tokens = estimate_tokens(&digest);
@@ -711,11 +868,6 @@ fn preview_organize_scope_inner(
     if req.check_obsolete {
         estimated_output_tokens += 140;
     }
-    let session_count = if req.since_event_id.is_some() {
-        sources_map.values().sum()
-    } else {
-        sessions.len()
-    };
     let sources_breakdown: Vec<(String, usize)> = sources_map.into_iter().collect();
     let digest_preview = truncate_chars(&digest, DIGEST_PREVIEW_CHARS);
 
@@ -736,6 +888,8 @@ fn preview_organize_scope_inner(
             global_native_memory_count,
             max_event_id,
             max_native_mtime,
+            included_event_ids,
+            next_event_id,
             digest_preview,
             digest,
         },
@@ -913,6 +1067,7 @@ pub fn build_organize_prompt(
     out.push_str("- 若暂无高复用持久硬事实，必须返回 `\"brief\": null`（宁缺毋滥，绝不硬凑）。\n\n");
     out.push_str("约束：\n");
     out.push_str("- 只能引用摘要中真实出现的 `event:<id>`。\n");
+    out.push_str("- 新证据与 active L1 卡片是真相源；现有 L0 简报仅作结构参考，凡与新证据矛盾的陈述必须删除或重写，严禁沿用旧表述。\n");
     out.push_str("- 忽略 skill 注入提示、Agent 复述确认话术、临时 git/build 状态日志。\n");
     out.push_str("- 若 `extract_memories=false` 返回 `\"cards\": []`；若 `check_obsolete=false` 返回 `\"obsolete_memory_ids\": []`。\n");
     if req.since_event_id.is_some() || req.since_native_mtime.is_some() {
@@ -926,7 +1081,7 @@ pub fn build_organize_prompt(
 
     if req.generate_brief {
         if let Some(brief) = existing_brief.map(str::trim).filter(|s| !s.is_empty()) {
-            out.push_str("## 现有 L0 简报（参考并按新证据更新）\n");
+            out.push_str("## 现有 L0 简报（仅作结构参考；以新证据与 active L1 卡片为准，矛盾内容必须删除或重写）\n");
             out.push_str(&redact_secrets(brief));
             out.push_str("\n\n");
         }
@@ -1076,7 +1231,7 @@ pub fn parse_agent_organize_output(
                 .get("confidence")
                 .and_then(Value::as_f64)
                 .map(|c| (c as f32).clamp(0.0, 1.0))
-                .unwrap_or(0.75);
+                .unwrap_or(DEFAULT_CARD_CONFIDENCE);
             let evidence_event_ids = item
                 .get("evidence_event_ids")
                 .and_then(Value::as_array)
@@ -1633,6 +1788,48 @@ fn is_near_duplicate_card(
     false
 }
 
+fn valid_obsolete_l1_ids(existing_memories: &[MemoryRecord]) -> HashSet<String> {
+    existing_memories
+        .iter()
+        .filter(|m| m.tier == "l1" && m.status == "active")
+        .map(|m| m.id.clone())
+        .collect()
+}
+
+fn append_warning(target: &mut Option<String>, note: &str) {
+    if note.is_empty() {
+        return;
+    }
+    *target = Some(match target.take() {
+        Some(prev) if !prev.is_empty() => format!("{prev}; {note}"),
+        _ => note.to_string(),
+    });
+}
+
+fn filter_valid_evidence_ids(ids: &[i64], valid_set: &HashSet<i64>) -> (Vec<i64>, usize) {
+    let mut kept = Vec::new();
+    let mut seen = HashSet::new();
+    let mut dropped = 0usize;
+    for &id in ids {
+        if valid_set.contains(&id) {
+            if seen.insert(id) {
+                kept.push(id);
+            }
+        } else {
+            dropped += 1;
+        }
+    }
+    (kept, dropped)
+}
+
+fn demote_memory_to_cold(db: &MemoryDb, memory_id: &str, now_iso: &str) -> Result<()> {
+    db.conn().execute(
+        "UPDATE memories SET auto_load = 0, updated_at = ?2 WHERE id = ?1",
+        rusqlite::params![memory_id, now_iso],
+    )?;
+    Ok(())
+}
+
 /// Run the organizer pipeline using an injectable command runner (enables deterministic tests
 /// without spawning external CLI binaries).
 pub fn run_agent_organize_with_runner<R, F>(
@@ -1721,13 +1918,16 @@ where
         .into_iter()
         .filter(|m| m.status != "archived")
         .collect::<Vec<_>>();
-    let valid_obsolete_ids: HashSet<String> = existing_memories
-        .iter()
-        .filter(|m| m.status != "stale")
-        .map(|m| m.id.clone())
-        .collect();
+    let valid_obsolete_ids = valid_obsolete_l1_ids(&existing_memories);
+    let prior_brief_updates = count_project_brief_updates(db, &preview.project_key)?;
+    let prompt_existing_brief =
+        if prior_brief_updates > 0 && prior_brief_updates % L0_REGROUND_INTERVAL == 0 {
+            None
+        } else {
+            existing_brief.as_deref()
+        };
 
-    let prompt = build_organize_prompt(req, &preview, existing_brief.as_deref(), &existing_memories);
+    let prompt = build_organize_prompt(req, &preview, prompt_existing_brief, &existing_memories);
     let tmp_out_path = if agent.id == "codex" {
         Some(std::env::temp_dir().join(format!("mrecall-codex-{}.txt", uuid::Uuid::new_v4())))
     } else {
@@ -1759,6 +1959,7 @@ where
             error_message: err_msg,
             created_at: now_iso.clone(),
             created_epoch: now_epoch,
+            l1_snapshot_json: String::new(),
         };
         let _ = insert_organize_run(db, &run);
         OrganizeFailure { error, run }
@@ -1934,8 +2135,23 @@ where
     } else {
         None
     };
+    let valid_digest_event_ids: HashSet<i64> = preview.included_event_ids.iter().copied().collect();
     let mut brief_applied = false;
     let mut raw_warning = parsed.raw_warning.clone();
+    let mut applied_cards = Vec::new();
+    let mut cards_applied = 0i64;
+    let mut cards_conflicted = 0i64;
+    let mut obsolete_marked_count = 0usize;
+    let mut obsolete_applied = Vec::new();
+    let mut seen_obsolete = HashSet::new();
+    let mut dropped_cards = 0usize;
+    let mut filtered_ev_count = 0usize;
+    let mut demoted_count = 0usize;
+    let mut l1_mutated = false;
+
+    let tx = db.conn().unchecked_transaction()?;
+    let mut l1_snapshot = capture_project_l1_snapshot(db, &preview.project_key)?;
+
     if req.write_mode == OrganizeWriteMode::DirectApply {
         if let Some(ref brief_text) = proposed_brief {
             let unchanged = existing_brief
@@ -1945,29 +2161,21 @@ where
                     let _ = write_l0(db, &preview.project_key, brief_text, Some(source_agent))?;
                     brief_applied = true;
                 } else {
-                    raw_warning = Some(
-                        raw_warning
-                            .map(|w| format!("{w}; rejected low-quality or refusal L0 brief"))
-                            .unwrap_or_else(|| "rejected low-quality or refusal L0 brief".to_string()),
-                    );
+                    append_warning(&mut raw_warning, "rejected low-quality or refusal L0 brief");
                 }
             }
         }
     }
 
-    let mut applied_cards = Vec::new();
-    let mut cards_applied = 0i64;
-    let mut cards_conflicted = 0i64;
-    let mut obsolete_marked_count = 0usize;
-    let mut obsolete_applied = Vec::new();
-    let mut seen_obsolete = HashSet::new();
-
     if req.extract_memories {
         match req.write_mode {
             OrganizeWriteMode::PendingReview => {
                 for card in &parsed.cards {
+                    let (valid_ev_ids, dropped_ev) =
+                        filter_valid_evidence_ids(&card.evidence_event_ids, &valid_digest_event_ids);
+                    filtered_ev_count += dropped_ev;
                     let summary = truncate_chars(&compact_whitespace(&card.content), 110);
-                    let first_ev = card.evidence_event_ids.first().copied();
+                    let first_ev = valid_ev_ids.first().copied();
                     let rec = propose_memory(
                         db,
                         &MemoryInput {
@@ -1986,6 +2194,8 @@ where
                             source_agent: Some(source_agent.to_string()),
                         },
                     )?;
+                    l1_snapshot.created_ids.push(rec.id.clone());
+                    l1_mutated = true;
                     if rec.status == "conflict" {
                         cards_conflicted += 1;
                     }
@@ -1996,7 +2206,7 @@ where
                         content: rec.body,
                         confidence: card.confidence,
                         status: rec.status,
-                        evidence_event_ids: card.evidence_event_ids.clone(),
+                        evidence_event_ids: valid_ev_ids,
                     });
                 }
             }
@@ -2014,24 +2224,51 @@ where
                     .sum();
 
                 for card in &parsed.cards {
-                    // Gate 1: zero-approval autonomous gate — drop low-confidence / short / noisy items.
-                    if card.confidence < AUTO_APPLY_ACTIVE_CONFIDENCE
-                        || card.content.chars().count() < AUTO_APPLY_MIN_CONTENT_CHARS
+                    if card.content.chars().count() < AUTO_APPLY_MIN_CONTENT_CHARS
                         || is_candidate_noise(&card.content)
                     {
+                        dropped_cards += 1;
                         continue;
                     }
+
+                    let (valid_ev_ids, dropped_ev) =
+                        filter_valid_evidence_ids(&card.evidence_event_ids, &valid_digest_event_ids);
+                    filtered_ev_count += dropped_ev;
+
+                    let has_native_fallback = req.include_native_memories
+                        && preview.native_memory_count > 0
+                        && valid_ev_ids.is_empty();
+
+                    // 3-tier autonomous admission:
+                    // - Tier 1 (Hot): confidence >= 0.75 with real digest event evidence
+                    // - Tier 2 (Cold L1): confidence >= 0.55 with real event evidence, OR
+                    //   confidence >= 0.75 grounded in fed native memories
+                    // - Tier 3 (Drop silently): < 0.55 or unverified evidence
+                    let tier_wants_hot = if card.confidence >= AUTO_APPLY_HOT_CONFIDENCE
+                        && !valid_ev_ids.is_empty()
+                    {
+                        true
+                    } else if (card.confidence >= AUTO_APPLY_COLD_CONFIDENCE
+                        && !valid_ev_ids.is_empty())
+                        || (card.confidence >= AUTO_APPLY_HOT_CONFIDENCE && has_native_fallback)
+                    {
+                        false
+                    } else {
+                        dropped_cards += 1;
+                        continue;
+                    };
 
                     let explicit_supersede = card.supersedes_memory_id.as_deref().filter(|old_id| {
                         active_l1.iter().any(|m| {
                             m.id == *old_id
                                 && m.scope == "project"
                                 && m.project == preview.project_key
+                                && m.tier == "l1"
                                 && m.status == "active"
                         })
                     });
 
-                    // Gate 2: near-duplicate suppression against existing active L1 cards.
+                    // Near-duplicate suppression against existing active L1 cards.
                     if is_near_duplicate_card(
                         &card.title,
                         &card.content,
@@ -2041,23 +2278,9 @@ where
                         continue;
                     }
 
-                    // Gate 3: auto-supersede either explicit target or overlapping same-project active L1 card.
-                    let auto_overlap_id = if explicit_supersede.is_none() {
-                        active_l1
-                            .iter()
-                            .find(|m| {
-                                m.scope == "project"
-                                    && m.project == preview.project_key
-                                    && m.status == "active"
-                                    && title_overlap_score(&card.title, &m.title) >= 0.5
-                                    && m.body.trim() != card.content.trim()
-                            })
-                            .map(|m| m.id.clone())
-                    } else {
-                        None
-                    };
-                    let supersede_target = explicit_supersede.or(auto_overlap_id.as_deref());
-                    if let Some(old_id) = supersede_target {
+                    // Only explicit `supersedes_memory_id` marks an old active L1 card stale.
+                    // Title overlap alone demotes overlapping hot cards to cold (`auto_load = false`).
+                    if let Some(old_id) = explicit_supersede {
                         if invalidate_memory(db, old_id).is_ok() {
                             if let Some(pos) = active_l1.iter().position(|m| m.id == old_id) {
                                 let removed = active_l1.remove(pos);
@@ -2072,16 +2295,44 @@ where
                                 obsolete_applied.push(old_id.to_string());
                             }
                         }
+                    } else {
+                        let overlap_ids: Vec<String> = active_l1
+                            .iter()
+                            .filter(|m| {
+                                m.scope == "project"
+                                    && m.project == preview.project_key
+                                    && m.tier == "l1"
+                                    && m.status == "active"
+                                    && m.auto_load
+                                    && title_overlap_score(&card.title, &m.title) >= 0.5
+                                    && m.body.trim() != card.content.trim()
+                            })
+                            .map(|m| m.id.clone())
+                            .collect();
+                        for oid in overlap_ids {
+                            if demote_memory_to_cold(db, &oid, &now_iso).is_ok() {
+                                demoted_count += 1;
+                                if let Some(m) = active_l1.iter_mut().find(|m| m.id == oid) {
+                                    if m.auto_load {
+                                        m.auto_load = false;
+                                        auto_load_count = auto_load_count.saturating_sub(1);
+                                        auto_load_tokens = auto_load_tokens
+                                            .saturating_sub(m.token_estimate.max(1) as usize);
+                                    }
+                                }
+                            }
+                        }
                     }
 
-                    // Gate 4: auto-load budget cap (< 12 auto-loaded L1 cards AND < 2800 tokens).
+                    // Auto-load budget cap (< 12 auto-loaded L1 cards AND < 2800 tokens).
                     let summary = truncate_chars(&compact_whitespace(&card.content), 110);
                     let est_tok =
                         estimate_tokens(&format!("{}\n{}\n{}", card.title, summary, card.content));
-                    let auto_load = auto_load_count < AUTO_LOAD_MAX_CARDS
+                    let auto_load = tier_wants_hot
+                        && auto_load_count < AUTO_LOAD_MAX_CARDS
                         && auto_load_tokens + est_tok < AUTO_LOAD_MAX_TOKENS;
 
-                    let first_ev = card.evidence_event_ids.first().copied();
+                    let first_ev = valid_ev_ids.first().copied();
                     let rec = upsert_memory(
                         db,
                         &MemoryInput {
@@ -2100,6 +2351,8 @@ where
                             source_agent: Some(source_agent.to_string()),
                         },
                     )?;
+                    l1_snapshot.created_ids.push(rec.id.clone());
+                    l1_mutated = true;
                     cards_applied += 1;
                     if rec.auto_load {
                         auto_load_count += 1;
@@ -2113,7 +2366,7 @@ where
                         content: rec.body,
                         confidence: card.confidence,
                         status: rec.status,
-                        evidence_event_ids: card.evidence_event_ids.clone(),
+                        evidence_event_ids: valid_ev_ids,
                     });
                 }
             }
@@ -2121,27 +2374,72 @@ where
     }
 
     if req.check_obsolete {
-        for id in &parsed.obsolete_memory_ids {
-            if !seen_obsolete.insert(id.clone()) {
-                continue;
+        if req.write_mode == OrganizeWriteMode::PendingReview {
+            let mut skipped_obsolete = Vec::new();
+            for id in &parsed.obsolete_memory_ids {
+                if seen_obsolete.insert(id.clone()) && valid_obsolete_ids.contains(id) {
+                    skipped_obsolete.push(id.clone());
+                }
             }
-            if !valid_obsolete_ids.contains(id) {
-                continue;
+            if !skipped_obsolete.is_empty() {
+                append_warning(
+                    &mut raw_warning,
+                    &format!(
+                        "pending review skipped invalidating {} obsolete L1 memory id(s): {}",
+                        skipped_obsolete.len(),
+                        skipped_obsolete.join(", ")
+                    ),
+                );
             }
-            if invalidate_memory(db, id).is_ok() {
-                obsolete_marked_count += 1;
-                obsolete_applied.push(id.clone());
+        } else {
+            for id in &parsed.obsolete_memory_ids {
+                if !seen_obsolete.insert(id.clone()) {
+                    continue;
+                }
+                if !valid_obsolete_ids.contains(id) {
+                    continue;
+                }
+                if invalidate_memory(db, id).is_ok() {
+                    l1_mutated = true;
+                    obsolete_marked_count += 1;
+                    obsolete_applied.push(id.clone());
+                }
             }
         }
     }
 
-    let is_noop = !brief_applied && applied_cards.is_empty() && obsolete_marked_count == 0;
+    if filtered_ev_count > 0 {
+        append_warning(
+            &mut raw_warning,
+            &format!("filtered {filtered_ev_count} unverified evidence event id(s)"),
+        );
+    }
+    if dropped_cards > 0 {
+        append_warning(
+            &mut raw_warning,
+            &format!("dropped {dropped_cards} low-confidence or unverified card(s)"),
+        );
+    }
+    if demoted_count > 0 {
+        append_warning(
+            &mut raw_warning,
+            &format!("demoted {demoted_count} overlapping active L1 card(s) to cold"),
+        );
+    }
+
+    let is_noop =
+        !brief_applied && applied_cards.is_empty() && obsolete_marked_count == 0 && demoted_count == 0;
     let run_status = if is_noop { "noop" } else { "ok" };
     let run_id = uuid::Uuid::new_v4().to_string();
     let recorded_input_tokens = parsed
         .actual_input_tokens
         .unwrap_or(preview.estimated_input_tokens as u64) as i64;
     let recorded_output_tokens = parsed.actual_output_tokens.unwrap_or(0) as i64;
+    let l1_snapshot_json = if l1_mutated {
+        serde_json::to_string(&l1_snapshot).unwrap_or_default()
+    } else {
+        String::new()
+    };
 
     let run_record = OrganizeRunRecord {
         id: run_id.clone(),
@@ -2168,8 +2466,39 @@ where
         error_message: String::new(),
         created_at: now_iso.clone(),
         created_epoch: now_epoch,
+        l1_snapshot_json,
     };
     insert_organize_run(db, &run_record)?;
+
+    if req.sources.is_empty() {
+        let prev_wm = get_organize_watermark(db, &preview.project_key)?;
+        let new_wm = OrganizeWatermarkRecord {
+            project: preview.project_key.clone(),
+            last_event_id: prev_wm
+                .as_ref()
+                .map(|w| w.last_event_id)
+                .unwrap_or(0)
+                .max(preview.max_event_id),
+            last_event_epoch: prev_wm
+                .as_ref()
+                .map(|w| w.last_event_epoch)
+                .unwrap_or(0)
+                .max(max_event_epoch),
+            last_native_mtime: prev_wm
+                .as_ref()
+                .map(|w| w.last_native_mtime)
+                .unwrap_or(0)
+                .max(preview.max_native_mtime),
+            last_run_at: now_iso,
+            last_run_epoch: now_epoch,
+            last_status: "ok".to_string(),
+            consecutive_failures: 0,
+            next_retry_epoch: 0,
+        };
+        upsert_organize_watermark(db, &new_wm)?;
+    }
+
+    tx.commit()?;
 
     let (latest_sid, latest_stitle) = db
         .latest_session_for_project(&preview.project_key)
@@ -2225,32 +2554,6 @@ where
             detail,
         });
     }
-
-    let prev_wm = get_organize_watermark(db, &preview.project_key)?;
-    let new_wm = OrganizeWatermarkRecord {
-        project: preview.project_key.clone(),
-        last_event_id: prev_wm
-            .as_ref()
-            .map(|w| w.last_event_id)
-            .unwrap_or(0)
-            .max(preview.max_event_id),
-        last_event_epoch: prev_wm
-            .as_ref()
-            .map(|w| w.last_event_epoch)
-            .unwrap_or(0)
-            .max(max_event_epoch),
-        last_native_mtime: prev_wm
-            .as_ref()
-            .map(|w| w.last_native_mtime)
-            .unwrap_or(0)
-            .max(preview.max_native_mtime),
-        last_run_at: now_iso,
-        last_run_epoch: now_epoch,
-        last_status: "ok".to_string(),
-        consecutive_failures: 0,
-        next_retry_epoch: 0,
-    };
-    upsert_organize_watermark(db, &new_wm)?;
 
     emit(on_progress, OrganizeStage::Done, 100, "Done");
 
@@ -2423,16 +2726,19 @@ where
             .into_iter()
             .filter(|m| m.status != "archived")
             .collect::<Vec<_>>();
-    let valid_obsolete_ids: HashSet<String> = existing_memories
-        .iter()
-        .filter(|m| m.status != "stale")
-        .map(|m| m.id.clone())
-        .collect();
+    let valid_obsolete_ids = valid_obsolete_l1_ids(&existing_memories);
+    let prior_brief_updates = count_project_brief_updates(db, &preview.project_key)?;
+    let prompt_existing_brief =
+        if prior_brief_updates > 0 && prior_brief_updates % L0_REGROUND_INTERVAL == 0 {
+            None
+        } else {
+            existing_brief.as_deref()
+        };
 
     let prompt = build_organize_prompt(
         req,
         &preview,
-        existing_brief.as_deref(),
+        prompt_existing_brief,
         &existing_memories,
     );
     let now_iso = epoch_to_iso_rfc3339(now_epoch);
@@ -2461,6 +2767,7 @@ where
                 error_message: scrubbed,
                 created_at: now_iso.clone(),
                 created_epoch: now_epoch,
+                l1_snapshot_json: String::new(),
             };
             let _ = insert_organize_run(db, &run);
             OrganizeFailure { error, run }

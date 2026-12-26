@@ -278,7 +278,8 @@ impl MemoryDb {
                 status TEXT NOT NULL DEFAULT 'ok',
                 error_message TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
-                created_epoch INTEGER NOT NULL
+                created_epoch INTEGER NOT NULL,
+                l1_snapshot_json TEXT NOT NULL DEFAULT ''
             );
 
             CREATE INDEX IF NOT EXISTS idx_organize_runs_created
@@ -376,6 +377,20 @@ impl MemoryDb {
              ON sessions(is_subagent, has_human_turns, is_starred DESC, last_ts_epoch DESC)",
             [],
         )?;
+
+        // Idempotent migration for organize_runs snapshot rollback column.
+        let mut org_col_stmt = self.conn.prepare("PRAGMA table_info(organize_runs)")?;
+        let existing_org_cols: BTreeSet<String> = org_col_stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(org_col_stmt);
+        if !existing_org_cols.contains("l1_snapshot_json") {
+            self.conn.execute(
+                "ALTER TABLE organize_runs ADD COLUMN l1_snapshot_json TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
         Ok(())
     }
 
@@ -414,6 +429,8 @@ impl MemoryDb {
     }
 
     /// Batch-insert events inside a single transaction and refresh affected session rollups.
+    /// Redacts known secrets before FTS indexing and insertion, and namespaces cross-source
+    /// `session_id` collisions to prevent merging unrelated sessions.
     /// Returns `(inserted_count, ignored_count)`.
     pub fn insert_events_batch(&self, events: &[NewEvent]) -> Result<(usize, usize)> {
         if events.is_empty() {
@@ -423,8 +440,11 @@ impl MemoryDb {
         let mut inserted = 0usize;
         let mut ignored = 0usize;
         let mut touched_sessions: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut session_sources: HashMap<String, String> = HashMap::new();
 
         {
+            let mut sess_src_stmt =
+                tx.prepare_cached("SELECT source FROM sessions WHERE session_id = ?1")?;
             let mut stmt = tx.prepare_cached(
                 "INSERT OR IGNORE INTO events (
                     event_uid, source, session_id, project, project_path, title, role,
@@ -433,23 +453,49 @@ impl MemoryDb {
             )?;
 
             for ev in events {
-                let search_text = if ev.raw_tool_summary.is_empty() {
-                    tokenize_for_fts(&ev.content)
+                let known_source = if let Some(s) = session_sources.get(&ev.session_id) {
+                    Some(s.clone())
                 } else {
-                    tokenize_for_fts(&format!("{} {}", ev.content, ev.raw_tool_summary))
+                    let db_src: Option<String> = sess_src_stmt
+                        .query_row(params![ev.session_id], |row| row.get(0))
+                        .optional()?;
+                    if let Some(ref s) = db_src {
+                        session_sources.insert(ev.session_id.clone(), s.clone());
+                    }
+                    db_src
                 };
-                let search_title = tokenize_for_fts(&ev.title);
+
+                let effective_sid = match known_source {
+                    Some(ref existing_source) if existing_source != &ev.source => {
+                        format!("{}:{}", ev.source, ev.session_id)
+                    }
+                    Some(_) => ev.session_id.clone(),
+                    None => {
+                        session_sources.insert(ev.session_id.clone(), ev.source.clone());
+                        ev.session_id.clone()
+                    }
+                };
+
+                let safe_content = crate::redact::redact_secrets(&ev.content);
+                let safe_title = crate::redact::redact_secrets(&ev.title);
+                let safe_tool_summary = crate::redact::redact_secrets(&ev.raw_tool_summary);
+                let search_text = if safe_tool_summary.is_empty() {
+                    tokenize_for_fts(&safe_content)
+                } else {
+                    tokenize_for_fts(&format!("{safe_content} {safe_tool_summary}"))
+                };
+                let search_title = tokenize_for_fts(&safe_title);
 
                 let rows = stmt.execute(params![
                     ev.event_uid,
                     ev.source,
-                    ev.session_id,
+                    effective_sid,
                     ev.project,
                     ev.project_path,
-                    ev.title,
+                    safe_title,
                     ev.role,
-                    ev.content,
-                    ev.raw_tool_summary,
+                    safe_content,
+                    safe_tool_summary,
                     ev.ts,
                     ev.ts_epoch,
                     search_text,
@@ -458,7 +504,7 @@ impl MemoryDb {
                 ])?;
                 if rows > 0 {
                     inserted += 1;
-                    touched_sessions.insert((ev.session_id.clone(), ev.origin_path.clone()));
+                    touched_sessions.insert((effective_sid, ev.origin_path.clone()));
                 } else {
                     ignored += 1;
                 }
@@ -867,28 +913,99 @@ impl MemoryDb {
              FROM events WHERE session_id = ?1
              ORDER BY ts_epoch ASC, id ASC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![session_id, limit], |row| {
-            Ok(EventRecord {
-                id: row.get(0)?,
-                event_uid: row.get(1)?,
-                source: row.get(2)?,
-                session_id: row.get(3)?,
-                project: row.get(4)?,
-                project_path: row.get(5)?,
-                title: row.get(6)?,
-                role: row.get(7)?,
-                content: row.get(8)?,
-                raw_tool_summary: row.get(9)?,
-                ts: row.get(10)?,
-                ts_epoch: row.get(11)?,
-                meta_json: row.get(12)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![session_id, limit], Self::map_event_row)?;
         let mut events = Vec::new();
         for r in rows {
             events.push(r?);
         }
         Ok(Some(SessionDetail { session, events }))
+    }
+
+    /// Return the latest `max_turns` non-empty `user`/`assistant`/`summary` events for a session
+    /// in chronological order.
+    pub fn get_session_tail_turns(
+        &self,
+        session_id: &str,
+        max_turns: usize,
+    ) -> Result<Vec<EventRecord>> {
+        if max_turns == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = max_turns.min(50_000) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, event_uid, source, session_id, project, project_path, title, role,
+                    content, raw_tool_summary, ts, ts_epoch, meta_json
+             FROM events
+             WHERE session_id = ?1
+               AND LOWER(role) IN ('user', 'assistant', 'summary')
+               AND TRIM(content) != ''
+             ORDER BY ts_epoch DESC, id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![session_id, limit], Self::map_event_row)?;
+        let mut events = Vec::new();
+        for r in rows {
+            events.push(r?);
+        }
+        events.reverse();
+        Ok(events)
+    }
+
+    /// Load a session together with its latest `max_events` events (clamped `1..=50000`)
+    /// returned in chronological order.
+    pub fn get_session_events_tail(
+        &self,
+        session_id: &str,
+        max_events: usize,
+    ) -> Result<Option<SessionDetail>> {
+        let session = self
+            .conn
+            .query_row(
+                "SELECT session_id, source, project, project_path, title, summary,
+                        first_ts, last_ts, last_ts_epoch, turn_count, event_count,
+                        is_starred, is_private, origin_path, tags_json,
+                        is_subagent, parent_session_id, handoff_state, has_human_turns
+                 FROM sessions WHERE session_id = ?1",
+                params![session_id],
+                Self::map_session_row,
+            )
+            .optional()?;
+
+        let Some(session) = session else {
+            return Ok(None);
+        };
+
+        let limit = max_events.clamp(1, 50_000) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, event_uid, source, session_id, project, project_path, title, role,
+                    content, raw_tool_summary, ts, ts_epoch, meta_json
+             FROM events WHERE session_id = ?1
+             ORDER BY ts_epoch DESC, id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![session_id, limit], Self::map_event_row)?;
+        let mut events = Vec::new();
+        for r in rows {
+            events.push(r?);
+        }
+        events.reverse();
+        Ok(Some(SessionDetail { session, events }))
+    }
+
+    fn map_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EventRecord> {
+        Ok(EventRecord {
+            id: row.get(0)?,
+            event_uid: row.get(1)?,
+            source: row.get(2)?,
+            session_id: row.get(3)?,
+            project: row.get(4)?,
+            project_path: row.get(5)?,
+            title: row.get(6)?,
+            role: row.get(7)?,
+            content: row.get(8)?,
+            raw_tool_summary: row.get(9)?,
+            ts: row.get(10)?,
+            ts_epoch: row.get(11)?,
+            meta_json: row.get(12)?,
+        })
     }
 
     pub fn set_session_starred(&self, session_id: &str, starred: bool) -> Result<bool> {
@@ -2066,9 +2183,11 @@ fn compute_session_signals(
         })
         .unwrap_or(false);
 
-    let handoff_state = if is_active {
+    let handoff_state = if has_abort_signal {
+        "interrupted"
+    } else if is_active {
         "active"
-    } else if is_unanswered_user || has_abort_signal {
+    } else if is_unanswered_user {
         "interrupted"
     } else {
         "normal"

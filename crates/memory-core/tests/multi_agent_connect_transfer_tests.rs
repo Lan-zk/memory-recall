@@ -175,6 +175,13 @@ fn native_transfer_roundtrip_for_new_targets_and_draft_only_clients() {
 
     let db = MemoryDb::open_in_memory().unwrap();
     seed_session(&db);
+    // Secrets are redacted at ingest before SQLite/FTS storage.
+    let seeded = db.get_session_detail("seed-s1", 10).unwrap().unwrap();
+    assert!(seeded
+        .events
+        .iter()
+        .all(|ev| !ev.content.contains("sk-9876543210abcdefghijklmnop")));
+    assert!(seeded.events.iter().any(|ev| ev.content.contains("sk-***")));
 
     // Draft-only clients report Unavailable
     assert_eq!(
@@ -258,7 +265,8 @@ fn native_transfer_roundtrip_for_new_targets_and_draft_only_clients() {
         )
         .unwrap();
         assert_eq!(res.support, MigrationSupport::Native, "target {agent}");
-        assert!(res.secrets_redacted >= 1, "expected redaction for {agent}");
+        // Already redacted on ingest, so migration sees no raw secrets left to mask.
+        assert_eq!(res.secrets_redacted, 0, "expected pre-redacted ingest for {agent}");
         assert_eq!(res.events_written, 2, "events written for {agent}");
 
         let verify_db = MemoryDb::open_in_memory().unwrap();
