@@ -1578,6 +1578,12 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
         .get("cwd")
         .or_else(|| payload.get("workspace"))
         .or_else(|| payload.get("project_dir"))
+        .or_else(|| {
+            payload
+                .get("workspacePaths")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+        })
         .and_then(Value::as_str);
     let project = resolve_project_name(global_project.or(cwd_hint));
     let sub_agent = sub
@@ -1599,6 +1605,7 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
     let payload_sid = payload
         .get("session_id")
         .or_else(|| payload.get("sessionId"))
+        .or_else(|| payload.get("conversationId"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
@@ -1728,7 +1735,7 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 let _ = db.record_cache_event(&NewCacheEvent {
                     tier: "l1".into(),
                     channel: "hook".into(),
-                    agent: hook_agent,
+                    agent: hook_agent.clone(),
                     project: project.clone(),
                     session_id: hook_sid.clone(),
                     session_title: hook_stitle.clone(),
@@ -1745,24 +1752,49 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                     ),
                 });
             }
-            let mut out_json = json!({
-                "hook": "session-start",
-                "project": project,
-                "tokens": total_tokens_served,
-                "summary": summary,
-                "has_active_handoff": ho_line.is_some(),
-                "pending_count": ctx.pending_count,
-                "conflict_count": ctx.conflict_count,
-            });
-            if !summary.is_empty() {
-                out_json["hookSpecificOutput"] = json!({
-                    "hookEventName": "SessionStart",
-                    "additionalContext": summary,
+            if hook_agent == "antigravity" {
+                let agy_out = if summary.is_empty() {
+                    json!({})
+                } else {
+                    json!({
+                        "injectSteps": [{
+                            "systemMessage": {
+                                "systemMessage": summary,
+                            }
+                        }]
+                    })
+                };
+                output::print_json(&agy_out)?;
+            } else {
+                let mut out_json = json!({
+                    "hook": "session-start",
+                    "project": project,
+                    "tokens": total_tokens_served,
+                    "summary": summary,
+                    "has_active_handoff": ho_line.is_some(),
+                    "pending_count": ctx.pending_count,
+                    "conflict_count": ctx.conflict_count,
                 });
+                if !summary.is_empty() {
+                    out_json["hookSpecificOutput"] = json!({
+                        "hookEventName": "SessionStart",
+                        "additionalContext": summary,
+                    });
+                }
+                output::print_json(&out_json)?;
             }
-            output::print_json(&out_json)?;
         }
         Some(("user-prompt-submit", _)) => {
+            if hook_agent == "antigravity"
+                && payload
+                    .get("invocationNum")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+                    > 0
+            {
+                output::print_json(&json!({}))?;
+                return Ok(());
+            }
             const RECALL_MAX_AGE_SECS: i64 = 180 * 86_400;
             struct RecallCandidate {
                 matched_terms: HashSet<usize>,
@@ -1775,6 +1807,7 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 .get("prompt")
                 .or_else(|| payload.get("user_prompt"))
                 .or_else(|| payload.get("userPrompt"))
+                .or_else(|| payload.get("lastUserInput"))
                 .or_else(|| payload.get("message"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
@@ -1872,7 +1905,7 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
             let _ = db.record_cache_event(&NewCacheEvent {
                 tier: "l2".into(),
                 channel: "hook".into(),
-                agent: hook_agent,
+                agent: hook_agent.clone(),
                 project: project.clone(),
                 session_id: hook_sid,
                 session_title: hook_stitle,
@@ -1910,20 +1943,35 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 );
             }
             let reminder = reminder_parts.join("\n");
-            let mut out_json = json!({
-                "hook": "user-prompt-submit",
-                "project": project,
-                "terms": terms,
-                "hits": hits,
-                "reminder": reminder,
-            });
-            if !reminder.is_empty() {
-                out_json["hookSpecificOutput"] = json!({
-                    "hookEventName": "UserPromptSubmit",
-                    "additionalContext": reminder,
+            if hook_agent == "antigravity" {
+                let agy_out = if reminder.is_empty() {
+                    json!({})
+                } else {
+                    json!({
+                        "injectSteps": [{
+                            "systemMessage": {
+                                "systemMessage": reminder,
+                            }
+                        }]
+                    })
+                };
+                output::print_json(&agy_out)?;
+            } else {
+                let mut out_json = json!({
+                    "hook": "user-prompt-submit",
+                    "project": project,
+                    "terms": terms,
+                    "hits": hits,
+                    "reminder": reminder,
                 });
+                if !reminder.is_empty() {
+                    out_json["hookSpecificOutput"] = json!({
+                        "hookEventName": "UserPromptSubmit",
+                        "additionalContext": reminder,
+                    });
+                }
+                output::print_json(&out_json)?;
             }
-            output::print_json(&out_json)?;
         }
         Some(("stop", _)) => {
             let cfg = match home.load_config() {
@@ -1986,7 +2034,7 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 let _ = db.record_cache_event(&NewCacheEvent {
                     tier: "l1".into(),
                     channel: "hook".into(),
-                    agent: hook_agent,
+                    agent: hook_agent.clone(),
                     project: project.clone(),
                     session_id: hook_sid,
                     session_title: hook_stitle,
@@ -2045,7 +2093,7 @@ fn cmd_install_hooks(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Re
     let with_prompt_recall = sub.get_flag("with-prompt-recall");
     let target = sub.get_one::<String>("agent").unwrap();
     let agents: Vec<&str> = if target.eq_ignore_ascii_case("all") {
-        vec!["claude", "codex", "zcode"]
+        vec!["claude", "codex", "antigravity", "zcode"]
     } else {
         vec![target.as_str()]
     };

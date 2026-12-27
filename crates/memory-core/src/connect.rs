@@ -56,7 +56,7 @@ pub(crate) const KNOWN_AGENTS: &[AgentSpec] = &[
         display: "Antigravity",
         mcp_supported: true,
         skill_supported: true,
-        hook_supported: false,
+        hook_supported: true,
     },
     AgentSpec {
         id: "dsh",
@@ -379,6 +379,7 @@ impl HomePaths {
         match normalize_agent(agent)? {
             "claude" => Ok(self.home_dir.join(".claude/settings.json")),
             "codex" => Ok(self.codex_home().join("hooks.json")),
+            "antigravity" => Ok(self.home_dir.join(".gemini/config/hooks.json")),
             "zcode" => Ok(self.home_dir.join(".zcode/settings.json")),
             "trae_cn" => Ok(self.home_dir.join(".trae-cn/hooks.json")),
             other => Err(MemoryError::Unsupported(format!(
@@ -1035,7 +1036,7 @@ pub fn format_hook_command_for_agent(
     format!("{} --agent {agent}", format_hook_command_for(binary_path, hook_subcmd))
 }
 
-/// Install or remove memory-recall hooks for supported agents (`claude`, `codex`, `zcode`, `trae_cn`)
+/// Install or remove memory-recall hooks for supported agents (`claude`, `codex`, `antigravity`, `zcode`, `trae_cn`)
 /// WITHOUT clobbering existing user hooks.
 pub fn set_hook_enabled(
     paths: &HomePaths,
@@ -1091,69 +1092,97 @@ pub fn set_hook_enabled_with_options(
     let root = doc
         .as_object_mut()
         .ok_or_else(|| MemoryError::Config("hook config root must be a JSON object".into()))?;
-    if agent == "trae_cn" && !root.contains_key("version") {
-        root.insert("version".to_string(), json!(1));
-    }
-    let hooks_obj = root
-        .entry("hooks")
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| MemoryError::Config("hooks field must be a JSON object".into()))?;
-
-    strip_managed_hooks_from_obj(hooks_obj);
-
-    if agent == "trae_cn" {
-        let capture_dir = paths.home_dir.join(".trae-cn/memory-recall");
-        fs::create_dir_all(&capture_dir)?;
-        let cmd = format_hook_command_for(binary_path, "trae-capture");
-        for ev in ["UserPromptSubmit", "Stop"] {
-            let arr = hooks_obj
-                .entry(ev)
-                .or_insert_with(|| Value::Array(Vec::new()))
-                .as_array_mut()
-                .ok_or_else(|| MemoryError::Config(format!("hooks.{ev} must be an array")))?;
-            arr.push(json!({
-                "hooks": [{
-                    "type": "command",
-                    "command": cmd,
-                    "timeout": 10,
-                    "_managed_by": HOOK_MARKER
-                }]
-            }));
-        }
-    } else {
+    if agent == "antigravity" {
         let session_start_cmd = format_hook_command_for_agent(binary_path, "session-start", agent);
-        let session_arr = hooks_obj
-            .entry("SessionStart")
-            .or_insert_with(|| Value::Array(Vec::new()))
-            .as_array_mut()
-            .ok_or_else(|| MemoryError::Config("hooks.SessionStart must be an array".into()))?;
-        session_arr.push(json!({
-            "matcher": "",
-            "hooks": [{
+        let mut entry = Map::new();
+        entry.insert(
+            "SessionStart".to_string(),
+            json!([{
                 "type": "command",
                 "command": session_start_cmd,
-                "_managed_by": HOOK_MARKER
-            }]
-        }));
-
+                "timeout": 10
+            }]),
+        );
         if include_prompt_recall {
-            let prompt_cmd = format_hook_command_for_agent(binary_path, "user-prompt-submit", agent);
-            let prompt_arr = hooks_obj
-                .entry("UserPromptSubmit")
+            let prompt_cmd =
+                format_hook_command_for_agent(binary_path, "user-prompt-submit", agent);
+            entry.insert(
+                "PreInvocation".to_string(),
+                json!([{
+                    "type": "command",
+                    "command": prompt_cmd,
+                    "timeout": 10
+                }]),
+            );
+        }
+        root.insert(HOOK_MARKER.to_string(), Value::Object(entry));
+    } else {
+        if agent == "trae_cn" && !root.contains_key("version") {
+            root.insert("version".to_string(), json!(1));
+        }
+        let hooks_obj = root
+            .entry("hooks")
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .ok_or_else(|| MemoryError::Config("hooks field must be a JSON object".into()))?;
+
+        strip_managed_hooks_from_obj(hooks_obj);
+
+        if agent == "trae_cn" {
+            let capture_dir = paths.home_dir.join(".trae-cn/memory-recall");
+            fs::create_dir_all(&capture_dir)?;
+            let cmd = format_hook_command_for(binary_path, "trae-capture");
+            for ev in ["UserPromptSubmit", "Stop"] {
+                let arr = hooks_obj
+                    .entry(ev)
+                    .or_insert_with(|| Value::Array(Vec::new()))
+                    .as_array_mut()
+                    .ok_or_else(|| MemoryError::Config(format!("hooks.{ev} must be an array")))?;
+                arr.push(json!({
+                    "hooks": [{
+                        "type": "command",
+                        "command": cmd,
+                        "timeout": 10,
+                        "_managed_by": HOOK_MARKER
+                    }]
+                }));
+            }
+        } else {
+            let session_start_cmd =
+                format_hook_command_for_agent(binary_path, "session-start", agent);
+            let session_arr = hooks_obj
+                .entry("SessionStart")
                 .or_insert_with(|| Value::Array(Vec::new()))
                 .as_array_mut()
-                .ok_or_else(|| {
-                    MemoryError::Config("hooks.UserPromptSubmit must be an array".into())
-                })?;
-            prompt_arr.push(json!({
+                .ok_or_else(|| MemoryError::Config("hooks.SessionStart must be an array".into()))?;
+            session_arr.push(json!({
                 "matcher": "",
                 "hooks": [{
                     "type": "command",
-                    "command": prompt_cmd,
+                    "command": session_start_cmd,
                     "_managed_by": HOOK_MARKER
                 }]
             }));
+
+            if include_prompt_recall {
+                let prompt_cmd =
+                    format_hook_command_for_agent(binary_path, "user-prompt-submit", agent);
+                let prompt_arr = hooks_obj
+                    .entry("UserPromptSubmit")
+                    .or_insert_with(|| Value::Array(Vec::new()))
+                    .as_array_mut()
+                    .ok_or_else(|| {
+                        MemoryError::Config("hooks.UserPromptSubmit must be an array".into())
+                    })?;
+                prompt_arr.push(json!({
+                    "matcher": "",
+                    "hooks": [{
+                        "type": "command",
+                        "command": prompt_cmd,
+                        "_managed_by": HOOK_MARKER
+                    }]
+                }));
+            }
         }
     }
 
@@ -1313,15 +1342,20 @@ pub(crate) fn remove_all_hooks_inner(
     let Some(root) = doc.as_object_mut() else {
         return Ok((None, None));
     };
-    let Some(hooks_obj) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
-        return Ok((None, None));
+    let removed = if agent == "antigravity" {
+        root.remove(HOOK_MARKER).is_some()
+    } else {
+        let Some(hooks_obj) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
+            return Ok((None, None));
+        };
+        let r = strip_managed_hooks_from_obj(hooks_obj);
+        if r && hooks_obj.is_empty() {
+            root.remove("hooks");
+        }
+        r
     };
-    let removed = strip_managed_hooks_from_obj(hooks_obj);
     if !removed {
         return Ok((None, None));
-    }
-    if hooks_obj.is_empty() {
-        root.remove("hooks");
     }
     let backup = match backups_dir {
         Some(dir) => backup_file(&cfg_path, dir, &format!("hook-{agent}"))?,
@@ -1380,6 +1414,20 @@ pub(crate) fn has_managed_hooks(cfg_path: &Path) -> bool {
     let Ok(doc) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
         return false;
     };
+    if let Some(agy_obj) = doc.get(HOOK_MARKER).and_then(Value::as_object) {
+        if ["SessionStart", "PreInvocation", "Stop"]
+            .iter()
+            .any(|ev| {
+                agy_obj
+                    .get(*ev)
+                    .and_then(Value::as_array)
+                    .map(|arr| !arr.is_empty())
+                    .unwrap_or(false)
+            })
+        {
+            return true;
+        }
+    }
     let Some(hooks_obj) = doc.get("hooks").and_then(Value::as_object) else {
         return false;
     };
@@ -1399,6 +1447,21 @@ pub(crate) fn has_managed_hook_event(cfg_path: &Path, event_key: &str) -> bool {
     let Ok(doc) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
         return false;
     };
+    if let Some(agy_obj) = doc.get(HOOK_MARKER).and_then(Value::as_object) {
+        let agy_key = if event_key == "UserPromptSubmit" {
+            "PreInvocation"
+        } else {
+            event_key
+        };
+        if agy_obj
+            .get(agy_key)
+            .and_then(Value::as_array)
+            .map(|arr| !arr.is_empty())
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
     doc.get("hooks")
         .and_then(Value::as_object)
         .and_then(|hooks_obj| hooks_obj.get(event_key))
@@ -1443,6 +1506,20 @@ fn extract_command_executable(cmd: &str) -> Option<String> {
 fn first_managed_hook_binary(cfg_path: &Path) -> Option<String> {
     let raw = fs::read_to_string(cfg_path).ok()?;
     let doc = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok()?;
+    if let Some(agy_obj) = doc.get(HOOK_MARKER).and_then(Value::as_object) {
+        for event_key in ["SessionStart", "PreInvocation", "Stop"] {
+            let Some(arr) = agy_obj.get(event_key).and_then(Value::as_array) else {
+                continue;
+            };
+            for handler in arr {
+                if let Some(cmd) = handler.get("command").and_then(Value::as_str) {
+                    if let Some(bin) = extract_command_executable(cmd) {
+                        return Some(bin);
+                    }
+                }
+            }
+        }
+    }
     let hooks_obj = doc.get("hooks").and_then(Value::as_object)?;
     for &event_key in HOOK_EVENTS {
         let Some(arr) = hooks_obj.get(event_key).and_then(Value::as_array) else {

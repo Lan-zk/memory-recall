@@ -431,3 +431,105 @@ fn cache_daily_writes_and_latest_event_id() {
     assert_eq!(today_pt.hits, 1);
     assert_eq!(today_pt.writes, 2);
 }
+
+#[test]
+fn antigravity_hooks_install_preserve_existing_refresh_and_uninstall() {
+    let tmp = TempDir::new().unwrap();
+    let mem_home = MemoryHome::from_path(tmp.path().join("mem-home"));
+    mem_home.ensure_dirs().unwrap();
+    let paths = HomePaths::from_root(tmp.path());
+
+    let hooks_path = paths.hook_config_path("antigravity").unwrap();
+    assert_eq!(hooks_path, tmp.path().join(".gemini/config/hooks.json"));
+    fs::create_dir_all(hooks_path.parent().unwrap()).unwrap();
+    fs::write(
+        &hooks_path,
+        serde_json::to_string_pretty(&json!({
+            "orca-status": {
+                "PreInvocation": [{ "type": "command", "command": "/bin/true", "timeout": 10 }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let bin1 = make_fake_binary(&tmp, "mrecall-agy-1");
+    let bin2 = make_fake_binary(&tmp, "mrecall-agy-2");
+
+    // Enable SessionStart + PreInvocation prompt recall.
+    let status = set_hook_enabled_with_options(
+        &paths,
+        &mem_home.backups_dir(),
+        "antigravity",
+        true,
+        bin1.to_str().unwrap(),
+        true,
+    )
+    .unwrap();
+    assert!(status.enabled);
+    assert!(status.installed);
+
+    let parsed: Value = serde_json::from_str(&fs::read_to_string(&hooks_path).unwrap()).unwrap();
+    assert!(parsed.get("orca-status").is_some(), "existing named hook preserved");
+    assert!(parsed.get("hooks").is_none(), "must use Antigravity top-level named hook format");
+    let mr = &parsed["memory-recall"];
+    assert_eq!(mr["SessionStart"][0]["type"], "command");
+    assert!(mr["SessionStart"][0]["command"]
+        .as_str()
+        .unwrap()
+        .contains("session-start --agent antigravity"));
+    assert!(mr["SessionStart"][0].get("_managed_by").is_none());
+    assert!(mr["PreInvocation"][0]["command"]
+        .as_str()
+        .unwrap()
+        .contains("user-prompt-submit --agent antigravity"));
+
+    // Detect sees hook_supported, hook_enabled, prompt_recall_enabled, and valid binary.
+    let ag = detect_agents(&paths)
+        .into_iter()
+        .find(|a| a.agent == "antigravity")
+        .unwrap();
+    assert!(ag.hook_supported);
+    assert!(ag.hook_enabled);
+    assert!(ag.prompt_recall_enabled);
+    assert!(ag.hook_binary_valid);
+
+    // Refresh preserves PreInvocation and updates executable path.
+    assert!(refresh_agent_hook_binary(
+        &paths,
+        &mem_home.backups_dir(),
+        "antigravity",
+        bin2.to_str().unwrap()
+    )
+    .unwrap());
+    let refreshed: Value = serde_json::from_str(&fs::read_to_string(&hooks_path).unwrap()).unwrap();
+    assert!(refreshed["memory-recall"]["SessionStart"][0]["command"]
+        .as_str()
+        .unwrap()
+        .contains(bin2.to_str().unwrap()));
+    assert!(refreshed["memory-recall"]["PreInvocation"][0]["command"]
+        .as_str()
+        .unwrap()
+        .contains(bin2.to_str().unwrap()));
+
+    // Uninstall removes only memory-recall and keeps orca-status intact.
+    let plan = inspect_uninstall_plan(&mem_home, &paths).unwrap();
+    assert!(plan
+        .agents
+        .iter()
+        .any(|a| a.agent == "antigravity" && a.hook_config_path.is_some()));
+    execute_uninstall(
+        &mem_home,
+        &paths,
+        &UninstallOptions {
+            remove_agent_integrations: true,
+            remove_cli_links: false,
+            disable_watch: false,
+            purge_data_dir: false,
+        },
+    )
+    .unwrap();
+    let after: Value = serde_json::from_str(&fs::read_to_string(&hooks_path).unwrap()).unwrap();
+    assert!(after.get("memory-recall").is_none());
+    assert!(after.get("orca-status").is_some());
+}

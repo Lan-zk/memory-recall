@@ -822,7 +822,9 @@ fn connect_diff_backup_apply_skill_and_hooks() {
     assert!(claude.mcp_configured);
     assert_eq!(claude.configured_scope.as_deref(), Some("project_scoped"));
     assert!(claude.skill_installed);
-    assert_eq!(list_hooks(&paths).len(), 4);
+    let hooks = list_hooks(&paths);
+    assert_eq!(hooks.len(), 5);
+    assert!(hooks.iter().any(|h| h.agent == "antigravity"));
 }
 
 #[test]

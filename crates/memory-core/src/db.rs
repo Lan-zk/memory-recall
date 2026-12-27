@@ -892,6 +892,45 @@ impl MemoryDb {
         Ok(out)
     }
 
+    /// Fetch a single event together with its owning session when non-private.
+    pub fn get_event_with_session(
+        &self,
+        event_id: i64,
+    ) -> Result<Option<(SessionRecord, EventRecord)>> {
+        let event = self
+            .conn
+            .query_row(
+                "SELECT id, event_uid, source, session_id, project, project_path, title, role,
+                        content, raw_tool_summary, ts, ts_epoch, meta_json
+                 FROM events WHERE id = ?1",
+                params![event_id],
+                Self::map_event_row,
+            )
+            .optional()?;
+
+        let Some(event) = event else {
+            return Ok(None);
+        };
+
+        let session = self
+            .conn
+            .query_row(
+                "SELECT session_id, source, project, project_path, title, summary,
+                        first_ts, last_ts, last_ts_epoch, turn_count, event_count,
+                        is_starred, is_private, origin_path, tags_json,
+                        is_subagent, parent_session_id, handoff_state, has_human_turns
+                 FROM sessions WHERE session_id = ?1",
+                params![event.session_id],
+                Self::map_session_row,
+            )
+            .optional()?;
+
+        match session {
+            Some(sess) if !sess.is_private => Ok(Some((sess, event))),
+            _ => Ok(None),
+        }
+    }
+
     pub fn get_session_detail(&self, session_id: &str, max_events: usize) -> Result<Option<SessionDetail>> {
         let session = self
             .conn
@@ -2488,4 +2527,71 @@ fn merge_meta_json(existing: &str, overlay: &str) -> String {
         }
     }
     serde_json::Value::Object(base).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::NewEvent;
+    use tempfile::TempDir;
+
+    #[test]
+    fn get_event_with_session_respects_privacy_and_missing_id() {
+        let tmp = TempDir::new().unwrap();
+        let db = MemoryDb::open(&tmp.path().join("memory.db")).unwrap();
+
+        let pub_ev = NewEvent {
+            event_uid: "pub-1".into(),
+            source: "claude".into(),
+            session_id: "sess-pub".into(),
+            project: "proj-a".into(),
+            project_path: "/tmp/proj-a".into(),
+            title: "Public Session".into(),
+            role: "user".into(),
+            content: "hello cross-project trace".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-01T00:00:00Z".into(),
+            ts_epoch: 1_700_000_000,
+            origin_path: "/tmp/pub.jsonl".into(),
+            meta_json: "{}".into(),
+        };
+        let priv_ev = NewEvent {
+            event_uid: "priv-1".into(),
+            source: "codex".into(),
+            session_id: "sess-priv".into(),
+            project: "proj-b".into(),
+            project_path: "/tmp/proj-b".into(),
+            title: "Private Session".into(),
+            role: "user".into(),
+            content: "secret content".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-01T00:01:00Z".into(),
+            ts_epoch: 1_700_000_060,
+            origin_path: "/tmp/priv.jsonl".into(),
+            meta_json: "{}".into(),
+        };
+        db.insert_events_batch(&[pub_ev, priv_ev]).unwrap();
+        db.set_session_private("sess-priv", true).unwrap();
+
+        let pub_id = db
+            .get_session_detail("sess-pub", 10)
+            .unwrap()
+            .unwrap()
+            .events[0]
+            .id;
+        let priv_id = db
+            .get_session_detail("sess-priv", 10)
+            .unwrap()
+            .unwrap()
+            .events[0]
+            .id;
+
+        let hit = db.get_event_with_session(pub_id).unwrap().unwrap();
+        assert_eq!(hit.0.session_id, "sess-pub");
+        assert_eq!(hit.1.id, pub_id);
+        assert_eq!(hit.1.project, "proj-a");
+
+        assert!(db.get_event_with_session(priv_id).unwrap().is_none());
+        assert!(db.get_event_with_session(999_999).unwrap().is_none());
+    }
 }

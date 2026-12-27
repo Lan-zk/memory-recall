@@ -508,7 +508,7 @@ pub fn build_cli() -> Command {
                         .long("agent")
                         .value_name("ID")
                         .global(true)
-                        .help("Caller agent ID (claude, codex, zcode, etc.) for cache hit telemetry"),
+                        .help("Caller agent ID (claude, codex, antigravity, zcode, etc.) for cache hit telemetry"),
                 )
                 .subcommand(Command::new("session-start").about("Load compact project context on session start"))
                 .subcommand(
@@ -526,7 +526,7 @@ pub fn build_cli() -> Command {
                     Arg::new("agent")
                         .long("agent")
                         .default_value("all")
-                        .help("Agent name (claude, codex, zcode, or all)"),
+                        .help("Agent name (claude, codex, antigravity, zcode, or all)"),
                 )
                 .arg(
                     Arg::new("with-prompt-recall")

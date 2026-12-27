@@ -904,3 +904,125 @@ fn cli_hooks_trae_single_stdin_stop_fail_closed_session_start_and_recall_snr() {
     assert_eq!(old_json["reminder"], "");
     assert!(old_json.get("hookSpecificOutput").is_none());
 }
+
+#[test]
+fn antigravity_hooks_emit_strict_protojson_and_gate_invocation_num() {
+    let fake_home = TempDir::new().expect("fake home");
+    let mem_home = TempDir::new().expect("mem home");
+
+    // Seed L0 + L1 + one searchable event for project `agy-proj`.
+    run_json(mrecall_cmd(&fake_home, &mem_home).args([
+        "--project",
+        "agy-proj",
+        "memory",
+        "l0-write",
+        "--body",
+        "AGY project uses strict protojson hooks.",
+    ]));
+    run_json(mrecall_cmd(&fake_home, &mem_home).args([
+        "--project",
+        "agy-proj",
+        "save",
+        "--content",
+        "Unique token agy_proto_hook_xyz fixed the crash.",
+        "--session-id",
+        "agy-s1",
+        "--title",
+        "AGY Fix",
+    ]));
+
+    // 1. SessionStart emits ONLY injectSteps (no unknown top-level keys).
+    let mut start_child = mrecall_cmd(&fake_home, &mem_home)
+        .args(["hook", "session-start", "--agent", "antigravity"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    start_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(
+            json!({
+                "conversationId": "conv-agy-1",
+                "workspacePaths": ["/tmp/agy-proj"]
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+    let start_out = start_child.wait_with_output().unwrap();
+    assert!(start_out.status.success());
+    let start_json: Value = serde_json::from_slice(&start_out.stdout).unwrap();
+    let start_obj = start_json.as_object().unwrap();
+    assert_eq!(start_obj.len(), 1, "unexpected keys: {start_json:?}");
+    let injected = start_json["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .unwrap();
+    assert!(injected.contains("strict protojson hooks"));
+
+    // 2. PreInvocation with invocationNum == 0 reads lastUserInput and emits strict protojson.
+    let mut pre0 = mrecall_cmd(&fake_home, &mem_home)
+        .args(["hook", "user-prompt-submit", "--agent", "antigravity"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    pre0.stdin
+        .as_mut()
+        .unwrap()
+        .write_all(
+            json!({
+                "conversationId": "conv-agy-1",
+                "workspacePaths": ["/tmp/agy-proj"],
+                "lastUserInput": "investigate agy_proto_hook_xyz",
+                "invocationNum": 0
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+    let pre0_out = pre0.wait_with_output().unwrap();
+    assert!(pre0_out.status.success());
+    let pre0_json: Value = serde_json::from_slice(&pre0_out.stdout).unwrap();
+    assert_eq!(pre0_json.as_object().unwrap().len(), 1, "unexpected keys: {pre0_json:?}");
+    assert!(pre0_json["injectSteps"][0]["systemMessage"]["systemMessage"]
+        .as_str()
+        .unwrap()
+        .contains("agy_proto_hook_xyz"));
+
+    // 3. PreInvocation with invocationNum > 0 returns empty {} immediately.
+    let mut pre1 = mrecall_cmd(&fake_home, &mem_home)
+        .args(["hook", "user-prompt-submit", "--agent", "antigravity"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    pre1.stdin
+        .as_mut()
+        .unwrap()
+        .write_all(
+            json!({
+                "conversationId": "conv-agy-1",
+                "workspacePaths": ["/tmp/agy-proj"],
+                "lastUserInput": "investigate agy_proto_hook_xyz",
+                "invocationNum": 2
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+    let pre1_out = pre1.wait_with_output().unwrap();
+    assert!(pre1_out.status.success());
+    let pre1_json: Value = serde_json::from_slice(&pre1_out.stdout).unwrap();
+    assert_eq!(pre1_json, json!({}));
+
+    // Verify telemetry recorded reads attributed to antigravity.
+    let stats = run_json(mrecall_cmd(&fake_home, &mem_home).args([
+        "--project",
+        "agy-proj",
+        "cache-stats",
+    ]));
+    assert!(stats["total_calls_7d"].as_i64().unwrap() >= 2);
+    assert!(stats["total_hits_7d"].as_i64().unwrap() >= 2);
+}
