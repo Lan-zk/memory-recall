@@ -2,6 +2,23 @@
 
 All notable changes to Memory Recall are documented in this file.
 
+## [0.2.3] - 2026-12-27
+
+### 🔄 自动同步与实时监听
+- **定向路径监听与跨视图自动刷新**：新增 `AdapterRoots::sources_for_paths`、`touches_native_memories` 与 `sync_changed_paths`，按变更目录定向增量同步 15 个内置来源、数据库父目录、原生记忆与自定义注册来源。
+- **接通桌面端实时监听链路**：移除 `MemoryWatcher` 空回调，接入 2s 跨视图轮询、启动静默增量 `sync_all`、45s 兜底扫描与 `(latest_cache_event_id, latest_event_id)` 自动刷新，新开会话无需手动点同步。
+
+### 🔌 接入健康校验、稳定入口与 Hook 协议
+- **稳定 `mrecall` 软链/副本入口**：新增 `ensure_stable_mrecall_link`（`<MEMORY_RECALL_HOME>/bin/mrecall(.exe)`），应用升级或移动后自动修复，避免硬编码路径变成死链；卸载时同步清理该入口与旧版 Antigravity 配置。
+- **Antigravity 与 Codex 接入修复**：Antigravity MCP 优先写入 `~/.gemini/config/mcp_config.json`（兼容旧路径回退与双路径清理）；Codex 开启 Hooks 时自动检测并安全补全 `[features] hooks = true`。
+- **真实二进制存活检测与一键修复**：`connect.rs` 真实校验 MCP/Hook 可执行文件路径并由 `test_agent_mcp_connection` 实测配置路径；总览与接入中心对断链/前置缺失显示琥珀色告警与一键修复，并统一 Skill-only 状态（`部分已连` / `Partially connected`）及英文面包屑（`Connect Agents`）。
+- **标准 Hook 返回格式与总览图表修复**：`hook session-start` / `user-prompt-submit` 输出标准 `hookSpecificOutput.additionalContext`（保留原有顶层字段），L1 注入补充日期、`id:` 与摘要并修正真实工具名提示；`daily_7d` 与总览 `AreaChart` 新增写入曲线，流转芯片正确识别 `内置 AI` / `API`。
+
+### 🧠 L0/L1 演进、防新旧冲突与热缓存轮换
+- **富信息活跃 L1 冲突审计**：整理提示词仅传入 `active L1`（`[HOT]` 优先、最新 `[COLD]` 其次），附带 ID、更新日期、标题与摘要/正文，要求模型显式用 `supersedes_memory_id` / `obsolete_memory_ids` 淘汰被推翻的旧决策。
+- **12 槽热缓存 LRU 轮换**：新进高置信度卡片达上限（12 条 / 2,800 tok）时自动将最老热卡降级为冷卡（保留检索），并在同一事务快照中支持一键回滚。
+- **尾部轮次采样、自动 L0 脱锚与积压追平**：全量/手动整理改用 `get_session_tail_turns` 保留长会话末尾最终决策；淘汰旧卡后下一轮自动触发 L0 脱锚重写；增量整理截断时标记 `partial` 并免除 6h 冷却以尽快追平尾部事件。
+
 ## [0.2.2] - 2026-12-26
 
 ### 🌐 双语国际化（i18n）
