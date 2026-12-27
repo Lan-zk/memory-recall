@@ -98,7 +98,9 @@ flowchart LR
 ### Mica Quiet 原生桌面工作台（Rust + GPUI）
 - **真实毛玻璃浅色 / 深色主题**：基于 `gpui-kit` 打造的 *Mica Quiet* 视觉语言，硬件加速毛玻璃通透质感，自动跟随 macOS 与 Windows 系统外观切换。
 - **中英双语界面（`简体中文` / `English`）实时热切换**：设置页支持跟随系统或手动切换语言（启动亦支持 `--lang` 覆盖），无需重启即可同步更新核心提示、界面文案、控件、输入框占位符与系统托盘菜单。
-- **实时记忆流转总览**：动态光纤脉冲路由画布实时呈现各 Agent 与 L0 / L1 / L2 缓存层之间的读写流量，搭配 4 张原生 GPU 图表（7 日命中趋势、各 Agent 命中分布、缓存层占比、L2 → L1 → L0 → Agent 桑基流向图）以及可拖拽回溯的 **24 小时缓存命中时间轴**。
+- **实时记忆流转总览**：动态光纤脉冲路由画布实时呈现各 Agent 与 L0 / L1 / L2 缓存层之间的读写流量，搭配 4 张原生 GPU 图表（7 日调用/命中/写入趋势、各 Agent 命中分布、缓存层占比、L2 → L1 → L0 → Agent 桑基流向图）以及可拖拽回溯的 **24 小时缓存命中时间轴**。
+- **实时监听自动同步与跨视图刷新**：启动静默增量同步、防抖定向路径监听（`sync_changed_paths`）、45 秒兜底扫描及跨视图数据库轮询，让新开的 Agent 会话自动出现，无需手动点击同步。
+- **真实接入健康检测与一键修复**：实查 MCP / Hook 配置内可执行文件路径与 Codex 前置开关状态，拒绝“假绿灯”，在总览与接入中心提供琥珀色告警与一键修复。
 - **2.5D 三层缓存探索器**：立体分层展示 L0 / L1 / L2 记忆地层，支持逐层下钻审阅、编辑、批准提案、一键回滚 L0 简报或直接跳回 L2 原始对话。
 - **菜单栏 / 系统托盘快捷胶囊**：常驻系统托盘的毛玻璃微胶囊，无需切出编辑器即可一眼查看缓存就绪度、命中率、手动触发同步或生成交接。
 
@@ -111,9 +113,10 @@ flowchart LR
 - **纯 Rust 进程内 HTTP 引擎**：基于 `reqwest` + `rustls-tls` + `socks`，零 Node / Python 依赖；原生内置 **OpenAI**、**Claude (Anthropic)**、**Gemini**、**DeepSeek**、**Kimi**、**Qwen（通义千问）**、**智谱 GLM**、**MiniMax**、**Ollama** 以及任意 OpenAI / Anthropic 兼容网关支持。
 - **一键只读识别与预览导入**：支持从本机 **`cc-switch`**、**`Magpie`** 或粘贴的 JSON 中只读扫描已有模型与密钥，先预览勾选再导入，无需重复填表。
 - **本地 CLI 兜底与零 LLM 蒸馏**：不配 API Key 也能用——既可调用本机已装好的无头 CLI（`mrecall organize --agent claude|codex|opencode|dsh`，支持 `--rollback <run_id>` 一键回滚 L0），也可运行完全确定性的零 LLM 提取（`mrecall distill`）。
+- **防冲突 L0/L1 演进与热缓存轮换**：向整理模型传入活跃 L1 的 ID、日期与摘要以显式淘汰被推翻的旧决策；12 槽热缓存（`auto_load`）采用 LRU 轮换并纳入回滚快照；全量整理按尾部轮次采样保住最终结论；淘汰旧卡后自动触发 L0 脱锚重写，增量截断时免除长冷却以尽快追平。
 
 ### 零 Node 依赖的 CLI（`mrecall`）、MCP Server 与 Agent Skill
-- **`mrecall` 命令行**：单文件纯 Rust 二进制，包揽增量同步、文件监听、中英文 BM25 检索、记忆治理、原生迁移与接入自检。
+- **`mrecall` 命令行**：单文件纯 Rust 二进制，包揽增量同步、文件监听、中英文 BM25 检索、记忆治理、原生迁移与接入自检（自动维护 `<MEMORY_RECALL_HOME>/bin/mrecall(.exe)` 稳定入口，Antigravity 优先写入 `~/.gemini/config/mcp_config.json`，Codex 自动补全 `[features] hooks = true`，`session-start` / `user-prompt-submit` 输出标准 `hookSpecificOutput.additionalContext`）。
 - **`memory-mcp` 服务**：高性能 stdio JSON-RPC 2.0 服务（兼容换行分隔与 `Content-Length` 帧协议），提供 **17 个 MCP 工具**与 **4 个 MCP 资源**，所有调用耗时与脱敏参数均记录在 `mcp_traces` 审计表中。
 - **开箱即用的 Agent Skill（[`skills/memory-recall`](skills/memory-recall/SKILL.md)）**：让 Agent 在听到“上次怎么修的”“接着刚才 Codex 的进度做”或同一报错连续失败两次时主动检索记忆，彻底告别脆弱的 Node 包装脚本。
 

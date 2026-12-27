@@ -98,7 +98,9 @@ flowchart LR
 ### Mica Quiet Native Desktop App (Rust + GPUI)
 - **Frosted Light & Dark Glass**: Native *Mica Quiet* aesthetic built on `gpui-kit` with hardware-accelerated vibrancy that adapts seamlessly to macOS and Windows system appearance.
 - **Bilingual UI (`English` / `简体中文`)**: Live hot-switching in Settings (with OS locale auto-detection and `--lang` override), updating core errors, desktop chrome, widgets, placeholders, and native OS tray menus instantly without restarting.
-- **Real-Time Memory Flow Overview**: Dynamic optical relay canvas visualizing active traffic across coding agents and L0/L1/L2 cache tiers, paired with 4 native GPU charts (7-day trend, per-agent hits, tier distribution, L2 → L1 → L0 → Agent Sankey) and a scrubbable **24h cache-hit timeline**.
+- **Real-Time Memory Flow Overview**: Dynamic optical relay canvas visualizing active traffic across coding agents and L0/L1/L2 cache tiers, paired with 4 native GPU charts (7-day calls/hits/writes trend, per-agent hits, tier distribution, L2 → L1 → L0 → Agent Sankey) and a scrubbable **24h cache-hit timeline**.
+- **Live Watcher Auto-Sync & Cross-View Refresh**: Startup incremental sync, debounced path-to-source watching (`sync_changed_paths`), a 45s fallback scan, and cross-view DB polling keep new agent sessions up to date automatically without manual clicks.
+- **Honest Connect Health & 1-Click Repair**: Validates real MCP/Hook executable paths and Codex hook prerequisites instead of assuming green status, exposing 1-click repair directly from Overview and Connect Agents.
 - **2.5D 3-Tier Cache Explorer**: Interactive layered cache strata view with per-tier drill-down to inspect, edit, approve, or roll back L0 briefs, L1 cards, and L2 source events.
 - **Menu Bar / System Tray Capsule**: Lightweight frosted micro-capsule for one-glance cache readiness, hit rate, manual sync, and quick handoff without leaving your editor.
 
@@ -111,9 +113,10 @@ flowchart LR
 - **In-Process Pure-Rust HTTP Engine**: Built on `reqwest` + `rustls-tls` + `socks` with zero Node or Python dependencies. First-class support for **OpenAI**, **Claude (Anthropic)**, **Gemini**, **DeepSeek**, **Kimi**, **Qwen**, **Zhipu**, **MiniMax**, **Ollama**, and custom OpenAI- or Anthropic-compatible gateways.
 - **One-Click Preview Import**: Instantly discover and preview existing provider profiles in strict read-only mode from **`cc-switch`**, **`Magpie`**, or pasted JSON — select what you want before importing.
 - **Local CLI Fallback & Zero-LLM Distillation**: No API key configured? Fall back to headless local CLI agents (`mrecall organize --agent claude|codex|opencode|dsh`) with 1-click L0 rollback (`--rollback <run_id>`), or run deterministic zero-LLM extraction (`mrecall distill`).
+- **Conflict-Aware L0/L1 Evolution**: Feeds active L1 cards with IDs, dates, and summaries so overturned decisions are superseded or marked obsolete automatically, rotates the 12-slot hot cache (`auto_load`) via LRU eviction inside the rollback snapshot, samples long sessions from tail turns, triggers post-obsolete L0 regrounding, and catches up truncated incremental backlogs without waiting for cooldown.
 
 ### Zero-Node CLI (`mrecall`), MCP Server (`memory-mcp`), and Agent Skill
-- **`mrecall` CLI**: Single self-contained Rust binary powering incremental sync, file watching, CJK + English BM25 search, memory governance, native migration, and agent wiring.
+- **`mrecall` CLI**: Single self-contained Rust binary powering incremental sync, file watching, CJK + English BM25 search, memory governance, native migration, and agent wiring (maintaining a stable `<MEMORY_RECALL_HOME>/bin/mrecall(.exe)` link, prioritizing `~/.gemini/config/mcp_config.json` for Antigravity, auto-enabling Codex `[features] hooks = true`, and emitting standard `hookSpecificOutput.additionalContext` payloads for `session-start` / `user-prompt-submit`).
 - **`memory-mcp` Server**: Fast stdio JSON-RPC 2.0 server supporting both newline-delimited and `Content-Length` framing, exposing **17 tools**, **4 resources**, and full latency/call auditing in `mcp_traces`.
 - **Turnkey Agent Skill ([`skills/memory-recall`](skills/memory-recall/SKILL.md))**: Teaches agents *when* to check history (*"what did we decide last week?"*, *"continue from Codex"*, or repeated bug failures) without brittle JS wrapper scripts.
 
