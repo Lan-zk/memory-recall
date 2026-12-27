@@ -2127,7 +2127,7 @@ fn run_git_readonly(repo: &Path, args: &[&str], timeout: std::time::Duration) ->
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn collect_git_snapshot(repo: &Path) -> Option<String> {
+pub(crate) fn collect_git_snapshot(repo: &Path) -> Option<String> {
     if !repo.is_dir() || !repo.join(".git").exists() {
         return None;
     }

@@ -1295,7 +1295,7 @@ pub fn parse_agent_organize_output(
     })
 }
 
-fn extract_opencode_events_text(stdout: &str) -> (String, Option<u64>, Option<u64>) {
+pub(crate) fn extract_opencode_events_text(stdout: &str) -> (String, Option<u64>, Option<u64>) {
     let mut texts = Vec::new();
     let mut in_tok: Option<u64> = None;
     let mut out_tok: Option<u64> = None;
@@ -1658,7 +1658,7 @@ fn extract_organize_json_object(text: &str) -> std::result::Result<ExtractedOrga
     Err(err)
 }
 
-struct TempFileGuard(Option<PathBuf>);
+pub(crate) struct TempFileGuard(pub(crate) Option<PathBuf>);
 
 impl Drop for TempFileGuard {
     fn drop(&mut self) {

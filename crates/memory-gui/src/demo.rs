@@ -392,7 +392,7 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
         db,
         "atlas-billing",
         "多币种结算与账单对账微服务，要求所有异步回调与结算任务具备严格幂等键和可追溯重试记录。",
-        Some("opencode"),
+        Some("builtin:deepseek"),
     )?;
 
     // Confirmed project memories (L1)
@@ -543,7 +543,7 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
             auto_load: true,
             source_session_id: Some("opencode:7c22aa19".into()),
             source_event_id: None,
-            source_agent: Some("opencode".into()),
+            source_agent: Some("builtin:deepseek".into()),
         },
     )?;
 

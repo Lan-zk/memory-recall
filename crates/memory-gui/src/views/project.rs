@@ -25,7 +25,8 @@ use crate::state::{
     CacheL0Filter, CacheScope, ProjectTab, ReviewScope,
 };
 use crate::theme::{
-    action_btn, agent_chip, agent_short_name, card_surface, code_well, ease_out_expo,
+    action_btn, agent_chip, agent_short_name, card_surface, code_well,
+    display_memory_source_agent, ease_out_expo,
     empty_state_card, is_dark_mode, memory_kind_label, memory_kind_tone, mono_pill, pal, pill,
     pill_with_icon, spinner_action_btn, status_dot, tonal_well, BtnKind, PillTone, FONT_BODY,
     FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2,
@@ -1318,17 +1319,14 @@ fn render_cache_snapshot_deck(
     let mut l1_list = v_flex().w_full().flex_1().gap(px(SPACE_2));
     if !sorted_l1.is_empty() {
         for (idx, m) in sorted_l1.into_iter().take(4).enumerate() {
-            let right_tag: AnyElement = if let Some(ref src) = m
-                .source_agent
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            {
-                agent_chip(src).into_any_element()
-            } else if app.cache_scope == CacheScope::AllProjects && !m.project.is_empty() {
-                mono_pill(m.project.clone()).into_any_element()
-            } else {
-                div().into_any_element()
-            };
+            let right_tag: AnyElement =
+                if let Some(src) = display_memory_source_agent(m.source_agent.as_deref()) {
+                    agent_chip(src).into_any_element()
+                } else if app.cache_scope == CacheScope::AllProjects && !m.project.is_empty() {
+                    mono_pill(m.project.clone()).into_any_element()
+                } else {
+                    div().into_any_element()
+                };
 
             l1_list = l1_list.child(
                 div()
@@ -2233,9 +2231,10 @@ fn render_l0_all_projects_view(
                                             .truncate()
                                             .child(row.project.clone()),
                                     )
-                                    .when_some(row.brief_source_agent.clone(), |el, ag| {
-                                        el.child(agent_chip(&ag))
-                                    }),
+                                    .when_some(
+                                        display_memory_source_agent(row.brief_source_agent.as_deref()),
+                                        |el, ag| el.child(agent_chip(ag)),
+                                    ),
                             )
                             .child(
                                 div()
@@ -2574,7 +2573,9 @@ fn render_l0_single_project_view(
                 );
             }
         }
-        let brief_meta = if let Some(src) = brief_record.and_then(|m| m.source_agent.as_deref()) {
+        let brief_meta = if let Some(src) =
+            display_memory_source_agent(brief_record.and_then(|m| m.source_agent.as_deref()))
+        {
             format!("{} · ~{} tok", agent_short_name(src), brief_tok.max(1))
         } else {
             format!("~{} tok", brief_tok.max(1))
@@ -2918,10 +2919,8 @@ fn render_l1_drill_view(
                 if app.cache_scope == CacheScope::AllProjects && !rec.project.is_empty() {
                     meta_row = meta_row.child(mono_pill(rec.project.clone()));
                 }
-                if let Some(ref ag) = rec.source_agent {
-                    if !ag.is_empty() {
-                        meta_row = meta_row.child(agent_chip(ag));
-                    }
+                if let Some(ag) = display_memory_source_agent(rec.source_agent.as_deref()) {
+                    meta_row = meta_row.child(agent_chip(ag));
                 }
                 meta_row = meta_row.child(
                     div()
@@ -4561,6 +4560,10 @@ fn render_review_tab(
             )
         };
 
+        let review_source_chip = match item.source_agent.as_deref() {
+            None => Some(agent_chip("manual")),
+            Some(raw) => display_memory_source_agent(Some(raw)).map(agent_chip),
+        };
         let mut card = card_surface()
             .gap(px(SPACE_WELL))
             .child(
@@ -4569,7 +4572,7 @@ fn render_review_tab(
                     .gap(px(SPACE_2))
                     .flex_wrap()
                     .child(badge)
-                    .child(agent_chip(item.source_agent.as_deref().unwrap_or("manual")))
+                    .when_some(review_source_chip, |el, chip| el.child(chip))
                     .child(mono_pill(item.project.clone()))
                     .child(
                         div()

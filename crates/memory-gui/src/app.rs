@@ -19,7 +19,8 @@ use memory_core::{
     build_agent_summary_prompt, build_handoff_draft, bulk_resolve_legacy_pending,
     canonical_project_from_path, delete_handoff, detect_agents, detect_cli_agents,
     dismiss_native_memory, discover_cc_switch_configs, discover_magpie_configs,
-    distill_project_memories, execute_uninstall, fetch_ai_models, get_project_context,
+    distill_project_memories, execute_uninstall, fetch_ai_models, generate_ai_handoff_summary,
+    get_project_context,
     has_static_ai_memory_sync, inspect_uninstall_plan, install_skill, invalidate_memory,
     list_handoffs, list_memories, list_native_memories, merge_ai_configs,
     migrate_session_native_with_options, parse_dbx_ai_configs_json, preview_mcp_patch,
@@ -29,7 +30,8 @@ use memory_core::{
     test_agent_mcp_connection, test_ai_connection, upsert_memory, write_l0, AdapterRoots,
     AiApiStyle, AiAuthMethod, AiConfig, AiConfigItem, AiConnectionTestResult, AiModelListItem,
     AiProvider, AiReasoningLevel, CacheTelemetrySummary, ConflictResolution, ConnectScope,
-    CustomProjectConfig, EventRecord, ExternalAiImportSkipped, HandoffDraftRequest, HomePaths,
+    CustomProjectConfig, EventRecord, ExternalAiImportSkipped, HandoffDraftRequest,
+    HandoffSummaryRequest, HandoffSummaryResult, HomePaths,
     MemoryDb, MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest, OrganizeEngine,
     OrganizePreferences, OrganizePreview, OrganizeProgress, OrganizeRequest, OrganizeResult,
     OrganizeStage, OrganizeWriteMode, OverviewStats, RegisteredSourceRecord, SaveHandoffRequest,
@@ -53,8 +55,10 @@ use crate::state::{
     is_text_turn, merge_projects_with_custom, organize_run_detail_summary, organize_run_summary,
     parse_initial_view, summarize_native_memories, ActiveView, CacheDrillLevel, CacheL0Filter,
     CacheScope, ConnectPreviewData, OrganizeModalPhase, OverviewContentScope, OverviewStatsWindow,
-    PaletteAction, ProjectPickerTab, ProjectTab, ReviewScope, RouteCanvasTarget, SettingsTab,
-    Snapshot, ToastState, ToastTone, TransferMode, TransferReceipt, UpdateUiState,
+    PaletteAction, ProjectPickerTab, ProjectTab, ReviewScope, RouteCanvasTarget, RoutePulseBurst,
+    SettingsTab,
+    Snapshot, ToastState, ToastTone, TransferAiSummaryState, TransferDraftMode, TransferMode,
+    TransferReceipt, UpdateUiState,
 };
 use crate::theme::{
     apply_mica_quiet_theme, brand_mark, ease_out_expo, pal, parse_theme_preference,
@@ -90,6 +94,12 @@ pub struct MemoryRecallApp {
     pub route_scrub_hour: Option<usize>,
     pub route_hover_target: Option<RouteCanvasTarget>,
     pub route_pinned_target: Option<RouteCanvasTarget>,
+    pub route_hub_flipped: bool,
+    pub route_hub_flip_started_at: Option<Instant>,
+    pub route_hub_flip_gen: u64,
+    pub route_anim_epoch: Instant,
+    pub route_pulse_burst: Option<RoutePulseBurst>,
+    pub route_pulse_gen: u64,
     pub expanded_memory_ids: BTreeSet<String>,
     last_seen_cache_event_id: i64,
     last_seen_event_id: i64,
@@ -110,15 +120,20 @@ pub struct MemoryRecallApp {
 
     // Transfer state
     pub transfer_mode: TransferMode,
+    pub transfer_draft_mode: TransferDraftMode,
     pub transfer_target_agent: String,
     pub transfer_target_dir: String,
     pub transfer_picked_events: BTreeSet<i64>,
     pub transfer_include_memories: bool,
-    pub transfer_include_citations: bool,
+    pub transfer_include_origin_path: bool,
     pub transfer_include_path: bool,
     pub transfer_next_question: String,
     pub transfer_receipt: Option<TransferReceipt>,
     pub transfer_include_l0_brief: bool,
+    pub transfer_ai_summary: Option<TransferAiSummaryState>,
+    pub transfer_ai_generating: bool,
+    pub transfer_ai_error: Option<String>,
+    transfer_ai_cancel: Option<Arc<AtomicBool>>,
     pub is_migrating: bool,
 
     // Project state
@@ -680,6 +695,15 @@ impl MemoryRecallApp {
             SettingsTab::General
         });
 
+        let initial_transfer_ai_summary = if is_demo_mode && init_cfg.transfer_draft_ai_demo {
+            initial_snapshot.active_detail.as_ref().map(|d| {
+                let turns = d.events.iter().filter(|e| is_text_turn(e)).count();
+                demo_ai_handoff_summary(&d.session, turns)
+            })
+        } else {
+            None
+        };
+
         let mut app = Self {
             home,
             adapter_roots,
@@ -694,6 +718,12 @@ impl MemoryRecallApp {
             route_scrub_hour: None,
             route_hover_target: None,
             route_pinned_target: None,
+            route_hub_flipped: init_cfg.route_hub_flipped_demo,
+            route_hub_flip_started_at: None,
+            route_hub_flip_gen: 0,
+            route_anim_epoch: Instant::now(),
+            route_pulse_burst: None,
+            route_pulse_gen: 0,
             expanded_memory_ids: BTreeSet::new(),
             last_seen_cache_event_id: initial_last_cache_event_id,
             last_seen_event_id: initial_last_event_id,
@@ -710,15 +740,20 @@ impl MemoryRecallApp {
             in_thread_query: String::new(),
             show_tool_calls: init_cfg.show_tool_calls,
             transfer_mode: init_cfg.transfer_mode.unwrap_or(TransferMode::Native),
+            transfer_draft_mode: init_cfg.transfer_draft_mode.unwrap_or_default(),
             transfer_target_agent: "codex".to_string(),
             transfer_target_dir: initial_target_dir,
             transfer_picked_events: initial_picked_events,
             transfer_include_memories: true,
-            transfer_include_citations: true,
+            transfer_include_origin_path: true,
             transfer_include_path: true,
             transfer_next_question: String::new(),
             transfer_receipt: None,
             transfer_include_l0_brief: true,
+            transfer_ai_summary: initial_transfer_ai_summary,
+            transfer_ai_generating: false,
+            transfer_ai_error: None,
+            transfer_ai_cancel: None,
             is_migrating: false,
             active_project: initial_project.clone(),
             project_tab: init_cfg.project_tab.unwrap_or(ProjectTab::Context),
@@ -1685,11 +1720,21 @@ impl MemoryRecallApp {
         self.reload_snapshot(cx);
     }
 
+    fn reset_transfer_state_for_session_change(&mut self) {
+        if let Some(cancel) = self.transfer_ai_cancel.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        self.transfer_receipt = None;
+        self.transfer_picked_events.clear();
+        self.transfer_ai_summary = None;
+        self.transfer_ai_error = None;
+        self.transfer_ai_generating = false;
+    }
+
     pub fn select_session(&mut self, sid: String, highlight: Option<i64>, cx: &mut Context<Self>) {
         self.active_session_id = Some(sid);
         self.highlight_event_id = highlight;
-        self.transfer_receipt = None;
-        self.transfer_picked_events.clear();
+        self.reset_transfer_state_for_session_change();
         self.reload_snapshot(cx);
     }
 
@@ -1943,6 +1988,19 @@ impl MemoryRecallApp {
     pub fn open_transfer_for_active(&mut self, cx: &mut Context<Self>) {
         self.transfer_receipt = None;
         if let Some(ref detail) = self.snapshot.active_detail {
+            let sid = detail.session.session_id.as_str();
+            if self
+                .transfer_ai_summary
+                .as_ref()
+                .is_some_and(|s| s.session_id != sid)
+            {
+                if let Some(cancel) = self.transfer_ai_cancel.take() {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+                self.transfer_ai_summary = None;
+                self.transfer_ai_error = None;
+                self.transfer_ai_generating = false;
+            }
             if !detail.session.project_path.is_empty() {
                 self.transfer_target_dir = detail.session.project_path.clone();
             }
@@ -1958,8 +2016,7 @@ impl MemoryRecallApp {
     }
 
     pub fn open_transfer_for_session(&mut self, session_id: String, cx: &mut Context<Self>) {
-        self.transfer_receipt = None;
-        self.transfer_picked_events.clear();
+        self.reset_transfer_state_for_session_change();
         if let Some(s) = self
             .snapshot
             .sessions
@@ -2301,6 +2358,146 @@ impl MemoryRecallApp {
         .detach();
     }
 
+    pub fn cancel_transfer_ai_summary(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancel) = self.transfer_ai_cancel.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
+        self.transfer_ai_generating = false;
+        self.show_toast_tone(t!("transfer.ai_summary_cancelled"), ToastTone::Info, cx);
+        cx.notify();
+    }
+
+    pub fn generate_transfer_ai_summary(&mut self, cx: &mut Context<Self>) {
+        if self.transfer_ai_generating {
+            return;
+        }
+        let Some(detail) = self.snapshot.active_detail.as_ref() else {
+            return;
+        };
+        let session = detail.session.clone();
+        let all_text_ids: Vec<i64> = detail
+            .events
+            .iter()
+            .filter(|e| is_text_turn(e))
+            .map(|e| e.id)
+            .collect();
+        let picked: Vec<i64> = all_text_ids
+            .iter()
+            .copied()
+            .filter(|id| self.transfer_picked_events.contains(id))
+            .collect();
+        if picked.is_empty() {
+            return;
+        }
+
+        if self.is_demo_mode {
+            let demo = demo_ai_handoff_summary(&session, picked.len());
+            self.transfer_ai_error = None;
+            self.transfer_ai_summary = Some(demo.clone());
+            self.show_toast_tone(
+                t!("transfer.ai_summary_generated", redacted = demo.secrets_redacted),
+                ToastTone::Ok,
+                cx,
+            );
+            cx.notify();
+            return;
+        }
+
+        let selected_event_ids = if picked.len() == all_text_ids.len() {
+            None
+        } else {
+            Some(picked)
+        };
+        let req = HandoffSummaryRequest {
+            session_id: session.session_id.clone(),
+            selected_event_ids,
+            include_memories: self.transfer_include_memories,
+            include_project_path: self.transfer_include_path,
+            include_origin_path: self.transfer_include_origin_path,
+            next_question: (!self.transfer_next_question.trim().is_empty())
+                .then(|| self.transfer_next_question.clone()),
+            ai_config_id: None,
+            cli_agent_id: None,
+            locale: memory_core::current_app_locale().as_code().to_string(),
+        };
+        let expected_sid = session.session_id.clone();
+        let home = self.home.clone();
+        let cfg = self.snapshot.config.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = cancel.clone();
+        self.transfer_ai_cancel = Some(cancel.clone());
+        self.transfer_ai_generating = true;
+        self.transfer_ai_error = None;
+        cx.notify();
+
+        let (tx, rx) = mpsc::channel::<memory_core::Result<HandoffSummaryResult>>();
+        std::thread::spawn(move || {
+            let res = MemoryDb::open_home(&home)
+                .and_then(|db| generate_ai_handoff_summary(&db, &cfg, &req, cancel_bg));
+            let _ = tx.send(res);
+        });
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let Ok(res) = rx.try_recv() else {
+                    continue;
+                };
+                let _ = this.update(cx, |app, cx| {
+                    let current_sid = app
+                        .snapshot
+                        .active_detail
+                        .as_ref()
+                        .map(|d| d.session.session_id.as_str())
+                        .or(app.active_session_id.as_deref());
+                    if current_sid != Some(expected_sid.as_str()) {
+                        return;
+                    }
+                    let was_cancelled = cancel.load(Ordering::SeqCst);
+                    app.transfer_ai_cancel = None;
+                    app.transfer_ai_generating = false;
+                    match res {
+                        Ok(out) => {
+                            app.transfer_ai_error = None;
+                            app.transfer_ai_summary = Some(TransferAiSummaryState {
+                                session_id: out.session_id,
+                                markdown: out.markdown,
+                                engine_label: out.engine_label,
+                                events_used: out.events_used,
+                                secrets_redacted: out.secrets_redacted,
+                                elapsed_ms: out.elapsed_ms,
+                            });
+                            app.show_toast_tone(
+                                t!("transfer.ai_summary_generated", redacted = out.secrets_redacted),
+                                ToastTone::Ok,
+                                cx,
+                            );
+                        }
+                        Err(e) => {
+                            let msg = e.to_string();
+                            if was_cancelled || msg.to_ascii_lowercase().contains("cancel") {
+                                app.show_toast_tone(
+                                    t!("transfer.ai_summary_cancelled"),
+                                    ToastTone::Info,
+                                    cx,
+                                );
+                            } else {
+                                app.transfer_ai_error = Some(
+                                    t!("transfer.ai_summary_failed", err = msg).into_owned(),
+                                );
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+                break;
+            }
+        })
+        .detach();
+    }
+
     pub fn save_handoff_draft(
         &mut self,
         content_md: String,
@@ -2309,16 +2506,29 @@ impl MemoryRecallApp {
         cx: &mut Context<Self>,
     ) {
         let home = self.home.clone();
-        let project = self.active_project.clone();
+        let active_session = self.snapshot.active_detail.as_ref().map(|d| &d.session);
+        let project = active_session
+            .map(|s| s.project.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.active_project.clone());
+        let draft_title = active_session
+            .map(|s| s.title.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| t!("app.handoff_default_title", project = project.as_str()).into_owned());
         let target_agent = self.transfer_target_agent.clone();
         let session_ids: Vec<String> = self.active_session_id.clone().into_iter().collect();
         let repo_dir = if export_repo_file {
-            self.snapshot
-                .projects
-                .iter()
-                .find(|p| p.project == project)
-                .map(|p| p.project_path.clone())
+            active_session
+                .map(|s| s.project_path.clone())
                 .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    self.snapshot
+                        .projects
+                        .iter()
+                        .find(|p| p.project == project)
+                        .map(|p| p.project_path.clone())
+                        .filter(|s| !s.is_empty())
+                })
         } else {
             None
         };
@@ -2332,7 +2542,7 @@ impl MemoryRecallApp {
                         &db,
                         &HandoffDraftRequest {
                             project: project.clone(),
-                            title: Some(t!("app.handoff_default_title", project = project).into_owned()),
+                            title: Some(draft_title),
                             target_agent,
                             session_ids,
                             event_ids: vec![],
@@ -2341,7 +2551,8 @@ impl MemoryRecallApp {
                             include_open_questions: false,
                         },
                     )?;
-                    draft.content_md = content_md;
+                    draft.content_md = memory_core::redact_secrets(&content_md);
+                    draft.token_estimate = memory_core::estimate_tokens(&draft.content_md);
                     save_handoff(
                         &db,
                         &home,
@@ -3762,6 +3973,32 @@ impl MemoryRecallApp {
         }
     }
 
+    pub fn trigger_route_hub_flip(&mut self, cx: &mut Context<Self>) {
+        self.route_hub_flipped = !self.route_hub_flipped;
+        self.route_hub_flip_started_at = Some(Instant::now());
+        self.route_hub_flip_gen = self.route_hub_flip_gen.wrapping_add(1);
+        self.route_pinned_target = Some(RouteCanvasTarget::Hub);
+        cx.notify();
+    }
+
+    pub fn trigger_route_pulse(
+        &mut self,
+        agent_idx: Option<usize>,
+        orb_idx: Option<usize>,
+        is_write: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.route_pulse_gen = self.route_pulse_gen.wrapping_add(1);
+        self.route_pulse_burst = Some(RoutePulseBurst {
+            agent_idx,
+            orb_idx,
+            is_write,
+            started_at: Instant::now(),
+            gen: self.route_pulse_gen,
+        });
+        cx.notify();
+    }
+
     pub fn open_agent_conversations(
         &mut self,
         source: String,
@@ -3774,8 +4011,7 @@ impl MemoryRecallApp {
         if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
             self.active_session_id = Some(sid);
             self.highlight_event_id = None;
-            self.transfer_receipt = None;
-            self.transfer_picked_events.clear();
+            self.reset_transfer_state_for_session_change();
         }
         self.set_view(ActiveView::Conversations);
         self.reload_snapshot(cx);
@@ -6116,6 +6352,59 @@ impl Render for MemoryRecallApp {
         }
 
         root
+    }
+}
+
+fn demo_ai_handoff_summary(session: &SessionRecord, events_used: usize) -> TransferAiSummaryState {
+    let agent = crate::theme::agent_short_name(&session.source);
+    let clean_title = memory_core::redact_secrets(&session.title);
+    let mut lines = vec![
+        t!(
+            "transfer.ai_demo_summary",
+            title = clean_title.as_str(),
+            agent = agent.as_str(),
+            project = session.project.as_str(),
+            turns = events_used
+        )
+        .into_owned(),
+        String::new(),
+        t!("draft.pointer_raw_header").into_owned(),
+        t!("draft.pointer_session_id_line", sid = session.session_id.as_str()).into_owned(),
+        t!(
+            "draft.pointer_read_mcp",
+            sid = session.session_id.as_str(),
+            project = session.project.as_str()
+        )
+        .into_owned(),
+        t!("draft.pointer_read_cli", sid = session.session_id.as_str()).into_owned(),
+    ];
+    match memory_core::classify_origin_path(&session.origin_path) {
+        memory_core::OriginPathKind::DirectTextFile => {
+            lines.push(
+                t!("draft.pointer_origin_text", path = session.origin_path.trim()).into_owned(),
+            );
+        }
+        memory_core::OriginPathKind::ArchiveDbOrCompressed => {
+            lines.push(
+                t!(
+                    "draft.pointer_origin_archive",
+                    path = session.origin_path.trim()
+                )
+                .into_owned(),
+            );
+        }
+        memory_core::OriginPathKind::Unavailable => {}
+    }
+    lines.push(String::new());
+    lines.push(t!("draft.pointer_closing").into_owned());
+    let markdown = memory_core::redact_secrets(&lines.join("\n"));
+    TransferAiSummaryState {
+        session_id: session.session_id.clone(),
+        markdown,
+        engine_label: t!("transfer.ai_engine_demo").into_owned(),
+        events_used,
+        secrets_redacted: 1,
+        elapsed_ms: 1_840,
     }
 }
 

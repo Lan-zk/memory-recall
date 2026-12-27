@@ -594,10 +594,6 @@ pub fn apply_mica_quiet_theme(dark: bool, cx: &mut App) {
 // Brand Mark: E · 折翼书签 M (vector GPU canvas matching app icon)
 // ---------------------------------------------------------------------------
 #[inline]
-fn bounds_centered_tile(cx: f32, cy: f32, size_px: f32) -> Bounds<Pixels> {
-    Bounds::centered_at(point(px(cx), px(cy)), size(px(size_px), px(size_px)))
-}
-
 fn paint_brand_mark_glyphs(window: &mut Window, ox: f32, oy: f32, w: f32, h: f32) {
     let pt = |nx: f32, ny: f32| point(px(ox + nx * w), px(oy + ny * h));
 
@@ -644,27 +640,6 @@ fn paint_brand_mark_glyphs(window: &mut Window, ox: f32, oy: f32, w: f32, h: f32
     if let Ok(path) = chev.build() {
         window.paint_path(path, Hsla::from(rgb(0x0ea5e9)));
     }
-}
-
-pub fn paint_brand_mark_at(window: &mut Window, cx: f32, cy: f32, size_px: f32) {
-    let dst = bounds_centered_tile(cx, cy, size_px);
-    window.paint_quad(
-        fill(dst, rgb(0xe8eef6))
-            .corner_radii(px(size_px * 0.24))
-            .border_widths(px(1.))
-            .border_color(rgba(if is_dark_mode() {
-                0xffffff48
-            } else {
-                0x0f172a1c
-            })),
-    );
-    paint_brand_mark_glyphs(
-        window,
-        cx - size_px * 0.5,
-        cy - size_px * 0.5,
-        size_px,
-        size_px,
-    );
 }
 
 pub fn brand_mark(size_px: f32) -> impl IntoElement {
@@ -835,6 +810,25 @@ pub fn agent_short_name(agent: &str) -> String {
     }
 }
 
+/// Returns `true` when `agent` refers to the app's own built-in AI organizer
+/// (`"builtin"` or `"builtin:<provider>"`), which is noise on memory/L0 rows
+/// while remaining meaningful in organize engine settings and run history logs.
+pub fn is_builtin_ai_source(agent: &str) -> bool {
+    let trimmed = agent.trim();
+    trimmed.eq_ignore_ascii_case("builtin")
+        || trimmed
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("builtin:"))
+}
+
+/// Filter a memory/L0 `source_agent` for badge display: hides empty values and
+/// built-in AI tags (`builtin` / `builtin:*`), returning only real external agents.
+pub fn display_memory_source_agent(agent: Option<&str>) -> Option<&str> {
+    agent
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !is_builtin_ai_source(s))
+}
+
 pub fn agent_chip_colors(agent: &str) -> (u32, u32, u32) {
     let p = pal();
     if is_dark_mode() {
@@ -908,47 +902,118 @@ pub fn agent_compact_name(agent: &str) -> String {
     }
 }
 
+pub fn agent_brand_svg_bytes(agent: &str) -> Option<&'static [u8]> {
+    match agent.to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" | "claude_code" => {
+            Some(include_bytes!("../assets/agents/claude.svg"))
+        }
+        "codex" | "codex-cli" | "codex_cli" => Some(include_bytes!("../assets/agents/codex.svg")),
+        "antigravity" | "agy" | "orca" => {
+            Some(include_bytes!("../assets/agents/antigravity.svg"))
+        }
+        "opencode" | "open-code" | "open_code" => {
+            Some(include_bytes!("../assets/agents/opencode.svg"))
+        }
+        "dsh" | "deepseek_harness" | "deepseek-harness" => {
+            Some(include_bytes!("../assets/agents/deepseek.svg"))
+        }
+        "cursor" => Some(include_bytes!("../assets/agents/cursor.svg")),
+        "gemini_cli" | "gemini-cli" | "geminicli" => {
+            Some(include_bytes!("../assets/agents/gemini.svg"))
+        }
+        "workbuddy" | "work-buddy" | "work_buddy" => {
+            Some(include_bytes!("../assets/agents/workbuddy.svg"))
+        }
+        "zcode" => Some(include_bytes!("../assets/agents/zai.svg")),
+        "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => {
+            Some(include_bytes!("../assets/agents/qwen.svg"))
+        }
+        "trae_cn" | "trae-cn" | "trae" | "traecn" => {
+            Some(include_bytes!("../assets/agents/trae.svg"))
+        }
+        "grok_bot" | "grok-bot" | "grokbot" => Some(include_bytes!("../assets/agents/grok.svg")),
+        "hermes" => Some(include_bytes!("../assets/agents/hermes.svg")),
+        "pi" | "pi-cli" | "pi_cli" | "omp" | "oh-my-pi" | "oh_my_pi" => {
+            Some(include_bytes!("../assets/agents/pi.svg"))
+        }
+        _ => None,
+    }
+}
+
+pub fn agent_brand_icon(agent: &str, size_px: f32, color: Hsla) -> AnyElement {
+    if let Some(bytes) = agent_brand_svg_bytes(agent) {
+        svg()
+            .data(bytes)
+            .size(px(size_px))
+            .text_color(color)
+            .flex_shrink_0()
+            .into_any_element()
+    } else {
+        div()
+            .size(px((size_px * 0.45).max(6.0)))
+            .rounded_full()
+            .bg(color)
+            .flex_shrink_0()
+            .into_any_element()
+    }
+}
+
 pub fn agent_dot_color(agent: &str) -> u32 {
     if is_dark_mode() {
         match agent.to_ascii_lowercase().as_str() {
-            "claude" | "claude-code" | "claude_code" => 0xd9a864,
-            "codex" | "codex-cli" | "codex_cli" => 0x3fb88b,
-            "dsh" | "deepseek_harness" | "deepseek-harness" => 0x5aaad6,
-            "opencode" | "open-code" | "open_code" => 0x998fd4,
-            "antigravity" | "agy" | "orca" => 0xd67aa6,
-            "zcode" => 0x8b95a5,
-            "cursor" => 0x6ca3de,
-            "gemini_cli" | "gemini-cli" | "geminicli" => 0x6698d4,
-            "workbuddy" | "work-buddy" | "work_buddy" => 0x56b3a7,
-            "hermes" => 0xd49164,
-            "pi" | "pi-cli" | "pi_cli" => 0x93b864,
-            "omp" | "oh-my-pi" | "oh_my_pi" => 0x58afc2,
-            "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => 0xab8ecc,
-            "trae_cn" | "trae-cn" | "trae" | "traecn" => 0xd97785,
-            "grok_bot" | "grok-bot" | "grokbot" => 0xbcc6d4,
+            "claude" | "claude-code" | "claude_code" => 0xe58e70,
+            "codex" | "codex-cli" | "codex_cli" => 0x2bc49e,
+            "dsh" | "deepseek_harness" | "deepseek-harness" => 0x6e88ff,
+            "opencode" | "open-code" | "open_code" => 0xe4e4e7,
+            "antigravity" | "agy" | "orca" => 0x60a5fa,
+            "zcode" => 0xa5b4fc,
+            "cursor" => 0xff6b2b,
+            "gemini_cli" | "gemini-cli" | "geminicli" => 0x60a5fa,
+            "workbuddy" | "work-buddy" | "work_buddy" => 0x28d4a8,
+            "hermes" => 0xf59e56,
+            "pi" | "pi-cli" | "pi_cli" => 0x9ad444,
+            "omp" | "oh-my-pi" | "oh_my_pi" => 0x22d3ee,
+            "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => 0x8b87f5,
+            "trae_cn" | "trae-cn" | "trae" | "traecn" => 0x32f08c,
+            "grok_bot" | "grok-bot" | "grokbot" => 0xf1f5f9,
             s if s == "builtin" || s.starts_with("builtin:") => 0x5891cc,
             _ => pal().dot_idle,
         }
     } else {
         match agent.to_ascii_lowercase().as_str() {
-            "claude" | "claude-code" | "claude_code" => 0xd97706,
-            "codex" | "codex-cli" | "codex_cli" => 0x059669,
-            "dsh" | "deepseek_harness" | "deepseek-harness" => 0x0284c7,
-            "opencode" | "open-code" | "open_code" => 0x7c3aed,
-            "antigravity" | "agy" | "orca" => 0xdb2777,
-            "zcode" => 0x64748b,
-            "cursor" => 0x4f46e5,
-            "gemini_cli" | "gemini-cli" | "geminicli" => 0x2563eb,
-            "workbuddy" | "work-buddy" | "work_buddy" => 0x0d9488,
-            "hermes" => 0xea580c,
-            "pi" | "pi-cli" | "pi_cli" => 0x65a30d,
+            "claude" | "claude-code" | "claude_code" => 0xd97757,
+            "codex" | "codex-cli" | "codex_cli" => 0x10a37f,
+            "dsh" | "deepseek_harness" | "deepseek-harness" => 0x4d6bfe,
+            "opencode" | "open-code" | "open_code" => 0x211e1e,
+            "antigravity" | "agy" | "orca" => 0x3186ff,
+            "zcode" => 0x4f46e5,
+            "cursor" => 0xf54e00,
+            "gemini_cli" | "gemini-cli" | "geminicli" => 0x1a73e8,
+            "workbuddy" | "work-buddy" | "work_buddy" => 0x00b578,
+            "hermes" => 0xe06d1f,
+            "pi" | "pi-cli" | "pi_cli" => 0x5e9e0d,
             "omp" | "oh-my-pi" | "oh_my_pi" => 0x0891b2,
-            "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => 0x9333ea,
-            "trae_cn" | "trae-cn" | "trae" | "traecn" => 0xe11d48,
-            "grok_bot" | "grok-bot" | "grokbot" => 0x475569,
+            "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => 0x615ced,
+            "trae_cn" | "trae-cn" | "trae" | "traecn" => 0x10b968,
+            "grok_bot" | "grok-bot" | "grokbot" => 0x18181b,
             s if s == "builtin" || s.starts_with("builtin:") => 0x2563a8,
             _ => pal().dot_idle,
         }
+    }
+}
+
+/// Luminous hue for aurora ceiling glows, sector highlights, and recall helices so
+/// monochrome dark/white brands (`opencode`, `grok_bot`) still read clearly on both themes.
+pub fn agent_aurora_color(agent: &str) -> u32 {
+    match agent.to_ascii_lowercase().as_str() {
+        "opencode" | "open-code" | "open_code" | "grok_bot" | "grok-bot" | "grokbot" => {
+            if is_dark_mode() {
+                0x94a3b8
+            } else {
+                0x64748b
+            }
+        }
+        _ => agent_dot_color(agent),
     }
 }
 
@@ -1533,10 +1598,10 @@ pub fn memory_kind_tone(kind: &str) -> PillTone {
 
 #[cfg(test)]
 mod tests {
-    use super::{agent_compact_name, agent_dot_color};
+    use super::{agent_brand_svg_bytes, agent_compact_name, agent_dot_color};
 
     #[test]
-    fn canonical_agents_have_compact_names_and_dot_colors() {
+    fn canonical_agents_have_brand_svgs_and_colors() {
         let canonical = [
             "codex",
             "claude",
@@ -1557,6 +1622,10 @@ mod tests {
         for id in canonical {
             assert!(!agent_compact_name(id).is_empty(), "empty compact name for {id}");
             assert_ne!(agent_dot_color(id), 0, "zero dot color for {id}");
+            let svg = agent_brand_svg_bytes(id)
+                .unwrap_or_else(|| panic!("missing brand svg for {id}"));
+            let txt = std::str::from_utf8(svg).expect("utf8 svg");
+            assert!(txt.starts_with("<svg"), "invalid svg prefix for {id}");
         }
     }
 }

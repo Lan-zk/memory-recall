@@ -11,6 +11,7 @@ pub mod connect;
 pub mod db;
 pub mod distill;
 pub mod error;
+pub mod handoff_ai;
 pub mod i18n;
 pub mod markdown_sync;
 pub mod memory_mgr;
@@ -65,6 +66,12 @@ pub use connect::{
 pub use db::MemoryDb;
 pub use distill::{build_agent_summary_prompt, distill_project_memories};
 pub use error::{MemoryError, Result};
+pub use handoff_ai::{
+    build_handoff_cli_command_spec, classify_origin_path, describe_handoff_ai_engine,
+    extract_handoff_cli_markdown, generate_ai_handoff_summary,
+    generate_ai_handoff_summary_with_executors, resolve_handoff_ai_engine, HandoffAiEngineChoice,
+    HandoffSummaryRequest, HandoffSummaryResult, OriginPathKind,
+};
 pub use i18n::{
     current_app_locale, parse_language_preference, resolve_locale, resolve_system_locale,
     set_app_locale, AppLocale, LanguagePreference,

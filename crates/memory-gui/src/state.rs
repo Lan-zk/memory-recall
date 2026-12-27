@@ -36,6 +36,16 @@ pub enum RouteCanvasTarget {
     L2Band,
 }
 
+/// One-shot click-triggered flow burst rendered on top of the live route canvas.
+#[derive(Clone, Copy, Debug)]
+pub struct RoutePulseBurst {
+    pub agent_idx: Option<usize>,
+    pub orb_idx: Option<usize>,
+    pub is_write: bool,
+    pub started_at: std::time::Instant,
+    pub gen: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverviewStatsWindow {
     Days7,
@@ -46,6 +56,23 @@ pub enum OverviewStatsWindow {
 pub enum TransferMode {
     Native,
     Draft,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TransferDraftMode {
+    #[default]
+    Pointer,
+    AiSummary,
+}
+
+#[derive(Clone, Debug)]
+pub struct TransferAiSummaryState {
+    pub session_id: String,
+    pub markdown: String,
+    pub engine_label: String,
+    pub events_used: usize,
+    pub secrets_redacted: usize,
+    pub elapsed_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,6 +302,8 @@ pub struct InitialViewConfig {
     pub view: ActiveView,
     pub overview_content_scope: OverviewContentScope,
     pub transfer_mode: Option<TransferMode>,
+    pub transfer_draft_mode: Option<TransferDraftMode>,
+    pub transfer_draft_ai_demo: bool,
     pub project_tab: Option<ProjectTab>,
     pub cache_scope: Option<CacheScope>,
     pub cache_drill: Option<CacheDrillLevel>,
@@ -292,6 +321,7 @@ pub struct InitialViewConfig {
     pub connect_diff_open: bool,
     pub connect_batch_open: bool,
     pub update_modal_demo: bool,
+    pub route_hub_flipped_demo: bool,
     pub show_tool_calls: bool,
     pub simulate_syncing: bool,
 }
@@ -302,6 +332,8 @@ impl Default for InitialViewConfig {
             view: ActiveView::Overview,
             overview_content_scope: OverviewContentScope::Project,
             transfer_mode: None,
+            transfer_draft_mode: None,
+            transfer_draft_ai_demo: false,
             project_tab: None,
             cache_scope: None,
             cache_drill: None,
@@ -319,6 +351,7 @@ impl Default for InitialViewConfig {
             connect_diff_open: false,
             connect_batch_open: false,
             update_modal_demo: false,
+            route_hub_flipped_demo: false,
             show_tool_calls: false,
             simulate_syncing: false,
         }
@@ -331,6 +364,11 @@ pub fn parse_initial_view(s: &str) -> InitialViewConfig {
         "overview" | "home" | "cache" => {
             cfg.view = ActiveView::Overview;
             cfg.overview_content_scope = OverviewContentScope::Project;
+        }
+        "overview-hub-back" => {
+            cfg.view = ActiveView::Overview;
+            cfg.overview_content_scope = OverviewContentScope::Project;
+            cfg.route_hub_flipped_demo = true;
         }
         "overview-global" | "overview-all" => {
             cfg.view = ActiveView::Overview;
@@ -346,6 +384,13 @@ pub fn parse_initial_view(s: &str) -> InitialViewConfig {
         "transfer-draft" => {
             cfg.view = ActiveView::Transfer;
             cfg.transfer_mode = Some(TransferMode::Draft);
+            cfg.transfer_draft_mode = Some(TransferDraftMode::Pointer);
+        }
+        "transfer-draft-ai" => {
+            cfg.view = ActiveView::Transfer;
+            cfg.transfer_mode = Some(TransferMode::Draft);
+            cfg.transfer_draft_mode = Some(TransferDraftMode::AiSummary);
+            cfg.transfer_draft_ai_demo = true;
         }
         "project" | "project-context" => {
             cfg.view = ActiveView::Project;
@@ -675,81 +720,140 @@ pub fn short_hhmmss(ts: &str) -> String {
     ts.to_string()
 }
 
-/// Live client-side draft builder for View 2 (Selective Handoff Draft).
-pub fn compose_selective_draft(
+/// Live zero-LLM pointer handoff prompt builder for View 2 (`TransferDraftMode::Pointer`).
+///
+/// Gives the receiving Agent session metadata, MCP/CLI read commands, classified disk
+/// `origin_path`, optional concise L0/L1 context, and follow-up question — without dumping
+/// raw verbatim transcript turns.
+pub fn compose_pointer_handoff_prompt(
     session: &SessionRecord,
-    events: &[EventRecord],
-    picked_ids: &BTreeSet<i64>,
+    text_turn_count: usize,
     project_memories: &[MemoryRecord],
     include_memories: bool,
-    include_citations: bool,
+    include_origin_path: bool,
     include_path: bool,
     next_question: &str,
 ) -> String {
+    let agent = crate::theme::agent_short_name(&session.source);
+    let ts_label = if session.last_ts.trim().is_empty() {
+        "-".to_string()
+    } else {
+        short_date(&session.last_ts)
+    };
     let mut lines = Vec::new();
     lines.push(
         t!(
-            "draft.continue_intro",
-            agent = crate::theme::agent_short_name(&session.source),
+            "draft.pointer_intro",
+            agent = agent.as_str(),
             title = session.title.as_str()
         )
         .into_owned(),
     );
-    if include_path && !session.project_path.is_empty() {
-        lines.push(t!("draft.project_dir", path = session.project_path.as_str()).into_owned());
-    }
     lines.push(String::new());
+    lines.push(
+        t!(
+            "draft.pointer_session_line",
+            agent = agent.as_str(),
+            turns = text_turn_count,
+            ts = ts_label.as_str()
+        )
+        .into_owned(),
+    );
+    lines.push(t!("draft.pointer_session_id_line", sid = session.session_id.as_str()).into_owned());
+    if !session.project.trim().is_empty() {
+        lines.push(t!("draft.pointer_project_line", project = session.project.as_str()).into_owned());
+    }
+    if include_path && !session.project_path.trim().is_empty() {
+        lines.push(
+            t!(
+                "draft.pointer_project_dir_line",
+                path = session.project_path.trim()
+            )
+            .into_owned(),
+        );
+    }
+
+    lines.push(String::new());
+    lines.push(t!("draft.pointer_raw_header").into_owned());
+    lines.push(
+        t!(
+            "draft.pointer_read_mcp",
+            sid = session.session_id.as_str(),
+            project = session.project.as_str()
+        )
+        .into_owned(),
+    );
+    lines.push(t!("draft.pointer_read_cli", sid = session.session_id.as_str()).into_owned());
+    if include_origin_path {
+        match memory_core::classify_origin_path(&session.origin_path) {
+            memory_core::OriginPathKind::DirectTextFile => {
+                lines.push(
+                    t!("draft.pointer_origin_text", path = session.origin_path.trim()).into_owned(),
+                );
+            }
+            memory_core::OriginPathKind::ArchiveDbOrCompressed => {
+                lines.push(
+                    t!(
+                        "draft.pointer_origin_archive",
+                        path = session.origin_path.trim()
+                    )
+                    .into_owned(),
+                );
+            }
+            memory_core::OriginPathKind::Unavailable => {}
+        }
+    }
 
     if include_memories && !project_memories.is_empty() {
-        lines.push(t!("draft.confirmed_memories").into_owned());
-        for m in project_memories {
-            if m.status == "active" && m.auto_load && m.tier == "l1" {
-                lines.push(format!(
-                    "- [{}] {}: {}",
-                    crate::theme::memory_kind_label(&m.kind),
-                    m.title,
-                    m.summary
-                ));
-            }
+        let mut mem_lines = Vec::new();
+        if let Some(l0) = project_memories
+            .iter()
+            .find(|m| m.status == "active" && m.tier == "l0" && !m.body.trim().is_empty())
+        {
+            let compact_l0 = memory_core::truncate_chars(
+                &memory_core::compact_whitespace(l0.body.trim()),
+                400,
+            );
+            mem_lines.push(t!("draft.pointer_l0_label", text = compact_l0.as_str()).into_owned());
         }
-        lines.push(String::new());
-    }
-
-    for (idx, ev) in events.iter().enumerate() {
-        if !picked_ids.contains(&ev.id) || ev.content.trim().is_empty() {
-            continue;
-        }
-        let who = if ev.role == "user" {
-            t!("draft.role_user")
-        } else {
-            t!("draft.role_assistant")
-        };
-        let clean = memory_core::redact_secrets(ev.content.trim());
-        if include_citations {
-            lines.push(
+        for m in project_memories
+            .iter()
+            .filter(|m| m.status == "active" && m.auto_load && m.tier == "l1")
+            .take(8)
+        {
+            let summary = if m.summary.trim().is_empty() {
+                memory_core::truncate_chars(m.body.trim(), 120)
+            } else {
+                m.summary.trim().to_string()
+            };
+            mem_lines.push(
                 t!(
-                    "draft.citation_turn",
-                    agent = crate::theme::agent_short_name(&session.source),
-                    index = idx + 1,
-                    who = who.as_ref(),
-                    text = clean.as_str()
+                    "draft.pointer_l1_item",
+                    kind = crate::theme::memory_kind_label(&m.kind),
+                    title = m.title.as_str(),
+                    summary = summary.as_str()
                 )
                 .into_owned(),
             );
-        } else {
-            lines.push(
-                t!("draft.plain_turn", who = who.as_ref(), text = clean.as_str()).into_owned(),
-            );
+        }
+        if !mem_lines.is_empty() {
+            lines.push(String::new());
+            lines.push(t!("draft.pointer_memories_header").into_owned());
+            lines.extend(mem_lines);
         }
     }
 
     let q = next_question.trim();
     if !q.is_empty() {
         lines.push(String::new());
-        lines.push(t!("draft.next_question", question = q).into_owned());
+        lines.push(t!("draft.pointer_next_header").into_owned());
+        lines.push(q.to_string());
     }
 
-    lines.join("\n")
+    lines.push(String::new());
+    lines.push(t!("draft.pointer_closing").into_owned());
+
+    memory_core::redact_secrets(&lines.join("\n"))
 }
 
 /// Live client-side draft builder for View 3 (MemoDock-style Project Relay Workbench).
@@ -2550,5 +2654,105 @@ mod tests {
 
         assert_eq!(parse_initial_view("project-l1").cache_drill, Some(CacheDrillLevel::L1));
         assert_eq!(parse_initial_view("project-l2").cache_drill, Some(CacheDrillLevel::L2));
+    }
+
+    #[test]
+    fn builtin_ai_source_filter_hides_builtin_and_preserves_external_agents() {
+        use crate::theme::{display_memory_source_agent, is_builtin_ai_source};
+
+        assert!(is_builtin_ai_source("builtin"));
+        assert!(is_builtin_ai_source("BUILTIN"));
+        assert!(is_builtin_ai_source("builtin:deepseek"));
+        assert!(is_builtin_ai_source("  builtin:openai "));
+        assert!(!is_builtin_ai_source("claude"));
+        assert!(!is_builtin_ai_source("antigravity"));
+        assert!(!is_builtin_ai_source("builtiner"));
+
+        assert_eq!(display_memory_source_agent(None), None);
+        assert_eq!(display_memory_source_agent(Some("   ")), None);
+        assert_eq!(display_memory_source_agent(Some("builtin")), None);
+        assert_eq!(display_memory_source_agent(Some("builtin:deepseek")), None);
+        assert_eq!(display_memory_source_agent(Some("codex")), Some("codex"));
+        assert_eq!(
+            display_memory_source_agent(Some("antigravity")),
+            Some("antigravity")
+        );
+    }
+
+    #[test]
+    fn pointer_handoff_prompt_includes_read_commands_origin_path_and_redacts_secrets() {
+        let _guard = crate::i18n::TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = memory_core::current_app_locale();
+        crate::i18n::apply_locale(memory_core::AppLocale::En);
+
+        let secret = "sk-proj-ABCDEFGH1234567890SECRETKEYXYZ";
+        let base_sess = SessionRecord {
+            session_id: "claude:abc123".into(),
+            source: "claude".into(),
+            project: "memory-recall".into(),
+            project_path: "/repo/memory-recall".into(),
+            title: format!("Debug key {secret}"),
+            summary: String::new(),
+            first_ts: "2026-12-27T08:00:00Z".into(),
+            last_ts: "2026-12-27T10:00:00Z".into(),
+            last_ts_epoch: 1000,
+            turn_count: 16,
+            event_count: 16,
+            is_starred: false,
+            is_private: false,
+            origin_path: "/Users/demo/.claude/projects/mr/sess.jsonl".into(),
+            tags: vec![],
+            is_subagent: false,
+            parent_session_id: String::new(),
+            handoff_state: String::new(),
+            has_human_turns: true,
+        };
+        let mems = vec![
+            mk_mem("l0-mr", "project", "memory-recall", "l0", true, 120, "Brief with key info"),
+            mk_mem("l1-mr", "project", "memory-recall", "l1", true, 60, "Keep 4px spacing"),
+        ];
+
+        let text_prompt = compose_pointer_handoff_prompt(
+            &base_sess,
+            16,
+            &mems,
+            true,
+            true,
+            true,
+            "Continue tests",
+        );
+        assert!(!text_prompt.contains(secret));
+        assert!(text_prompt.contains("memory_session_read(session_id=\"claude:abc123\", limit=40)"));
+        assert!(text_prompt.contains("mrecall session \"claude:abc123\" --limit 40 --json"));
+        assert!(text_prompt.contains("/Users/demo/.claude/projects/mr/sess.jsonl"));
+        assert!(text_prompt.contains("readable directly"));
+        assert!(text_prompt.contains("Keep 4px spacing"));
+        assert!(text_prompt.contains("Continue tests"));
+        assert!(memory_core::estimate_tokens(&text_prompt) < 600);
+
+        let mut archive_sess = base_sess.clone();
+        archive_sess.origin_path = "/Users/demo/.opencode/opencode.db".into();
+        let archive_prompt =
+            compose_pointer_handoff_prompt(&archive_sess, 8, &mems, false, true, false, "");
+        assert!(archive_prompt.contains("/Users/demo/.opencode/opencode.db"));
+        assert!(archive_prompt.contains("SQLite/compressed"));
+        assert!(!archive_prompt.contains("/repo/memory-recall"));
+        assert!(!archive_prompt.contains("Keep 4px spacing"));
+
+        let mut missing_sess = base_sess;
+        missing_sess.origin_path = "manual".into();
+        let missing_prompt =
+            compose_pointer_handoff_prompt(&missing_sess, 4, &[], false, true, true, "");
+        assert!(!missing_prompt.contains("Raw transcript file"));
+        assert!(!missing_prompt.contains("Raw archive store"));
+
+        let draft_view = parse_initial_view("transfer-draft");
+        assert_eq!(draft_view.transfer_draft_mode, Some(TransferDraftMode::Pointer));
+        assert!(!draft_view.transfer_draft_ai_demo);
+        let ai_view = parse_initial_view("transfer-draft-ai");
+        assert_eq!(ai_view.transfer_draft_mode, Some(TransferDraftMode::AiSummary));
+        assert!(ai_view.transfer_draft_ai_demo);
+
+        crate::i18n::apply_locale(prev);
     }
 }

@@ -6,10 +6,14 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::MemoryRecallApp;
-use crate::state::{compose_selective_draft, is_text_turn, ActiveView, TransferMode};
+use crate::state::{
+    compose_pointer_handoff_prompt, is_text_turn, ActiveView, SettingsTab, TransferDraftMode,
+    TransferMode,
+};
 use crate::theme::{
     action_btn, agent_short_name, card_surface, code_well, empty_state_card, ghost_btn,
     notice_banner, pal, pill, pill_with_icon, spinner_action_btn, tonal_well, BtnKind, PillTone,
@@ -585,25 +589,303 @@ fn render_draft_mode(
         .filter(|e| is_text_turn(e))
         .cloned()
         .collect();
+    let project_memories: Vec<_> = app
+        .snapshot
+        .all_memories
+        .iter()
+        .filter(|m| {
+            m.scope == "project" && m.project == detail.session.project && m.status == "active"
+        })
+        .cloned()
+        .collect();
+
+    let sub_idx = match app.transfer_draft_mode {
+        TransferDraftMode::Pointer => 0,
+        TransferDraftMode::AiSummary => 1,
+    };
+
+    let submode_bar = h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(SPACE_3))
+        .flex_wrap()
+        .child(
+            TabBar::new("draft-submode-tabs")
+                .segmented()
+                .selected_index(sub_idx)
+                .child(Tab::new().label(t!("transfer.draft_subtab_pointer").into_owned()))
+                .child(Tab::new().label(t!("transfer.draft_subtab_ai").into_owned()))
+                .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                    this.transfer_draft_mode = if *idx == 0 {
+                        TransferDraftMode::Pointer
+                    } else {
+                        TransferDraftMode::AiSummary
+                    };
+                    cx.notify();
+                })),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_CAPTION))
+                .text_color(rgb(pal().ink_muted))
+                .child(if app.transfer_draft_mode == TransferDraftMode::Pointer {
+                    t!("transfer.draft_submode_pointer_hint").into_owned()
+                } else {
+                    t!("transfer.draft_submode_ai_hint").into_owned()
+                }),
+        );
+
+    let body = match app.transfer_draft_mode {
+        TransferDraftMode::Pointer => {
+            render_pointer_draft(app, detail, text_events.len(), &project_memories, cx)
+                .into_any_element()
+        }
+        TransferDraftMode::AiSummary => {
+            render_ai_summary_draft(app, detail, &text_events, compact, cx).into_any_element()
+        }
+    };
+
+    v_flex()
+        .w_full()
+        .gap(px(SPACE_SECTION))
+        .child(submode_bar)
+        .child(body)
+}
+
+fn render_draft_options_row(
+    app: &MemoryRecallApp,
+    prefix: &str,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    h_flex()
+        .gap(px(SPACE_4))
+        .flex_wrap()
+        .child(
+            Checkbox::new(SharedString::from(format!("{prefix}-inc-mem")))
+                .checked(app.transfer_include_memories)
+                .label(t!("transfer.inc_memories").into_owned())
+                .on_change(cx.listener(|this, v: &bool, _, cx| {
+                    this.transfer_include_memories = *v;
+                    cx.notify();
+                })),
+        )
+        .child(
+            Checkbox::new(SharedString::from(format!("{prefix}-inc-origin")))
+                .checked(app.transfer_include_origin_path)
+                .label(t!("transfer.inc_origin_path").into_owned())
+                .on_change(cx.listener(|this, v: &bool, _, cx| {
+                    this.transfer_include_origin_path = *v;
+                    cx.notify();
+                })),
+        )
+        .child(
+            Checkbox::new(SharedString::from(format!("{prefix}-inc-path")))
+                .checked(app.transfer_include_path)
+                .label(t!("transfer.inc_path").into_owned())
+                .on_change(cx.listener(|this, v: &bool, _, cx| {
+                    this.transfer_include_path = *v;
+                    cx.notify();
+                })),
+        )
+}
+
+fn render_pointer_draft(
+    app: &MemoryRecallApp,
+    detail: &memory_core::SessionDetail,
+    text_turn_count: usize,
+    project_memories: &[memory_core::MemoryRecord],
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let pointer_md = compose_pointer_handoff_prompt(
+        &detail.session,
+        text_turn_count,
+        project_memories,
+        app.transfer_include_memories,
+        app.transfer_include_origin_path,
+        app.transfer_include_path,
+        &app.transfer_next_question,
+    );
+    let tokens = memory_core::estimate_tokens(&pointer_md);
+    let origin_kind = memory_core::classify_origin_path(&detail.session.origin_path);
+
+    let mut source_badges = h_flex()
+        .items_center()
+        .gap(px(SPACE_GROUP))
+        .flex_wrap()
+        .child(pill(
+            t!("transfer.pointer_badge_mcp_cli").into_owned(),
+            PillTone::Accent,
+        ));
+    match origin_kind {
+        memory_core::OriginPathKind::DirectTextFile => {
+            source_badges = source_badges.child(pill(
+                t!("transfer.pointer_badge_text_file").into_owned(),
+                PillTone::Teal,
+            ));
+        }
+        memory_core::OriginPathKind::ArchiveDbOrCompressed => {
+            source_badges = source_badges.child(pill(
+                t!("transfer.pointer_badge_archive_db").into_owned(),
+                PillTone::Neutral,
+            ));
+        }
+        memory_core::OriginPathKind::Unavailable => {}
+    }
+
+    let mut source_strip = tonal_well()
+        .w_full()
+        .gap(px(SPACE_INLINE))
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap(px(SPACE_GROUP))
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal().ink_2))
+                        .child(t!("transfer.pointer_source_label").into_owned()),
+                )
+                .child(source_badges),
+        )
+        .child(
+            div()
+                .font_family(MONO_FONT)
+                .text_size(px(FONT_MONO_META))
+                .text_color(rgb(pal().ink_2))
+                .truncate()
+                .child(format!("session_id: {}", detail.session.session_id)),
+        );
+    if origin_kind != memory_core::OriginPathKind::Unavailable {
+        source_strip = source_strip.child(
+            div()
+                .font_family(MONO_FONT)
+                .text_size(px(FONT_MONO_META))
+                .text_color(rgb(pal().ink_muted))
+                .truncate()
+                .child(detail.session.origin_path.trim().to_string()),
+        );
+    }
+
+    let copy_md = pointer_md.clone();
+    let save_md = pointer_md.clone();
+    let export_md = pointer_md.clone();
+
+    card_surface()
+        .w_full()
+        .gap(px(SPACE_WELL))
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap(px(SPACE_GROUP))
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_size(px(FONT_CARD_TITLE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal().ink))
+                        .child(t!("transfer.pointer_card_title").into_owned()),
+                )
+                .child(pill_with_icon(
+                    IconName::FileText,
+                    format!("~{tokens} tokens"),
+                    PillTone::Neutral,
+                )),
+        )
+        .child(source_strip)
+        .child(
+            v_flex()
+                .gap(px(SPACE_INLINE))
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(pal().ink_2))
+                        .child(t!("transfer.next_question_label").into_owned()),
+                )
+                .child(
+                    Input::new(&app.transfer_next_q_input)
+                        .h(px(32.))
+                        .cleanable(true)
+                        .aria_label(t!("transfer.next_question_aria").into_owned()),
+                ),
+        )
+        .child(render_draft_options_row(app, "ptr", cx))
+        .child(
+            code_well()
+                .id("draft-pointer-preview")
+                .min_h(px(200.))
+                .max_h(px(288.))
+                .line_height(px(18.))
+                .overflow_y_scrollbar()
+                .child(pointer_md),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .justify_end()
+                .gap(px(SPACE_GROUP))
+                .flex_wrap()
+                .child(action_btn(
+                    "ptr-export-md",
+                    t!("transfer.export_handoff_md").into_owned(),
+                    BtnKind::Secondary,
+                    Some(IconName::Download),
+                    true,
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.save_handoff_draft(export_md.clone(), false, true, cx);
+                    }),
+                ))
+                .child(action_btn(
+                    "ptr-set-active",
+                    t!("transfer.set_auto_next").into_owned(),
+                    BtnKind::Ochre,
+                    Some(IconName::BookmarkCheck),
+                    true,
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.save_handoff_draft(save_md.clone(), true, false, cx);
+                    }),
+                ))
+                .child(action_btn(
+                    "ptr-copy",
+                    t!("transfer.copy_pointer_btn").into_owned(),
+                    BtnKind::Primary,
+                    Some(IconName::Copy),
+                    false,
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_md.clone()));
+                        this.show_toast(t!("transfer.copied_pointer_toast").into_owned(), cx);
+                        cx.notify();
+                    }),
+                )),
+        )
+}
+
+fn render_ai_summary_draft(
+    app: &MemoryRecallApp,
+    detail: &memory_core::SessionDetail,
+    text_events: &[memory_core::EventRecord],
+    compact: bool,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
     let all_ids: Vec<i64> = text_events.iter().map(|e| e.id).collect();
     let picked_count = text_events
         .iter()
         .filter(|e| app.transfer_picked_events.contains(&e.id))
         .count();
 
-    let draft_md = compose_selective_draft(
-        &detail.session,
-        &text_events,
-        &app.transfer_picked_events,
-        &app.snapshot.active_memories,
-        app.transfer_include_memories,
-        app.transfer_include_citations,
-        app.transfer_include_path,
-        &app.transfer_next_question,
-    );
-    let tokens = memory_core::estimate_tokens(&draft_md);
-
-    let mut checklist = v_flex().gap(px(SPACE_2));
+    let mut checklist = v_flex()
+        .id("draft-ai-checklist")
+        .max_h(px(520.))
+        .overflow_y_scrollbar()
+        .gap(px(SPACE_GROUP));
     for (idx, ev) in text_events.iter().enumerate() {
         let ev_id = ev.id;
         let checked = app.transfer_picked_events.contains(&ev_id);
@@ -628,7 +910,7 @@ fn render_draft_mode(
                 }))
                 .child(
                     v_flex()
-                        .gap(px(4.))
+                        .gap(px(SPACE_INLINE))
                         .child(
                             Checkbox::new(SharedString::from(format!("draft-chk-{ev_id}")))
                                 .checked(checked)
@@ -661,14 +943,14 @@ fn render_draft_mode(
     }
 
     let left = card_surface()
-        .flex_1()
-        .min_w(px(260.))
+        .when(compact, |el| el.w_full())
+        .when(!compact, |el| el.w(px(330.)).flex_shrink_0())
         .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .items_center()
                 .justify_between()
-                .gap(px(SPACE_2))
+                .gap(px(SPACE_GROUP))
                 .child(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
@@ -676,7 +958,7 @@ fn render_draft_mode(
                         .text_color(rgb(pal().ink))
                         .child(
                             t!(
-                                "transfer.draft_pick_title",
+                                "transfer.ai_pick_title",
                                 picked = picked_count,
                                 total = text_events.len()
                             )
@@ -685,7 +967,7 @@ fn render_draft_mode(
                 )
                 .child(
                     h_flex()
-                        .gap(px(SPACE_2))
+                        .gap(px(SPACE_GROUP))
                         .child(action_btn(
                             "dr-all",
                             t!("transfer.select_all").into_owned(),
@@ -714,34 +996,143 @@ fn render_draft_mode(
         )
         .child(checklist);
 
-    let draft_copy = draft_md.clone();
-    let draft_save = draft_md.clone();
-    let draft_export = draft_md.clone();
-    let right = card_surface()
+    let active_summary = app
+        .transfer_ai_summary
+        .as_ref()
+        .filter(|s| s.session_id == detail.session.session_id);
+    let detected_engine =
+        memory_core::describe_handoff_ai_engine(&app.snapshot.config, &app.snapshot.cli_agents);
+    let can_generate = (detected_engine.is_some() || app.is_demo_mode) && picked_count > 0;
+
+    let engine_left: AnyElement = if app.is_demo_mode {
+        pill_with_icon(
+            IconName::Sparkles,
+            t!("transfer.ai_engine_demo").into_owned(),
+            PillTone::Accent,
+        )
+        .into_any_element()
+    } else {
+        match detected_engine {
+            Some((true, label)) => pill_with_icon(
+                IconName::Sparkles,
+                t!("transfer.ai_engine_builtin", label = label.as_str()).into_owned(),
+                PillTone::Accent,
+            )
+            .into_any_element(),
+            Some((false, label)) => pill_with_icon(
+                IconName::Terminal,
+                t!("transfer.ai_engine_cli", label = label.as_str()).into_owned(),
+                PillTone::Teal,
+            )
+            .into_any_element(),
+            None => h_flex()
+                .items_center()
+                .gap(px(SPACE_GROUP))
+                .flex_wrap()
+                .child(pill(
+                    t!("transfer.ai_engine_missing").into_owned(),
+                    PillTone::Ochre,
+                ))
+                .child(action_btn(
+                    "ai-open-settings",
+                    t!("transfer.ai_open_settings").into_owned(),
+                    BtnKind::Ghost,
+                    Some(IconName::Settings),
+                    true,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.settings_tab = SettingsTab::AiAndAuto;
+                        this.set_view(ActiveView::Settings);
+                        cx.notify();
+                    }),
+                ))
+                .into_any_element(),
+        }
+    };
+
+    let mut engine_actions = h_flex().items_center().gap(px(SPACE_GROUP)).flex_wrap();
+    if app.transfer_ai_generating {
+        engine_actions = engine_actions
+            .child(action_btn(
+                "ai-cancel-gen",
+                t!("transfer.ai_cancel_btn").into_owned(),
+                BtnKind::Secondary,
+                None,
+                true,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.cancel_transfer_ai_summary(cx);
+                }),
+            ))
+            .child(spinner_action_btn(
+                "ai-gen-busy",
+                t!("transfer.ai_generating_btn").into_owned(),
+                BtnKind::Primary,
+                Some(IconName::Sparkles),
+                true,
+                true,
+                true,
+                cx.listener(|_, _, _, _| {}),
+            ));
+    } else {
+        engine_actions = engine_actions.child(spinner_action_btn(
+            "ai-gen-btn",
+            if active_summary.is_some() {
+                t!("transfer.ai_regenerate_btn").into_owned()
+            } else {
+                t!("transfer.ai_generate_btn").into_owned()
+            },
+            BtnKind::Primary,
+            Some(IconName::Sparkles),
+            true,
+            false,
+            !can_generate,
+            cx.listener(|this, _, _, cx| {
+                this.generate_transfer_ai_summary(cx);
+            }),
+        ));
+    }
+
+    let engine_strip = tonal_well().w_full().child(
+        h_flex()
+            .items_center()
+            .justify_between()
+            .gap(px(SPACE_GROUP))
+            .flex_wrap()
+            .child(engine_left)
+            .child(engine_actions),
+    );
+
+    let mut right = card_surface()
         .flex_1()
-        .min_w(px(280.))
+        .min_w(px(300.))
         .gap(px(SPACE_WELL))
         .child(
             h_flex()
                 .items_center()
                 .justify_between()
-                .gap(px(8.))
+                .gap(px(SPACE_GROUP))
+                .flex_wrap()
                 .child(
                     div()
                         .text_size(px(FONT_CARD_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().ink))
-                        .child(t!("transfer.draft_preview_title").into_owned()),
+                        .child(t!("transfer.ai_card_title").into_owned()),
                 )
-                .child(pill_with_icon(
-                    IconName::FileText,
-                    format!("~{tokens} tokens"),
-                    PillTone::Neutral,
-                )),
+                .when_some(active_summary, |el, sum| {
+                    let tokens = memory_core::estimate_tokens(&sum.markdown);
+                    el.child(pill_with_icon(
+                        IconName::FileText,
+                        format!("~{tokens} tokens"),
+                        PillTone::Neutral,
+                    ))
+                }),
         )
+        .child(engine_strip)
         .child(
             v_flex()
-                .gap(px(4.))
+                .gap(px(SPACE_INLINE))
                 .child(
                     div()
                         .text_size(px(FONT_CAPTION))
@@ -756,89 +1147,132 @@ fn render_draft_mode(
                         .aria_label(t!("transfer.next_question_aria").into_owned()),
                 ),
         )
-        .child(
-            h_flex()
-                .gap(px(SPACE_4))
-                .flex_wrap()
+        .child(render_draft_options_row(app, "ai", cx));
+
+    if let Some(ref err) = app.transfer_ai_error {
+        right = right.child(notice_banner(
+            IconName::TriangleAlert,
+            PillTone::Rose,
+            err.clone(),
+        ));
+    }
+
+    if let Some(sum) = active_summary {
+        let secs = format!("{:.1}", sum.elapsed_ms as f64 / 1000.0);
+        right = right
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(SPACE_GROUP))
+                    .flex_wrap()
+                    .child(pill(sum.engine_label.clone(), PillTone::Neutral))
+                    .child(pill(
+                        t!("transfer.ai_meta_turns", count = sum.events_used).into_owned(),
+                        PillTone::Teal,
+                    ))
+                    .child(pill(
+                        t!("transfer.ai_meta_redacted", count = sum.secrets_redacted).into_owned(),
+                        PillTone::Ok,
+                    ))
+                    .child(pill(
+                        t!("transfer.ai_meta_elapsed", secs = secs.as_str()).into_owned(),
+                        PillTone::Neutral,
+                    )),
+            )
+            .child(
+                code_well()
+                    .id("draft-ai-preview")
+                    .min_h(px(180.))
+                    .max_h(px(276.))
+                    .line_height(px(18.))
+                    .overflow_y_scrollbar()
+                    .child(sum.markdown.clone()),
+            );
+    } else {
+        right = right.child(
+            tonal_well()
+                .w_full()
+                .gap(px(SPACE_GROUP))
                 .child(
-                    Checkbox::new("dr-inc-mem")
-                        .checked(app.transfer_include_memories)
-                        .label(t!("transfer.inc_memories").into_owned())
-                        .on_change(cx.listener(|this, v: &bool, _, cx| {
-                            this.transfer_include_memories = *v;
-                            cx.notify();
-                        })),
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_INLINE))
+                        .child(
+                            Icon::new(IconName::Sparkles)
+                                .small()
+                                .text_color(rgb(pal().indigo_active)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_UI_SM))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(pal().ink))
+                                .child(t!("transfer.ai_empty_title").into_owned()),
+                        ),
                 )
                 .child(
-                    Checkbox::new("dr-inc-cite")
-                        .checked(app.transfer_include_citations)
-                        .label(t!("transfer.inc_citations").into_owned())
-                        .on_change(cx.listener(|this, v: &bool, _, cx| {
-                            this.transfer_include_citations = *v;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Checkbox::new("dr-inc-path")
-                        .checked(app.transfer_include_path)
-                        .label(t!("transfer.inc_path").into_owned())
-                        .on_change(cx.listener(|this, v: &bool, _, cx| {
-                            this.transfer_include_path = *v;
-                            cx.notify();
-                        })),
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .line_height(px(18.))
+                        .text_color(rgb(pal().ink_muted))
+                        .child(t!("transfer.ai_empty_desc").into_owned()),
                 ),
-        )
-        .child(
-            code_well()
-                .id("draft-preview-well")
-                .min_h(px(260.))
-                .max_h(px(460.))
-                .line_height(px(17.))
-                .overflow_y_scrollbar()
-                .child(draft_md),
-        )
-        .child(
-            h_flex()
-                .items_center()
-                .justify_end()
-                .gap(px(8.))
-                .flex_wrap()
-                .child(action_btn(
-                    "dr-export-md",
-                    t!("transfer.export_handoff_md").into_owned(),
-                    BtnKind::Secondary,
-                    Some(IconName::Download),
-                    true,
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.save_handoff_draft(draft_export.clone(), false, true, cx);
-                    }),
-                ))
-                .child(action_btn(
-                    "dr-set-active",
-                    t!("transfer.set_auto_next").into_owned(),
-                    BtnKind::Ochre,
-                    Some(IconName::BookmarkCheck),
-                    true,
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.save_handoff_draft(draft_save.clone(), true, false, cx);
-                    }),
-                ))
-                .child(action_btn(
-                    "dr-copy",
-                    t!("transfer.copy_draft_btn").into_owned(),
-                    BtnKind::Primary,
-                    Some(IconName::Copy),
-                    false,
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(draft_copy.clone()));
-                        this.show_toast(t!("transfer.copied_draft_toast").into_owned(), cx);
-                        cx.notify();
-                    }),
-                )),
         );
+    }
+
+    let action_disabled = active_summary.is_none() || app.transfer_ai_generating;
+    let export_md = active_summary.map(|s| s.markdown.clone()).unwrap_or_default();
+    let save_md = export_md.clone();
+    let copy_md = export_md.clone();
+
+    right = right.child(
+        h_flex()
+            .items_center()
+            .justify_end()
+            .gap(px(SPACE_GROUP))
+            .flex_wrap()
+            .child(action_btn(
+                "ai-export-md",
+                t!("transfer.export_handoff_md").into_owned(),
+                BtnKind::Secondary,
+                Some(IconName::Download),
+                true,
+                action_disabled,
+                cx.listener(move |this, _, _, cx| {
+                    if !export_md.is_empty() {
+                        this.save_handoff_draft(export_md.clone(), false, true, cx);
+                    }
+                }),
+            ))
+            .child(action_btn(
+                "ai-set-active",
+                t!("transfer.set_auto_next").into_owned(),
+                BtnKind::Ochre,
+                Some(IconName::BookmarkCheck),
+                true,
+                action_disabled,
+                cx.listener(move |this, _, _, cx| {
+                    if !save_md.is_empty() {
+                        this.save_handoff_draft(save_md.clone(), true, false, cx);
+                    }
+                }),
+            ))
+            .child(action_btn(
+                "ai-copy",
+                t!("transfer.ai_copy_btn").into_owned(),
+                BtnKind::Primary,
+                Some(IconName::Copy),
+                false,
+                action_disabled,
+                cx.listener(move |this, _, _, cx| {
+                    if !copy_md.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_md.clone()));
+                        this.show_toast(t!("transfer.ai_copied_toast").into_owned(), cx);
+                        cx.notify();
+                    }
+                }),
+            )),
+    );
 
     if compact {
         v_flex().w_full().gap(px(SPACE_SECTION)).child(left).child(right)
