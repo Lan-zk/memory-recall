@@ -76,7 +76,7 @@ flowchart LR
 | **Claude Code** | ✅ | ✅ `claude --resume <id>` | ✅ MCP + Hooks + Skill | ✅ |
 | **Codex CLI** | ✅ (incl. `archived_sessions` & `.zst`) | ✅ `codex resume <id>` | ✅ MCP + Hooks + Skill | ✅ |
 | **OpenCode** | ✅ (SQLite + legacy `storage/`) | ✅ `opencode --session <id>` (backed-up SQLite write) | ✅ MCP + Skill | ✅ |
-| **Antigravity** | ✅ (Orca + standalone `brain/`) | 🧪 Portable transcript (`--allow-experimental`) | ✅ MCP + Skill | ✅ |
+| **Antigravity** | ✅ (Orca + standalone `brain/`) | 🧪 Portable transcript (`--allow-experimental`) | ✅ MCP + Hooks + Skill | ✅ |
 | **DeepSeek Harness (DSH)** | ✅ (`.jsonl.zstd` + `.jsonl`) | ✅ `dsh --resume <id>` | ✅ MCP (JSON / `cordis.patch.yml`) + Skill | ✅ |
 | **ZCode** | ✅ (parts + generic SQLite) | ✅ `zcode --resume <id>` (when local app detected) | ✅ MCP + Hooks + Skill | ✅ |
 | **Cursor** | ✅ (read-only `state.vscdb`) | ✅ Composer write-back (when workspace DB found) | ✅ MCP + Skill | ✅ (`rules/*.md(c)`) |
@@ -116,7 +116,7 @@ flowchart LR
 - **Conflict-Aware L0/L1 Evolution**: Feeds active L1 cards with IDs, dates, and summaries so overturned decisions are superseded or marked obsolete automatically, rotates the 12-slot hot cache (`auto_load`) via LRU eviction inside the rollback snapshot, samples long sessions from tail turns, triggers post-obsolete L0 regrounding, and catches up truncated incremental backlogs without waiting for cooldown.
 
 ### Zero-Node CLI (`mrecall`), MCP Server (`memory-mcp`), and Agent Skill
-- **`mrecall` CLI**: Single self-contained Rust binary powering incremental sync, file watching, CJK + English BM25 search, memory governance, native migration, and agent wiring (maintaining a stable `<MEMORY_RECALL_HOME>/bin/mrecall(.exe)` link, prioritizing `~/.gemini/config/mcp_config.json` for Antigravity, auto-enabling Codex `[features] hooks = true`, and emitting standard `hookSpecificOutput.additionalContext` payloads for `session-start` / `user-prompt-submit`).
+- **`mrecall` CLI**: Single self-contained Rust binary powering incremental sync, file watching, CJK + English BM25 search, memory governance, native migration, and agent wiring (maintaining a stable `<MEMORY_RECALL_HOME>/bin/mrecall(.exe)` link, prioritizing `~/.gemini/config/mcp_config.json` & `~/.gemini/config/hooks.json` for Antigravity with strict protojson `injectSteps` output, auto-enabling Codex `[features] hooks = true`, and emitting standard `hookSpecificOutput.additionalContext` payloads for `session-start` / `user-prompt-submit`).
 - **`memory-mcp` Server**: Fast stdio JSON-RPC 2.0 server supporting both newline-delimited and `Content-Length` framing, exposing **17 tools**, **4 resources**, and full latency/call auditing in `mcp_traces`.
 - **Turnkey Agent Skill ([`skills/memory-recall`](skills/memory-recall/SKILL.md))**: Teaches agents *when* to check history (*"what did we decide last week?"*, *"continue from Codex"*, or repeated bug failures) without brittle JS wrapper scripts.
 
@@ -264,7 +264,7 @@ Or add `memory-recall` directly to your MCP JSON configuration (`--project` pins
 # Install SKILL.md for any skill-capable agent (claude, codex, opencode, antigravity, dsh, zcode, cursor, gemini_cli, workbuddy)
 mrecall connect install-skill --agent claude
 
-# Non-destructive lifecycle hooks (claude, codex, zcode, trae_cn, or all; trae_cn installs UserPromptSubmit/Stop capture hooks)
+# Non-destructive lifecycle hooks (claude, codex, antigravity, zcode, trae_cn, or all; trae_cn installs UserPromptSubmit/Stop capture hooks)
 mrecall install-hooks --agent claude
 mrecall install-hooks --agent claude --with-prompt-recall   # optional per-prompt keyword recall
 ```

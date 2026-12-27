@@ -141,9 +141,10 @@ mrecall overview --include-subagents --limit 20 --json
   mrecall connect diff --agent claude --scope project --project-dir .
   mrecall connect test-mcp
   ```
-- **Hooks 安装**（默认仅安装 `SessionStart`；如需每次提问时自动做项目级关键词召回，显式加 `--with-prompt-recall`；`session-start` / `user-prompt-submit` 输出兼容 `hookSpecificOutput.additionalContext`；`trae_cn` 安装 `UserPromptSubmit`/`Stop` 安全采集 Hook）：
+- **Hooks 安装**（支持 `claude`、`codex`、`antigravity`、`zcode`；默认仅安装 `SessionStart`，如需每次提问/调用前自动做项目级关键词召回，显式加 `--with-prompt-recall`；Claude/Codex/ZCode 输出 `hookSpecificOutput.additionalContext`，Antigravity 写入 `~/.gemini/config/hooks.json` 的独立 `memory-recall` 顶层节点并输出严格 protojson `injectSteps`（`PreInvocation` 仅在 `invocationNum == 0` 触发）；`trae_cn` 安装 `UserPromptSubmit`/`Stop` 安全采集 Hook）：
   ```bash
   mrecall install-hooks --agent claude
+  mrecall install-hooks --agent antigravity
   mrecall install-hooks --agent claude --with-prompt-recall
   ```
 - **干净卸载**（不传 `--yes` 时严格 dry-run 只读预览；默认保留 `~/.memory-recall/memory.db`，仅在用户明确确认后才加 `--purge-data`；**永远不会删除任何 Agent 的原始会话记录**）：

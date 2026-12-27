@@ -76,7 +76,7 @@ flowchart LR
 | **Claude Code** | ✅ | ✅ `claude --resume <id>` | ✅ MCP + Hooks + Skill | ✅ |
 | **Codex CLI** | ✅（含 `archived_sessions` 与 `.zst`） | ✅ `codex resume <id>` | ✅ MCP + Hooks + Skill | ✅ |
 | **OpenCode** | ✅（SQLite 与旧版 `storage/`） | ✅ `opencode --session <id>`（自动备份本地库后写入） | ✅ MCP + Skill | ✅ |
-| **Antigravity** | ✅（Orca 与独立版 `brain/`） | 🧪 便携转写实验导入（`--allow-experimental`） | ✅ MCP + Skill | ✅ |
+| **Antigravity** | ✅（Orca 与独立版 `brain/`） | 🧪 便携转写实验导入（`--allow-experimental`） | ✅ MCP + Hooks + Skill | ✅ |
 | **DeepSeek Harness (DSH)** | ✅（`.jsonl.zstd` 与 `.jsonl`） | ✅ `dsh --resume <id>` | ✅ MCP（JSON / `cordis.patch.yml`）+ Skill | ✅ |
 | **ZCode** | ✅（parts 与通用 SQLite） | ✅ `zcode --resume <id>`（检测到本地客户端时启用） | ✅ MCP + Hooks + Skill | ✅ |
 | **Cursor** | ✅（只读 `state.vscdb`） | ✅ Composer 回写（存在工作区库时） | ✅ MCP + Skill | ✅（`rules/*.md(c)`） |
@@ -116,7 +116,7 @@ flowchart LR
 - **防冲突 L0/L1 演进与热缓存轮换**：向整理模型传入活跃 L1 的 ID、日期与摘要以显式淘汰被推翻的旧决策；12 槽热缓存（`auto_load`）采用 LRU 轮换并纳入回滚快照；全量整理按尾部轮次采样保住最终结论；淘汰旧卡后自动触发 L0 脱锚重写，增量截断时免除长冷却以尽快追平。
 
 ### 零 Node 依赖的 CLI（`mrecall`）、MCP Server 与 Agent Skill
-- **`mrecall` 命令行**：单文件纯 Rust 二进制，包揽增量同步、文件监听、中英文 BM25 检索、记忆治理、原生迁移与接入自检（自动维护 `<MEMORY_RECALL_HOME>/bin/mrecall(.exe)` 稳定入口，Antigravity 优先写入 `~/.gemini/config/mcp_config.json`，Codex 自动补全 `[features] hooks = true`，`session-start` / `user-prompt-submit` 输出标准 `hookSpecificOutput.additionalContext`）。
+- **`mrecall` 命令行**：单文件纯 Rust 二进制，包揽增量同步、文件监听、中英文 BM25 检索、记忆治理、原生迁移与接入自检（自动维护 `<MEMORY_RECALL_HOME>/bin/mrecall(.exe)` 稳定入口，Antigravity 优先写入 `~/.gemini/config/mcp_config.json` 与 `~/.gemini/config/hooks.json` 并输出严格 protojson `injectSteps`，Codex 自动补全 `[features] hooks = true`，Claude/Codex/ZCode 的 `session-start` / `user-prompt-submit` 输出标准 `hookSpecificOutput.additionalContext`）。
 - **`memory-mcp` 服务**：高性能 stdio JSON-RPC 2.0 服务（兼容换行分隔与 `Content-Length` 帧协议），提供 **17 个 MCP 工具**与 **4 个 MCP 资源**，所有调用耗时与脱敏参数均记录在 `mcp_traces` 审计表中。
 - **开箱即用的 Agent Skill（[`skills/memory-recall`](skills/memory-recall/SKILL.md)）**：让 Agent 在听到“上次怎么修的”“接着刚才 Codex 的进度做”或同一报错连续失败两次时主动检索记忆，彻底告别脆弱的 Node 包装脚本。
 
@@ -264,7 +264,7 @@ mrecall connect test-mcp
 # 为支持 Skill 的 Agent 安装 SKILL.md（claude | codex | opencode | antigravity | dsh | zcode | cursor | gemini_cli | workbuddy）
 mrecall connect install-skill --agent claude
 
-# 无损合并安装生命周期 Hooks（claude | codex | zcode | trae_cn | all；trae_cn 安装 UserPromptSubmit/Stop 采集 Hook）
+# 无损合并安装生命周期 Hooks（claude | codex | antigravity | zcode | trae_cn | all；trae_cn 安装 UserPromptSubmit/Stop 采集 Hook）
 mrecall install-hooks --agent claude
 mrecall install-hooks --agent claude --with-prompt-recall   # 可选：每次提问时自动做项目级关键词召回
 ```

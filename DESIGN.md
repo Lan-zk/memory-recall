@@ -305,11 +305,41 @@ Memory Recall uses a desktop three-zone shell sized for wide-screen multitasking
   - **Memory Cache (`记忆缓存`)**: Landing view pairs the 2.5D Strata canvas (`436px` tall, `350px` compact) with matched right-side tier summary cards (`L0` / `L1` / `L2`), drilling down directly into tier detail views.
   - **Sessions & Handoff (`会话与交接`)**: Master-detail split with list column `296px` wide (`222px` compact) prioritizing active and interrupted sessions first.
   - **Settings (`设置`)**: Four segmented tabs (`通用与外观`, `AI 与自动整理`, `来源与同步`, `隐私、备份与卸载`).
-  - **Spacing Scale (`theme.rs` `SPACE_*`)**: Strictly multiples of `4px` decreasing outer→inner: `SPACE_PAGE` `24px` (`16px` compact `<1120px`, matched across view headers and scroll bodies), `SPACE_SECTION` `16px` (sibling cards and distinct groups), `SPACE_CARD` `16px` (primary `card_surface` padding), `SPACE_WELL` `12px` (nested `tonal_well`/`code_well` padding and inside-card sub-blocks), `SPACE_GROUP` `8px` (same-group title + description and related control clusters), `SPACE_INLINE` `4px` (icon/dot + label micro-pairs).
-  - **Modals**: Centered floating dialogs (`520px`, `540px`, `560px`, `580px`, `620px`, and `700px` for AI Organize) over a translucent backdrop (`#0f172a5c` Light / `#0206178f` Dark), using `24px` horizontal padding and `16px` body vertical rhythm.
+  - **Modals**: Centered floating dialogs (`520px`, `540px`, `560px`, `580px`, `620px`, and `700px` for AI Organize) over a translucent backdrop (`#0f172a5c` Light / `#0206178f` Dark), with `p(24)` backdrop inset, `px(24) py(16)` header/body, `px(24) py(12)` footer, `16px` cross-group rhythm, and `8px` intra-group rhythm (see `## Spacing` below).
 
-### Named Rules
-**The 4px Cascading Spacing & Combined-Distance Rule.** Every padding, margin, and gap in `crates/memory-gui/src/**` is an exact multiple of `4px` (`SPACE_1..SPACE_6`), strictly tightening from page (`24px`) → section/card (`16px`) → well/sub-block (`12px`) → group/title+description (`8px`) → icon+label (`4px`). Compute combined visual distance around every element rather than stacking outer padding + child margin + parent gap; hairline dividers must sit dead-center (`gap(G)` + `pt(G)` with zero extra `mt`, or uniform `px(16) py(12)` rows inside a `p(0)` card), and small pills/chips center via explicit height (`h(18/20/22/24/26px)`) instead of sub-4px vertical padding.
+## Spacing
+Every padding, margin, and gap in `crates/memory-gui/src/**` is built on a **4px base scale** (`SPACE_*` constants in `crates/memory-gui/src/theme.rs`). Raw numeric spacing literals (`px(4.)`, `px(8.)`, `px(12.)`, `px(16.)`, `px(24.)`) are disallowed in new or edited UI code; always reference the named `SPACE_*` tokens so hierarchy stays consistent across views and modals.
+
+### 1. 4px Base Scale & Outer-to-Inner Cascade
+Spacing strictly tightens from outer viewport containers down to inline micro-pairs:
+
+| Token | Value | Hierarchy Role |
+|---|---|---|
+| `SPACE_PAGE` / `SPACE_6` | `24px` | Normal page margin (matched across view header `px` and scroll body `p`), modal viewport backdrop inset (`p`), modal horizontal padding (`px`), and empty-state padding. |
+| `SPACE_PAGE_COMPACT` / `SPACE_SECTION` / `SPACE_CARD` / `SPACE_4` | `16px` | Compact (`<1120px`) page margin, sibling card-to-card / distinct group separation (`gap`), primary `card_surface()` padding, and modal header/body vertical padding (`py`). |
+| `SPACE_WELL` / `SPACE_3` | `12px` | Nested `tonal_well()` / `code_well()` padding, sub-block gaps inside a `16px` card, list-row horizontal padding (`px`), and modal footer vertical padding (`py`). |
+| `SPACE_GROUP` / `SPACE_2` | `8px` | Intra-group title + description, toolbar title row + legend/filter sub-row, sibling buttons (toolbar / modal footer), sibling pill/chip clusters, and list-row vertical padding (`py`). |
+| `SPACE_INLINE` / `SPACE_1` | `4px` | Tightest micro-pairs: single-line icon/dot/spinner + label (including button icons and modal headers), stacked micro footnotes, and compact label + input pairs. |
+| `SPACE_5` | `20px` | Reserved rare optical offset — prefer `16px` or `24px`. |
+
+**Same-Tier Parity Rule.** Elements at the same hierarchy level must share the exact same spacing token across the entire app:
+- All sibling action buttons (headers, toolbars, left/right modal footers, inline card actions): `SPACE_GROUP` (`8px`).
+- All sibling pill/tag/chip clusters: `SPACE_GROUP` (`8px`).
+- All single-line icon / `status_dot` / `Spinner` + label pairs: `SPACE_INLINE` (`4px`).
+- All modal backdrops: `p(SPACE_6)` (`24px`) on all four edges (never `px`-only).
+
+### 2. Proximity Principle (亲密性原则)
+Visual grouping is encoded through spacing contrast rather than extra borders or dividers:
+- **Intra-group (`8px` / `4px`)**: Keep related content tight so it reads as one unit — e.g. card title + description/hint (`8px`), toolbar heading/filters + legend/search row (`8px`), modal subtitle + its target list (`8px`), secondary footnotes + safety/backup assurance (`8px`), stacked footnote lines (`4px`), and nested alert title/notes (`8px` inside a `12px`-gapped action block).
+- **Inter-group (`16px` page/modal · `12px` inside card)**: Separate unrelated groups cleanly — e.g. modal target list group vs footnote group (`16px`), sibling cards (`16px`), and inside a `16px`-padded card: header+description group vs content/pills vs footer bar (`12px`).
+
+### 3. Combined Visual Distance (真实视觉间距合并计算)
+Never assign padding to each child in isolation without summing the total visible gap around it:
+- **Formula**: `visual_gap = parent_padding + parent_gap + child_margin + child_padding` (plus optical breathing room from transparent pill/button height or line-height leading).
+- **No Stacked Gaps**: Inside a flex container with `.gap(px(G))`, never add `.pt(...)` or `.mt(...)` to a child solely to push it further away. Either promote the element to a parent container whose `.gap(...)` already matches the desired tier (e.g., moving a truncation notice out of an `8px` list into a `12px` card) or wrap the tighter pair in its own sub-container.
+- **Dead-Center Hairline Dividers**: When inserting a `border_t_1()` hairline inside a container with `.gap(px(G))`, pair it with `.pt(px(G))` and zero extra `mt` so the divider sits dead-center (`G` above, `G` below); alternatively, build edge-flush row lists inside a `p(0)` card using uniform `px(16) py(12)` rows.
+- **No Primitive Padding Override**: Do not override `tonal_well()`'s `12px` padding token with `SPACE_CARD` (`16px`) for a full-width sibling card strip; use a dedicated flat `h_flex()` with `px(SPACE_CARD).py(SPACE_WELL).rounded(12.)` matching sibling cards' outer edges.
+- **Explicit-Height Small Controls**: Center pills, chips, and compact buttons via explicit height (`h(20/22/24/26px)`) rather than sub-4px vertical padding (`py(1)`/`py(2)`/`py(3)`).
 
 ## Elevation & Depth
 Memory Recall is intentionally flat inside the workspace (`theme.shadow = false`). Depth is communicated through material opacity tiers and surface stepping rather than blurred drop shadows:
