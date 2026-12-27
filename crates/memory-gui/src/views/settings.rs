@@ -8,6 +8,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable};
@@ -298,6 +299,10 @@ fn render_updates_card(
             t!("settings_ui.upd_downloading", version = info.version.as_str()).into_owned(),
             PillTone::Accent,
         ),
+        UpdateUiState::Installing { info } => (
+            t!("settings_ui.upd_installing", version = info.version.as_str()).into_owned(),
+            PillTone::Accent,
+        ),
         UpdateUiState::ReadyToInstall { info, .. } => (
             t!("settings_ui.upd_ready", version = info.version.as_str()).into_owned(),
             PillTone::Ok,
@@ -349,7 +354,10 @@ fn render_updates_card(
                     Some(IconName::RefreshCw),
                     true,
                     is_checking,
-                    matches!(app.update_state, UpdateUiState::Downloading { .. }),
+                    matches!(
+                        app.update_state,
+                        UpdateUiState::Downloading { .. } | UpdateUiState::Installing { .. }
+                    ),
                     cx.listener(|this, _, _, cx| {
                         this.check_for_updates_action(false, cx);
                     }),
@@ -439,55 +447,63 @@ fn render_updates_card(
                     .bg(rgb(p.bg_soft))
                     .border_1()
                     .border_color(rgb(p.indigo_border))
-                    .gap(px(SPACE_GROUP))
+                    .gap(px(SPACE_WELL))
                     .child(
-                        h_flex()
+                        v_flex()
                             .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(SPACE_2))
-                            .flex_wrap()
+                            .gap(px(SPACE_GROUP))
                             .child(
                                 h_flex()
+                                    .w_full()
                                     .items_center()
+                                    .justify_between()
                                     .gap(px(SPACE_2))
+                                    .flex_wrap()
                                     .child(
-                                        div()
-                                            .text_size(px(FONT_UI_SM))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(p.ink_focal))
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(SPACE_2))
                                             .child(
-                                                t!(
-                                                    "settings_ui.upd_found_title",
-                                                    title = info.title.as_str()
-                                                )
-                                                .into_owned(),
-                                            ),
+                                                div()
+                                                    .text_size(px(FONT_UI_SM))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(p.ink_focal))
+                                                    .child(
+                                                        t!(
+                                                            "settings_ui.upd_found_title",
+                                                            title = info.title.as_str()
+                                                        )
+                                                        .into_owned(),
+                                                    ),
+                                            )
+                                            .when(!info.source_label.is_empty(), |el| {
+                                                el.child(pill(
+                                                    info.source_label.clone(),
+                                                    PillTone::Accent,
+                                                ))
+                                            }),
                                     )
-                                    .when(!info.source_label.is_empty(), |el| {
-                                        el.child(pill(info.source_label.clone(), PillTone::Accent))
+                                    .when_some(info.asset.as_ref(), |el, asset| {
+                                        el.child(
+                                            div()
+                                                .font_family(MONO_FONT)
+                                                .text_size(px(FONT_MONO_META))
+                                                .text_color(rgb(p.ink_muted))
+                                                .child(format!(
+                                                    "{} · {}",
+                                                    asset.name,
+                                                    format_bytes(asset.size)
+                                                )),
+                                        )
                                     }),
                             )
-                            .when_some(info.asset.as_ref(), |el, asset| {
-                                el.child(
-                                    div()
-                                        .font_family(MONO_FONT)
-                                        .text_size(px(FONT_MONO_META))
-                                        .text_color(rgb(p.ink_muted))
-                                        .child(format!(
-                                            "{} · {}",
-                                            asset.name,
-                                            format_bytes(asset.size)
-                                        )),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(FONT_CAPTION))
-                            .line_height(px(17.))
-                            .text_color(rgb(p.ink_2))
-                            .child(notes_preview),
+                            .child(
+                                div()
+                                    .text_size(px(FONT_CAPTION))
+                                    .line_height(px(17.))
+                                    .text_color(rgb(p.ink_2))
+                                    .child(notes_preview),
+                            ),
                     )
                     .child(
                         h_flex()
@@ -503,7 +519,7 @@ fn render_updates_card(
                                     .child(action_btn(
                                         "st-update-download",
                                         if has_asset {
-                                            t!("settings_ui.upd_download_btn").into_owned()
+                                            t!("settings_ui.upd_install_now").into_owned()
                                         } else {
                                             t!("settings_ui.upd_no_asset").into_owned()
                                         },
@@ -512,7 +528,18 @@ fn render_updates_card(
                                         true,
                                         !has_asset,
                                         cx.listener(move |this, _, _, cx| {
-                                            this.download_update_action(info_dl.clone(), cx);
+                                            this.start_one_click_update(info_dl.clone(), cx);
+                                        }),
+                                    ))
+                                    .child(action_btn(
+                                        "st-update-details",
+                                        t!("settings_ui.upd_details_btn").into_owned(),
+                                        BtnKind::Ghost,
+                                        Some(IconName::FileText),
+                                        true,
+                                        false,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.open_update_modal(cx);
                                         }),
                                     ))
                                     .when(!url_open.is_empty(), |el| {
@@ -570,7 +597,7 @@ fn render_updates_card(
                             .w_full()
                             .items_center()
                             .justify_between()
-                            .gap(px(8.))
+                            .gap(px(SPACE_GROUP))
                             .child(
                                 div()
                                     .text_size(px(FONT_CAPTION))
@@ -612,6 +639,30 @@ fn render_updates_card(
                                     .w(relative(ratio))
                                     .rounded_full()
                                     .bg(rgb(p.indigo)),
+                            ),
+                    ),
+            );
+        }
+        UpdateUiState::Installing { info } => {
+            card = card.child(
+                h_flex()
+                    .w_full()
+                    .p(px(SPACE_WELL))
+                    .rounded(px(8.))
+                    .bg(rgb(p.indigo_soft))
+                    .border_1()
+                    .border_color(rgb(p.indigo_border))
+                    .items_center()
+                    .gap(px(SPACE_INLINE))
+                    .child(Spinner::new().small().color(Hsla::from(rgb(p.indigo_active))))
+                    .child(
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.indigo_active))
+                            .child(
+                                t!("settings_ui.upd_installing", version = info.version.as_str())
+                                    .into_owned(),
                             ),
                     ),
             );

@@ -9,22 +9,24 @@ use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable, WindowExt};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use memory_core::{is_noise_project_path, UninstallPlan};
+use memory_core::{is_noise_project_path, UninstallPlan, CURRENT_APP_VERSION};
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    build_palette_items, count_curated_projects, count_hidden_projects, filter_projects_for_tab,
-    format_bytes, is_hidden_project, is_pinned_project, merge_projects_with_custom, PaletteAction,
-    ProjectPickerTab, ToastTone,
+    build_batch_connect_plan, build_palette_items, count_curated_projects, count_hidden_projects,
+    filter_projects_for_tab, format_bytes, is_hidden_project, is_pinned_project,
+    merge_projects_with_custom, PaletteAction, ProjectPickerTab, ToastTone, UpdateUiState,
 };
 use crate::theme::{
-    action_btn, code_well, ease_out_expo, modal_shadow, notice_banner, pal, pill, status_dot,
-    toast_shadow, tonal_well, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META,
-    FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_GROUP, SPACE_SECTION,
-    SPACE_WELL,
+    action_btn, code_well, ease_out_expo, modal_shadow, notice_banner, pal, pill,
+    spinner_action_btn, status_dot, toast_shadow, tonal_well, BtnKind, PillTone, FONT_CAPTION,
+    FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
+    SPACE_6, SPACE_GROUP, SPACE_INLINE, SPACE_SECTION, SPACE_WELL,
 };
 
 pub fn render_command_palette(
@@ -1237,4 +1239,792 @@ pub fn open_uninstall_confirm_modal(
                     )),
             )
     });
+}
+
+/// Reactive floating update modal showing release notes, live download progress,
+/// and one-click Download -> Verify -> Install & Relaunch flow.
+pub fn render_update_modal(
+    app: &MemoryRecallApp,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let p = pal();
+    let is_installing = matches!(app.update_state, UpdateUiState::Installing { .. });
+    let info_opt = match &app.update_state {
+        UpdateUiState::Available(info)
+        | UpdateUiState::Downloading { info, .. }
+        | UpdateUiState::Installing { info }
+        | UpdateUiState::ReadyToInstall { info, .. } => Some(info.clone()),
+        UpdateUiState::Error(_) => app.last_update_info.clone(),
+        _ => None,
+    };
+
+    let heading = match &app.update_state {
+        UpdateUiState::Downloading { .. } => t!("overlays.upd_modal_title_dl").into_owned(),
+        UpdateUiState::Installing { .. } => t!("overlays.upd_modal_title_installing").into_owned(),
+        UpdateUiState::ReadyToInstall { .. } => t!("overlays.upd_modal_title_ready").into_owned(),
+        UpdateUiState::Error(_) => t!("overlays.upd_modal_title_error").into_owned(),
+        _ => t!("overlays.upd_modal_title").into_owned(),
+    };
+
+    let mut body = v_flex().gap(px(SPACE_SECTION));
+
+    if let Some(ref info) = info_opt {
+        let mut meta_row = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(SPACE_2))
+            .flex_wrap()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(px(SPACE_2))
+                    .flex_wrap()
+                    .child(
+                        pill(
+                            format!("v{CURRENT_APP_VERSION} → v{}", info.version),
+                            PillTone::Accent,
+                        )
+                        .font_family(MONO_FONT),
+                    )
+                    .when(!info.source_label.is_empty(), |el| {
+                        el.child(pill(info.source_label.clone(), PillTone::Neutral))
+                    }),
+            );
+        if let Some(ref asset) = info.asset {
+            meta_row = meta_row.child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(FONT_MONO_META))
+                    .text_color(rgb(p.ink_muted))
+                    .child(format!("{} · {}", asset.name, format_bytes(asset.size))),
+            );
+        }
+        body = body.child(meta_row);
+
+        let notes_text = if info.notes.trim().is_empty() {
+            t!("settings_ui.upd_no_notes").into_owned()
+        } else {
+            info.notes.trim().to_string()
+        };
+        body = body.child(
+            v_flex()
+                .gap(px(SPACE_GROUP))
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.ink_2))
+                        .child(t!("overlays.upd_modal_notes_heading").into_owned()),
+                )
+                .child(
+                    div()
+                        .id("upd-modal-notes-scroll")
+                        .w_full()
+                        .max_h(px(260.))
+                        .p(px(SPACE_WELL))
+                        .rounded(px(8.))
+                        .bg(rgb(p.bg_soft))
+                        .border_1()
+                        .border_color(rgb(p.border_soft))
+                        .overflow_y_scrollbar()
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .text_size(px(FONT_UI_SM))
+                        .line_height(px(19.))
+                        .text_color(rgb(p.ink_2))
+                        .child(notes_text),
+                ),
+        );
+    }
+
+    match &app.update_state {
+        UpdateUiState::Available(info) => {
+            if info.asset.is_some() {
+                body = body.child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_INLINE))
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(p.ink_muted))
+                        .child(
+                            Icon::new(IconName::ShieldCheck)
+                                .xsmall()
+                                .text_color(rgb(p.ok_dot)),
+                        )
+                        .child(t!("overlays.upd_modal_auto_note").into_owned()),
+                );
+            } else {
+                body = body.child(notice_banner(
+                    IconName::TriangleAlert,
+                    PillTone::Ochre,
+                    t!("settings_ui.upd_no_asset").into_owned(),
+                ));
+            }
+        }
+        UpdateUiState::Downloading { info, progress } => {
+            let ratio = if progress.total_bytes > 0 {
+                (progress.downloaded_bytes as f32 / progress.total_bytes as f32).clamp(0.03, 1.0)
+            } else {
+                0.25
+            };
+            let pct = if progress.total_bytes > 0 {
+                format!(
+                    "{}%",
+                    ((progress.downloaded_bytes as f64 / progress.total_bytes as f64) * 100.0)
+                        .round() as u32
+                )
+            } else {
+                t!("settings_ui.upd_dl_in_progress").into_owned()
+            };
+            body = body.child(
+                v_flex()
+                    .w_full()
+                    .p(px(SPACE_WELL))
+                    .rounded(px(8.))
+                    .bg(rgb(p.indigo_soft))
+                    .border_1()
+                    .border_color(rgb(p.indigo_border))
+                    .gap(px(SPACE_GROUP))
+                    .child(
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.indigo_active))
+                            .child(
+                                t!(
+                                    "settings_ui.upd_dl_progress",
+                                    version = info.version.as_str(),
+                                    done = format_bytes(progress.downloaded_bytes),
+                                    total = format_bytes(progress.total_bytes),
+                                    pct = pct.as_str()
+                                )
+                                .into_owned(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(rgb(p.bg_card))
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(ratio))
+                                    .rounded_full()
+                                    .bg(rgb(p.indigo)),
+                            ),
+                    ),
+            );
+        }
+        UpdateUiState::Installing { .. } => {
+            body = body.child(
+                h_flex()
+                    .w_full()
+                    .p(px(SPACE_WELL))
+                    .rounded(px(8.))
+                    .bg(rgb(p.indigo_soft))
+                    .border_1()
+                    .border_color(rgb(p.indigo_border))
+                    .items_center()
+                    .gap(px(SPACE_INLINE))
+                    .child(Spinner::new().small().color(Hsla::from(rgb(p.indigo_active))))
+                    .child(
+                        div()
+                            .text_size(px(FONT_UI_SM))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.indigo_active))
+                            .child(t!("overlays.upd_modal_installing_note").into_owned()),
+                    ),
+            );
+        }
+        UpdateUiState::ReadyToInstall { info, staged } => {
+            let note = if staged.sha256_verified {
+                t!("settings_ui.upd_sha_ok")
+            } else {
+                t!("settings_ui.upd_dl_done")
+            };
+            body = body.child(notice_banner(
+                IconName::CircleCheck,
+                PillTone::Ok,
+                t!(
+                    "settings_ui.upd_ready_line",
+                    version = info.version.as_str(),
+                    note = note.as_ref()
+                )
+                .into_owned(),
+            ));
+        }
+        UpdateUiState::Error(msg) => {
+            body = body.child(notice_banner(
+                IconName::TriangleAlert,
+                PillTone::Rose,
+                msg.clone(),
+            ));
+        }
+        _ => {}
+    }
+
+    let mut footer_left = h_flex().items_center().gap(px(SPACE_GROUP));
+    if let Some(ref info) = info_opt {
+        if matches!(app.update_state, UpdateUiState::Available(_)) {
+            let skip_ver = info.version.clone();
+            footer_left = footer_left.child(action_btn(
+                "upd-modal-skip",
+                t!("settings_ui.upd_skip_version").into_owned(),
+                BtnKind::Ghost,
+                None,
+                true,
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.update_modal_open = false;
+                    this.skip_update_version(skip_ver.clone(), cx);
+                }),
+            ));
+        }
+        if !info.html_url.is_empty() {
+            let url_open = info.html_url.clone();
+            footer_left = footer_left.child(action_btn(
+                "upd-modal-open-release",
+                t!("settings_ui.upd_view_release").into_owned(),
+                BtnKind::Ghost,
+                Some(IconName::ExternalLink),
+                true,
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.open_external_url(url_open.clone(), cx);
+                }),
+            ));
+        }
+    }
+
+    let mut footer_right = h_flex().items_center().gap(px(SPACE_2));
+    match &app.update_state {
+        UpdateUiState::Available(info) => {
+            let info_go = info.clone();
+            let has_asset = info.asset.is_some();
+            footer_right = footer_right
+                .child(action_btn(
+                    "upd-modal-later",
+                    t!("overlays.upd_modal_later").into_owned(),
+                    BtnKind::Secondary,
+                    None,
+                    false,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.update_modal_open = false;
+                        cx.notify();
+                    }),
+                ))
+                .child(action_btn(
+                    "upd-modal-now",
+                    if has_asset {
+                        t!("settings_ui.upd_install_now").into_owned()
+                    } else {
+                        t!("settings_ui.upd_no_asset").into_owned()
+                    },
+                    BtnKind::Primary,
+                    Some(IconName::Download),
+                    false,
+                    !has_asset,
+                    cx.listener(move |this, _, _, cx| {
+                        this.start_one_click_update(info_go.clone(), cx);
+                    }),
+                ));
+        }
+        UpdateUiState::Downloading { .. } => {
+            footer_right = footer_right
+                .child(action_btn(
+                    "upd-modal-cancel-dl",
+                    t!("common.cancel").into_owned(),
+                    BtnKind::Secondary,
+                    None,
+                    false,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.cancel_update_download(cx);
+                    }),
+                ))
+                .child(action_btn(
+                    "upd-modal-bg",
+                    t!("overlays.upd_modal_later").into_owned(),
+                    BtnKind::Ghost,
+                    None,
+                    false,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.update_modal_open = false;
+                        cx.notify();
+                    }),
+                ));
+        }
+        UpdateUiState::Installing { info } => {
+            footer_right = footer_right.child(spinner_action_btn(
+                "upd-modal-installing-btn",
+                t!("settings_ui.upd_installing", version = info.version.as_str()).into_owned(),
+                BtnKind::Primary,
+                None,
+                false,
+                true,
+                true,
+                |_, _, _| {},
+            ));
+        }
+        UpdateUiState::ReadyToInstall { staged, .. } => {
+            let staged_apply = staged.clone();
+            footer_right = footer_right
+                .child(action_btn(
+                    "upd-modal-later-ready",
+                    t!("overlays.upd_modal_later").into_owned(),
+                    BtnKind::Secondary,
+                    None,
+                    false,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.update_modal_open = false;
+                        cx.notify();
+                    }),
+                ))
+                .child(action_btn(
+                    "upd-modal-install-ready",
+                    t!("settings_ui.upd_install_restart").into_owned(),
+                    BtnKind::Ok,
+                    Some(IconName::Check),
+                    false,
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.apply_update_action(staged_apply.clone(), cx);
+                    }),
+                ));
+        }
+        UpdateUiState::Error(_) => {
+            footer_right = footer_right.child(action_btn(
+                "upd-modal-close-err",
+                t!("common.close").into_owned(),
+                BtnKind::Secondary,
+                None,
+                false,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.update_modal_open = false;
+                    cx.notify();
+                }),
+            ));
+            if let Some(info_retry) = info_opt.clone() {
+                if info_retry.asset.is_some() {
+                    footer_right = footer_right.child(action_btn(
+                        "upd-modal-retry",
+                        t!("overlays.upd_modal_retry").into_owned(),
+                        BtnKind::Primary,
+                        Some(IconName::RefreshCw),
+                        false,
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            this.start_one_click_update(info_retry.clone(), cx);
+                        }),
+                    ));
+                }
+            }
+        }
+        _ => {
+            footer_right = footer_right.child(action_btn(
+                "upd-modal-close",
+                t!("common.close").into_owned(),
+                BtnKind::Primary,
+                None,
+                false,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.update_modal_open = false;
+                    cx.notify();
+                }),
+            ));
+        }
+    }
+
+    div()
+        .id("update-modal-backdrop")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .bg(rgba(p.bg_backdrop))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(SPACE_6))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if !is_installing {
+                this.update_modal_open = false;
+                cx.notify();
+            }
+        }))
+        .child(
+            v_flex()
+                .id("update-modal-panel")
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .w(px(540.))
+                .max_w_full()
+                .bg(rgb(p.bg_card))
+                .border_1()
+                .border_color(rgb(p.border))
+                .rounded(px(12.))
+                .shadow(modal_shadow())
+                .overflow_hidden()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    h_flex()
+                        .px(px(SPACE_6))
+                        .py(px(SPACE_4))
+                        .border_b_1()
+                        .border_color(rgb(p.border_soft))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(SPACE_3))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(SPACE_INLINE))
+                                .child(
+                                    Icon::new(IconName::Download)
+                                        .small()
+                                        .text_color(rgb(p.indigo_active)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_CARD_TITLE))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.ink_focal))
+                                        .child(heading),
+                                ),
+                        )
+                        .when(!is_installing, |el| {
+                            el.child(
+                                div()
+                                    .id("upd-modal-x")
+                                    .size(px(26.))
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(p.bg_hover)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.update_modal_open = false;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        Icon::new(IconName::X)
+                                            .small()
+                                            .text_color(rgb(p.ink_muted)),
+                                    ),
+                            )
+                        }),
+                )
+                .child(div().px(px(SPACE_6)).py(px(SPACE_4)).child(body))
+                .child(
+                    h_flex()
+                        .px(px(SPACE_6))
+                        .py(px(SPACE_3))
+                        .bg(rgb(p.bg_soft))
+                        .border_t_1()
+                        .border_color(rgb(p.border_soft))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(SPACE_2))
+                        .flex_wrap()
+                        .child(footer_left)
+                        .child(footer_right),
+                )
+                .with_animation(
+                    SharedString::from(format!("upd-enter-{}", app.update_modal_gen)),
+                    Animation::new(Duration::from_millis(130)).with_easing(ease_out_expo),
+                    |el, delta| el.opacity(0.35 + 0.65 * delta),
+                ),
+        )
+}
+
+/// Confirmation modal for one-click batch Agent connect showing exact agents and capabilities.
+pub fn render_batch_connect_modal(
+    app: &MemoryRecallApp,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let p = pal();
+    let plan = build_batch_connect_plan(&app.snapshot.connect_agents);
+    let running = app.connect_batch_running;
+    let count = plan.items.len();
+
+    let mut list = v_flex()
+        .id("batch-connect-list-scroll")
+        .w_full()
+        .max_h(px(280.))
+        .overflow_y_scrollbar()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .gap(px(SPACE_2));
+
+    for item in &plan.items {
+        let mut caps = h_flex().items_center().gap(px(SPACE_GROUP)).flex_wrap();
+        if item.do_mcp {
+            let (lbl, tone) = if item.repair_mcp {
+                (t!("connect.batch_cap_mcp_repair").into_owned(), PillTone::Ochre)
+            } else {
+                (t!("connect.batch_cap_mcp_all").into_owned(), PillTone::Accent)
+            };
+            caps = caps.child(pill(lbl, tone));
+        }
+        if item.do_skill {
+            caps = caps.child(pill(
+                t!("connect.batch_cap_skill").into_owned(),
+                PillTone::Teal,
+            ));
+        }
+        if item.do_hooks {
+            let (lbl, tone) = if item.repair_hooks {
+                (
+                    t!("connect.batch_cap_hooks_repair").into_owned(),
+                    PillTone::Ochre,
+                )
+            } else if item.is_trae_capture_hook {
+                (
+                    t!("connect.batch_cap_capture_hooks").into_owned(),
+                    PillTone::Ok,
+                )
+            } else {
+                (t!("connect.batch_cap_hooks").into_owned(), PillTone::Ok)
+            };
+            caps = caps.child(pill(lbl, tone));
+        }
+
+        let has_repair = item.repair_mcp || item.repair_hooks;
+        list = list.child(
+            h_flex()
+                .w_full()
+                .px(px(SPACE_3))
+                .py(px(SPACE_2))
+                .rounded(px(8.))
+                .bg(rgb(p.bg_soft))
+                .border_1()
+                .border_color(rgb(p.border_soft))
+                .items_center()
+                .justify_between()
+                .gap(px(SPACE_3))
+                .flex_wrap()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_INLINE))
+                        .child(status_dot(if has_repair {
+                            p.ochre
+                        } else {
+                            p.indigo
+                        }))
+                        .child(
+                            div()
+                                .text_size(px(FONT_UI_SM))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.ink))
+                                .child(item.display_name.clone()),
+                        ),
+                )
+                .child(caps),
+        );
+    }
+
+    let list_group = v_flex()
+        .w_full()
+        .gap(px(SPACE_GROUP))
+        .child(
+            div()
+                .text_size(px(FONT_UI_SM))
+                .text_color(rgb(p.ink_2))
+                .child(t!("connect.batch_modal_subtitle", count = count).into_owned()),
+        )
+        .child(list);
+
+    let list_sep = if memory_core::current_app_locale().is_zh() {
+        "、"
+    } else {
+        ", "
+    };
+    let mut footnote_group = v_flex().w_full().gap(px(SPACE_GROUP));
+    if !plan.already_ready.is_empty() || !plan.skipped_capture_only.is_empty() {
+        let mut notes = v_flex().gap(px(SPACE_INLINE));
+        if !plan.already_ready.is_empty() {
+            notes = notes.child(
+                div()
+                    .text_size(px(FONT_CAPTION))
+                    .text_color(rgb(p.ink_muted))
+                    .child(
+                        t!(
+                            "connect.batch_already_ready",
+                            names = plan.already_ready.join(list_sep)
+                        )
+                        .into_owned(),
+                    ),
+            );
+        }
+        if !plan.skipped_capture_only.is_empty() {
+            notes = notes.child(
+                div()
+                    .text_size(px(FONT_CAPTION))
+                    .text_color(rgb(p.ink_muted))
+                    .child(
+                        t!(
+                            "connect.batch_skipped_capture",
+                            names = plan.skipped_capture_only.join(list_sep)
+                        )
+                        .into_owned(),
+                    ),
+            );
+        }
+        footnote_group = footnote_group.child(notes);
+    }
+
+    footnote_group = footnote_group.child(
+        h_flex()
+            .items_center()
+            .gap(px(SPACE_INLINE))
+            .text_size(px(FONT_CAPTION))
+            .text_color(rgb(p.ink_muted))
+            .child(
+                Icon::new(IconName::ShieldCheck)
+                    .xsmall()
+                    .text_color(rgb(p.ok_dot)),
+            )
+            .child(t!("connect.batch_backup_note").into_owned()),
+    );
+
+    let body = v_flex()
+        .gap(px(SPACE_SECTION))
+        .child(list_group)
+        .child(footnote_group);
+
+    div()
+        .id("batch-connect-backdrop")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .bg(rgba(p.bg_backdrop))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(SPACE_6))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if !running {
+                this.connect_batch_open = false;
+                cx.notify();
+            }
+        }))
+        .child(
+            v_flex()
+                .id("batch-connect-panel")
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .w(px(560.))
+                .max_w_full()
+                .bg(rgb(p.bg_card))
+                .border_1()
+                .border_color(rgb(p.border))
+                .rounded(px(12.))
+                .shadow(modal_shadow())
+                .overflow_hidden()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    h_flex()
+                        .px(px(SPACE_6))
+                        .py(px(SPACE_4))
+                        .border_b_1()
+                        .border_color(rgb(p.border_soft))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(SPACE_3))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(SPACE_INLINE))
+                                .child(
+                                    Icon::new(IconName::Plug)
+                                        .small()
+                                        .text_color(rgb(p.indigo_active)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_CARD_TITLE))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.ink_focal))
+                                        .child(t!("connect.batch_modal_title").into_owned()),
+                                ),
+                        )
+                        .when(!running, |el| {
+                            el.child(
+                                div()
+                                    .id("batch-connect-x")
+                                    .size(px(26.))
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(rgb(p.bg_hover)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.connect_batch_open = false;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        Icon::new(IconName::X)
+                                            .small()
+                                            .text_color(rgb(p.ink_muted)),
+                                    ),
+                            )
+                        }),
+                )
+                .child(div().px(px(SPACE_6)).py(px(SPACE_4)).child(body))
+                .child(
+                    h_flex()
+                        .px(px(SPACE_6))
+                        .py(px(SPACE_3))
+                        .bg(rgb(p.bg_soft))
+                        .border_t_1()
+                        .border_color(rgb(p.border_soft))
+                        .items_center()
+                        .justify_end()
+                        .gap(px(SPACE_2))
+                        .child(action_btn(
+                            "batch-connect-cancel",
+                            t!("common.cancel").into_owned(),
+                            BtnKind::Secondary,
+                            None,
+                            false,
+                            running,
+                            cx.listener(|this, _, _, cx| {
+                                this.connect_batch_open = false;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(spinner_action_btn(
+                            "batch-connect-confirm",
+                            if running {
+                                t!("connect.batch_running").into_owned()
+                            } else {
+                                t!("connect.batch_confirm", count = count).into_owned()
+                            },
+                            BtnKind::Primary,
+                            Some(IconName::ShieldCheck),
+                            false,
+                            running,
+                            running || count == 0,
+                            cx.listener(|this, _, _, cx| {
+                                this.run_batch_connect(cx);
+                            }),
+                        )),
+                )
+                .with_animation(
+                    SharedString::from(format!("batch-cn-enter-{}", app.connect_batch_gen)),
+                    Animation::new(Duration::from_millis(130)).with_easing(ease_out_expo),
+                    |el, delta| el.opacity(0.35 + 0.65 * delta),
+                ),
+        )
 }

@@ -638,7 +638,7 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
         ce("l1", "cli", "codex", "memory-recall", "codex:8f41c2ab", "中文 Bigram 分词与 FTS5 检索排序调优", "write", "organize:cards", true, 2, 0, 12, "applied=2", 2400),
         ce("l0", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:get_project_context", true, 1, 96, 5, "brief hit", 1500),
         ce("l1", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 3, 410, 4, "cards=3", 600),
-        ce("l0", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 1, 182, 4, "brief injected", 420),
+        ce("l0", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 1, 182, 4, "brief injected", 90),
         // Older than 7d for All-Time toggle
         ce("l0", "hook", "claude", "memory-recall", "claude:3b7e9d10", "修复 DSH 拼接 zstd 帧尾部截断崩溃", "read", "hook:session-start", true, 1, 175, 4, "old hit", 10 * d),
         ce("l2", "mcp", "opencode", "atlas-billing", "opencode:7c22aa19", "账单对账任务幂等键设计与重试策略", "read", "mcp:memory_search", true, 3, 0, 9, "old hit", 12 * d),

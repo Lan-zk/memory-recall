@@ -15,7 +15,7 @@ use gpui_kit::*;
 use memory_core::ConnectScope;
 
 use crate::app::MemoryRecallApp;
-use crate::state::{agent_has_broken_wiring, is_agent_wired};
+use crate::state::{agent_has_broken_wiring, build_batch_connect_plan, is_agent_wired};
 use crate::theme::{
     action_btn, card_surface, empty_state_card, icon_action_btn, notice_banner, pal, pill,
     pill_with_icon, spinner_action_btn, status_dot, BtnKind, PillTone, FONT_CAPTION,
@@ -42,6 +42,8 @@ pub fn render_connect_view(
         .filter(|a| is_agent_wired(a))
         .count();
     let all_connected = detected > 0 && connected == detected;
+    let batch_plan = build_batch_connect_plan(&app.snapshot.connect_agents);
+    let batch_pending = batch_plan.items.len();
 
     let page_pad = if compact { SPACE_PAGE_COMPACT } else { SPACE_PAGE };
     let header = h_flex()
@@ -81,19 +83,51 @@ pub fn render_connect_view(
                     },
                 )),
         )
-        .child(action_btn(
-            "cn-hdr-redetect",
-            t!("connect.redetect").into_owned(),
-            BtnKind::Ghost,
-            Some(IconName::RefreshCw),
-            true,
-            false,
-            cx.listener(|this, _, _, cx| {
-                this.reload_snapshot(cx);
-                this.refresh_connect_preview(cx);
-                this.show_toast(t!("connect.refreshed_toast").into_owned(), cx);
-            }),
-        ));
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(SPACE_2))
+                .flex_shrink_0()
+                .child(action_btn(
+                    "cn-hdr-redetect",
+                    t!("connect.redetect").into_owned(),
+                    BtnKind::Ghost,
+                    Some(IconName::RefreshCw),
+                    true,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.reload_snapshot(cx);
+                        this.refresh_connect_preview(cx);
+                        this.show_toast(t!("connect.refreshed_toast").into_owned(), cx);
+                    }),
+                ))
+                .child(spinner_action_btn(
+                    "cn-hdr-batch",
+                    if app.connect_batch_running {
+                        t!("connect.batch_running").into_owned()
+                    } else if batch_pending > 0 {
+                        t!("connect.batch_btn", count = batch_pending).into_owned()
+                    } else {
+                        t!("connect.batch_all_done").into_owned()
+                    },
+                    if batch_pending > 0 {
+                        BtnKind::Primary
+                    } else {
+                        BtnKind::Secondary
+                    },
+                    Some(if batch_pending > 0 {
+                        IconName::ShieldCheck
+                    } else {
+                        IconName::Check
+                    }),
+                    true,
+                    app.connect_batch_running,
+                    app.connect_batch_running || batch_pending == 0,
+                    cx.listener(|this, _, _, cx| {
+                        this.open_batch_connect_modal(cx);
+                    }),
+                )),
+        );
 
     let list_w = if compact { px(196.) } else { px(224.) };
     let mut agent_list = v_flex()

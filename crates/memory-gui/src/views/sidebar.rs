@@ -1273,10 +1273,32 @@ pub fn render_status_bar(
                 .children(
                     match &app.update_state {
                         UpdateUiState::Available(info)
-                        | UpdateUiState::ReadyToInstall { info, .. } => Some(info.version.clone()),
+                        | UpdateUiState::ReadyToInstall { info, .. } => Some((
+                            t!("statusbar.new_version", version = info.version.as_str()).into_owned(),
+                            pal().ochre_soft,
+                            pal().ochre_subtle_border,
+                            pal().ochre,
+                            pal().ochre_hover,
+                        )),
+                        UpdateUiState::Downloading { info, .. } => Some((
+                            t!("statusbar.update_downloading", version = info.version.as_str())
+                                .into_owned(),
+                            pal().indigo_soft,
+                            pal().indigo_border,
+                            pal().indigo_active,
+                            pal().indigo_soft,
+                        )),
+                        UpdateUiState::Installing { info } => Some((
+                            t!("statusbar.update_installing", version = info.version.as_str())
+                                .into_owned(),
+                            pal().indigo_soft,
+                            pal().indigo_border,
+                            pal().indigo_active,
+                            pal().indigo_soft,
+                        )),
                         _ => None,
                     }
-                    .map(|ver| {
+                    .map(|(label, bg, border, fg, hover_bg)| {
                         div()
                             .id("sb-update-pill")
                             .flex()
@@ -1286,21 +1308,19 @@ pub fn render_status_bar(
                             .h(px(20.))
                             .px(px(SPACE_2))
                             .rounded_full()
-                            .bg(rgb(pal().ochre_soft))
+                            .bg(rgb(bg))
                             .border_1()
-                            .border_color(rgb(pal().ochre_subtle_border))
-                            .text_color(rgb(pal().ochre))
+                            .border_color(rgb(border))
+                            .text_color(rgb(fg))
                             .text_size(px(FONT_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .whitespace_nowrap()
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(pal().ochre_hover)))
+                            .hover(move |s| s.bg(rgb(hover_bg)))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings_tab = SettingsTab::General;
-                                this.set_view(ActiveView::Settings);
-                                cx.notify();
+                                this.open_update_modal(cx);
                             }))
-                            .child(t!("statusbar.new_version", version = ver.as_str()).into_owned())
+                            .child(label)
                     }),
                 )
                 .child(

@@ -371,12 +371,12 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
         .stroke(Hsla::from(rgb(pal().indigo)))
         .fill(rgba(pal().area_fill_1_rgba))
         .name(t!("overview.trend_calls_name").into_owned())
-        .natural()
+        .linear()
         .y(|d: &DailyRow| d.hits)
         .stroke(Hsla::from(rgb(pal().teal)))
         .fill(rgba(pal().area_fill_2_rgba))
         .name(t!("overview.trend_hits_name").into_owned())
-        .natural();
+        .linear();
 
     if total_writes > 0 {
         chart = chart
@@ -384,7 +384,7 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
             .stroke(Hsla::from(rgb(pal().ochre)))
             .fill(rgba((pal().ochre << 8) | 0x22))
             .name(t!("overview.trend_writes_name").into_owned())
-            .natural();
+            .linear();
     }
 
     chart = chart

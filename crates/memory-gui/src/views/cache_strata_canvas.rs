@@ -34,7 +34,7 @@ pub struct StrataCanvasData {
     pub l0_blocks: Vec<f32>,
     pub l0_budget_ratio: f32,
     pub l0_count: usize,
-    pub l0_tokens: usize,
+    pub l0_caption: String,
     /// L1: counts for [decision, pitfall, rule/other, native].
     pub l1_buckets: [usize; 4],
     pub l1_total: usize,
@@ -97,12 +97,7 @@ pub fn render_cache_strata_canvas(
         .into_any_element()
     };
 
-    let l0_caption = t!(
-        "strata.l0_caption",
-        count = data.l0_count,
-        tok = format_compact_tok(data.l0_tokens)
-    )
-    .into_owned();
+    let l0_caption = data.l0_caption.clone();
     let l1_caption = t!(
         "strata.l1_caption",
         count = format_compact_count(data.l1_total as i64)
@@ -934,9 +929,9 @@ fn paint_l0_micro_ui(
     // Horizontal token-budget bar (green/indigo fill on soft track)
     fill_card_rounded(window, proj, -0.82, -0.36, 0.82, -0.14, 0.055, track_col);
     let ratio = data.l0_budget_ratio.clamp(0.06, 1.0);
-    let bar_hex = if data.l0_budget_ratio > 0.85 {
+    let bar_hex = if data.l0_budget_ratio > 0.90 {
         p.rose
-    } else if data.l0_budget_ratio >= 0.65 {
+    } else if data.l0_budget_ratio > 0.70 {
         if dark { p.ochre } else { p.ochre_border }
     } else if data.l0_budget_ratio <= 0.50 {
         p.ok_dot
@@ -1203,7 +1198,7 @@ fn paint_l2_micro_ui(
 // Compact Tabular Formatting Helpers
 // ---------------------------------------------------------------------------
 
-fn format_compact_tok(tok: usize) -> String {
+pub(crate) fn format_compact_tok(tok: usize) -> String {
     if tok >= 1_000 {
         format!("~{:.1}k tok", tok as f64 / 1_000.0)
     } else {

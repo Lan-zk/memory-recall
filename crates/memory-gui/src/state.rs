@@ -88,6 +88,42 @@ pub enum CacheScope {
     SingleProject,
 }
 
+/// Filter tabs for the cross-project L0 startup footprint roster.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CacheL0Filter {
+    #[default]
+    Built,
+    HeavyOrOver,
+    Unbuilt,
+    All,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectL0Footprint {
+    pub project: String,
+    pub brief_tokens: usize,
+    pub auto_l1_count: usize,
+    pub auto_l1_tokens: usize,
+    pub global_tokens: usize,
+    pub total_tokens: usize,
+    pub has_brief: bool,
+    pub l1_total_count: usize,
+    pub session_count: i64,
+    pub brief_source_agent: Option<String>,
+    pub brief_updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllProjectsL0Summary {
+    pub total_projects: usize,
+    pub built_count: usize,
+    pub over_budget_count: usize,
+    pub heavy_count: usize,
+    pub max_project_tokens: usize,
+    pub max_project_name: Option<String>,
+    pub rows: Vec<ProjectL0Footprint>,
+}
+
 /// Top-level category tabs of the Settings page.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -124,11 +160,34 @@ pub enum UpdateUiState {
         info: UpdateInfo,
         progress: UpdateDownloadProgress,
     },
+    Installing {
+        info: UpdateInfo,
+    },
     ReadyToInstall {
         info: UpdateInfo,
         staged: StagedUpdate,
     },
     Error(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchConnectPlanItem {
+    pub agent: String,
+    pub display_name: String,
+    pub do_mcp: bool,
+    pub repair_mcp: bool,
+    pub do_skill: bool,
+    pub do_hooks: bool,
+    pub repair_hooks: bool,
+    pub is_trae_capture_hook: bool,
+    pub preserve_project_scope: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BatchConnectPlan {
+    pub items: Vec<BatchConnectPlanItem>,
+    pub skipped_capture_only: Vec<String>,
+    pub already_ready: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -162,6 +221,7 @@ pub struct Snapshot {
     pub uninstall_plan: Option<UninstallPlan>,
     pub project_native_memories: Vec<NativeMemoryRecord>,
     pub global_native_memories: Vec<NativeMemoryRecord>,
+    pub all_native_memories: Vec<NativeMemoryRecord>,
     pub all_native_total: usize,
     pub all_native_by_agent: Vec<(String, usize)>,
     pub native_projects_top: Vec<(String, usize)>,
@@ -216,6 +276,8 @@ pub struct InitialViewConfig {
     pub overview_content_scope: OverviewContentScope,
     pub transfer_mode: Option<TransferMode>,
     pub project_tab: Option<ProjectTab>,
+    pub cache_scope: Option<CacheScope>,
+    pub cache_drill: Option<CacheDrillLevel>,
     pub settings_tab: Option<SettingsTab>,
     pub settings_uninstall_open: bool,
     pub settings_uninstall_agents_open: bool,
@@ -228,6 +290,8 @@ pub struct InitialViewConfig {
     pub sidebar_sources_open: bool,
     pub sidebar_projects_open: bool,
     pub connect_diff_open: bool,
+    pub connect_batch_open: bool,
+    pub update_modal_demo: bool,
     pub show_tool_calls: bool,
     pub simulate_syncing: bool,
 }
@@ -239,6 +303,8 @@ impl Default for InitialViewConfig {
             overview_content_scope: OverviewContentScope::Project,
             transfer_mode: None,
             project_tab: None,
+            cache_scope: None,
+            cache_drill: None,
             settings_tab: None,
             settings_uninstall_open: false,
             settings_uninstall_agents_open: false,
@@ -251,6 +317,8 @@ impl Default for InitialViewConfig {
             sidebar_sources_open: true,
             sidebar_projects_open: true,
             connect_diff_open: false,
+            connect_batch_open: false,
+            update_modal_demo: false,
             show_tool_calls: false,
             simulate_syncing: false,
         }
@@ -283,6 +351,30 @@ pub fn parse_initial_view(s: &str) -> InitialViewConfig {
             cfg.view = ActiveView::Project;
             cfg.project_tab = Some(ProjectTab::Context);
         }
+        "project-l0" => {
+            cfg.view = ActiveView::Project;
+            cfg.project_tab = Some(ProjectTab::Context);
+            cfg.cache_scope = Some(CacheScope::AllProjects);
+            cfg.cache_drill = Some(CacheDrillLevel::L0);
+        }
+        "project-single-l0" => {
+            cfg.view = ActiveView::Project;
+            cfg.project_tab = Some(ProjectTab::Context);
+            cfg.cache_scope = Some(CacheScope::SingleProject);
+            cfg.cache_drill = Some(CacheDrillLevel::L0);
+        }
+        "project-l1" => {
+            cfg.view = ActiveView::Project;
+            cfg.project_tab = Some(ProjectTab::Context);
+            cfg.cache_scope = Some(CacheScope::AllProjects);
+            cfg.cache_drill = Some(CacheDrillLevel::L1);
+        }
+        "project-l2" => {
+            cfg.view = ActiveView::Project;
+            cfg.project_tab = Some(ProjectTab::Context);
+            cfg.cache_scope = Some(CacheScope::AllProjects);
+            cfg.cache_drill = Some(CacheDrillLevel::L2);
+        }
         "project-picker" => {
             cfg.view = ActiveView::Project;
             cfg.project_tab = Some(ProjectTab::Context);
@@ -314,6 +406,14 @@ pub fn parse_initial_view(s: &str) -> InitialViewConfig {
             cfg.view = ActiveView::Connect;
             cfg.connect_diff_open = true;
         }
+        "connect-batch" => {
+            cfg.view = ActiveView::Connect;
+            cfg.connect_batch_open = true;
+        }
+        "update-modal" => {
+            cfg.view = ActiveView::Overview;
+            cfg.update_modal_demo = true;
+        }
         "settings" | "settings-default" => {
             cfg.view = ActiveView::Settings;
         }
@@ -333,6 +433,8 @@ pub fn parse_initial_view(s: &str) -> InitialViewConfig {
         "project-brief-edit" => {
             cfg.view = ActiveView::Project;
             cfg.project_tab = Some(ProjectTab::Context);
+            cfg.cache_scope = Some(CacheScope::SingleProject);
+            cfg.cache_drill = Some(CacheDrillLevel::L0);
             cfg.project_brief_editing = true;
         }
         "project-organize" => {
@@ -526,7 +628,16 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+fn parse_local_datetime(ts: &str) -> Option<chrono::DateTime<chrono::Local>> {
+    chrono::DateTime::parse_from_rfc3339(ts.trim())
+        .ok()
+        .map(|dt| dt.with_timezone(&chrono::Local))
+}
+
 pub fn short_date(ts: &str) -> String {
+    if let Some(dt) = parse_local_datetime(ts) {
+        return dt.format("%m-%d").to_string();
+    }
     if ts.len() >= 10 {
         ts[5..10].to_string()
     } else {
@@ -535,6 +646,9 @@ pub fn short_date(ts: &str) -> String {
 }
 
 pub fn short_hhmm(ts: &str) -> String {
+    if let Some(dt) = parse_local_datetime(ts) {
+        return dt.format("%H:%M").to_string();
+    }
     if let Some(pos) = ts.find('T') {
         let rest = &ts[pos + 1..];
         if rest.len() >= 5 {
@@ -549,6 +663,9 @@ pub fn short_hhmm(ts: &str) -> String {
 
 #[allow(dead_code)]
 pub fn short_hhmmss(ts: &str) -> String {
+    if let Some(dt) = parse_local_datetime(ts) {
+        return dt.format("%H:%M:%S").to_string();
+    }
     if let Some(pos) = ts.find('T') {
         let rest = &ts[pos + 1..];
         if rest.len() >= 8 {
@@ -1044,6 +1161,187 @@ pub fn l0_budget_health(tokens: usize, budget: usize) -> (String, String, crate:
     }
 }
 
+/// Compute single-project opening-context token breakdown:
+/// `(brief_tokens, auto_l1_count, auto_l1_tokens, global_tokens)`.
+pub fn compute_single_project_l0_tokens(
+    active_memories: &[MemoryRecord],
+    global_prefs: &[MemoryRecord],
+    receive_shared_prefs: bool,
+) -> (usize, usize, usize, usize) {
+    let brief_tok: usize = active_memories
+        .iter()
+        .filter(|m| m.status == "active" && m.tier == "l0")
+        .map(|m| m.token_estimate.max(0) as usize)
+        .sum();
+    let mut auto_l1_count = 0usize;
+    let mut auto_l1_tok = 0usize;
+    for m in active_memories {
+        if m.status == "active" && m.tier == "l1" && m.auto_load {
+            auto_l1_count += 1;
+            auto_l1_tok += m.token_estimate.max(0) as usize;
+        }
+    }
+    let global_tok = if receive_shared_prefs {
+        global_prefs
+            .iter()
+            .filter(|m| m.status == "active" && m.auto_load)
+            .map(|m| m.token_estimate.max(0) as usize)
+            .sum()
+    } else {
+        0
+    };
+    (brief_tok, auto_l1_count, auto_l1_tok, global_tok)
+}
+
+/// Summarize per-project L0 startup footprints across all projects without summing budgets.
+pub fn compute_all_projects_l0_summary(
+    merged_projects: &[ProjectSummary],
+    all_memories: &[MemoryRecord],
+    global_prefs: &[MemoryRecord],
+    budget: usize,
+) -> AllProjectsL0Summary {
+    let global_tok: usize = global_prefs
+        .iter()
+        .filter(|m| m.status == "active" && m.auto_load)
+        .map(|m| m.token_estimate.max(0) as usize)
+        .sum();
+
+    let mut map: BTreeMap<String, ProjectL0Footprint> = BTreeMap::new();
+    for p in merged_projects {
+        if p.project.is_empty() {
+            continue;
+        }
+        map.entry(p.project.clone()).or_insert_with(|| ProjectL0Footprint {
+            project: p.project.clone(),
+            brief_tokens: 0,
+            auto_l1_count: 0,
+            auto_l1_tokens: 0,
+            global_tokens: 0,
+            total_tokens: 0,
+            has_brief: false,
+            l1_total_count: 0,
+            session_count: p.session_count.max(0),
+            brief_source_agent: None,
+            brief_updated_at: String::new(),
+        });
+    }
+
+    for m in all_memories {
+        if m.status != "active" || m.scope != "project" || m.project.is_empty() {
+            continue;
+        }
+        let row = map.entry(m.project.clone()).or_insert_with(|| ProjectL0Footprint {
+            project: m.project.clone(),
+            brief_tokens: 0,
+            auto_l1_count: 0,
+            auto_l1_tokens: 0,
+            global_tokens: 0,
+            total_tokens: 0,
+            has_brief: false,
+            l1_total_count: 0,
+            session_count: 0,
+            brief_source_agent: None,
+            brief_updated_at: String::new(),
+        });
+        if m.tier == "l0" {
+            let has_content = !m.body.trim().is_empty() || m.token_estimate > 0;
+            row.has_brief = row.has_brief || has_content;
+            row.brief_tokens += m.token_estimate.max(0) as usize;
+            if row.brief_updated_at.is_empty() || m.updated_at >= row.brief_updated_at {
+                row.brief_updated_at = m.updated_at.clone();
+                if let Some(ref ag) = m.source_agent {
+                    if !ag.trim().is_empty() {
+                        row.brief_source_agent = Some(ag.clone());
+                    }
+                }
+            }
+        } else if m.tier == "l1" {
+            row.l1_total_count += 1;
+            if m.auto_load {
+                row.auto_l1_count += 1;
+                row.auto_l1_tokens += m.token_estimate.max(0) as usize;
+            }
+        }
+    }
+
+    let mut built_count = 0usize;
+    let mut over_budget_count = 0usize;
+    let mut heavy_count = 0usize;
+    let mut max_project_tokens = 0usize;
+    let mut max_project_name: Option<String> = None;
+    let mut max_has_brief = false;
+
+    let mut rows: Vec<ProjectL0Footprint> = map.into_values().collect();
+    for row in &mut rows {
+        if row.has_brief || row.auto_l1_count > 0 {
+            row.global_tokens = global_tok;
+            row.total_tokens = row.brief_tokens + row.auto_l1_tokens + row.global_tokens;
+        } else {
+            row.global_tokens = 0;
+            row.total_tokens = 0;
+        }
+        if row.has_brief {
+            built_count += 1;
+        }
+        let (_, _, tone) = l0_budget_health(row.total_tokens, budget);
+        match tone {
+            crate::theme::PillTone::Rose => over_budget_count += 1,
+            crate::theme::PillTone::Ochre => heavy_count += 1,
+            _ => {}
+        }
+        if row.total_tokens > max_project_tokens
+            || (row.total_tokens == max_project_tokens
+                && row.total_tokens > 0
+                && row.has_brief
+                && !max_has_brief)
+        {
+            max_project_tokens = row.total_tokens;
+            max_project_name = Some(row.project.clone());
+            max_has_brief = row.has_brief;
+        }
+    }
+
+    rows.sort_by(|a, b| {
+        b.has_brief
+            .cmp(&a.has_brief)
+            .then_with(|| b.total_tokens.cmp(&a.total_tokens))
+            .then_with(|| b.l1_total_count.cmp(&a.l1_total_count))
+            .then_with(|| b.session_count.cmp(&a.session_count))
+            .then_with(|| a.project.cmp(&b.project))
+    });
+
+    let total_projects = rows.len();
+    AllProjectsL0Summary {
+        total_projects,
+        built_count,
+        over_budget_count,
+        heavy_count,
+        max_project_tokens,
+        max_project_name,
+        rows,
+    }
+}
+
+/// Cross-project L0 health badge verdict based on per-project caps rather than summed tokens.
+pub fn l0_all_projects_health(summary: &AllProjectsL0Summary) -> (String, crate::theme::PillTone) {
+    use crate::theme::PillTone;
+    if summary.built_count == 0 && summary.max_project_tokens == 0 {
+        (t!("l0_health.all_empty").into_owned(), PillTone::Neutral)
+    } else if summary.over_budget_count > 0 {
+        (
+            t!("l0_health.all_over", count = summary.over_budget_count).into_owned(),
+            PillTone::Rose,
+        )
+    } else if summary.heavy_count > 0 {
+        (
+            t!("l0_health.all_heavy", count = summary.heavy_count).into_owned(),
+            PillTone::Ochre,
+        )
+    } else {
+        (t!("l0_health.all_healthy").into_owned(), PillTone::Ok)
+    }
+}
+
 pub fn organize_run_can_rollback(run: &OrganizeRunRecord) -> bool {
     run.brief_updated && run.previous_brief.is_some()
 }
@@ -1079,6 +1377,48 @@ pub fn pick_ambient_auto_run<'a>(
     let changed = latest.brief_updated || latest.cards_applied > 0;
     if fresh && changed && !dismissed.contains(&latest.id) {
         Some(latest)
+    } else {
+        None
+    }
+}
+
+/// Latest qualifying `auto` run across all projects (changed brief or cards, within 48h, not dismissed).
+pub fn pick_ambient_auto_run_any<'a>(
+    runs: &'a [OrganizeRunRecord],
+    dismissed: &BTreeSet<String>,
+    now_epoch: i64,
+) -> Option<&'a OrganizeRunRecord> {
+    let latest = runs
+        .iter()
+        .find(|r| r.trigger == "auto" && r.status == "ok")?;
+    let fresh = now_epoch - latest.created_epoch <= 48 * 3_600;
+    let changed = latest.brief_updated || latest.cards_applied > 0;
+    if fresh && changed && !dismissed.contains(&latest.id) {
+        Some(latest)
+    } else {
+        None
+    }
+}
+
+/// Aggregate eligible pending deltas across all projects in `Remind` mode.
+/// Returns `Some((project_count, total_new_events))`.
+pub fn remind_pending_all(
+    cands: &[ProjectDeltaCandidate],
+    cfg: &AppConfig,
+) -> Option<(usize, usize)> {
+    if cfg.auto_organize.mode != AutoOrganizeMode::Remind || cfg.privacy_paused {
+        return None;
+    }
+    let mut proj_cnt = 0usize;
+    let mut total_events = 0usize;
+    for c in cands {
+        if c.eligible && c.new_events > 0 {
+            proj_cnt += 1;
+            total_events += c.new_events;
+        }
+    }
+    if proj_cnt > 0 {
+        Some((proj_cnt, total_events))
     } else {
         None
     }
@@ -1275,6 +1615,51 @@ pub fn count_wired_agents(agents: &[AgentConnectStatus]) -> (usize, usize) {
     (wired, connectable_detected)
 }
 
+/// Build the one-click batch connect plan for all detected agents.
+/// - Enables full integration (MCP in FullArchive mode, CLI Skill, Session/Capture Hooks).
+/// - Repairs broken MCP/Hook binary paths or missing prerequisites (preserving existing
+///   `project_scoped` MCP scope when only repairing).
+/// - Leaves already healthy capabilities untouched.
+/// - Skips purely passive capture-only agents (no MCP, Skill, or Hook support).
+pub fn build_batch_connect_plan(agents: &[AgentConnectStatus]) -> BatchConnectPlan {
+    let mut plan = BatchConnectPlan::default();
+    for a in agents {
+        if !a.detected {
+            continue;
+        }
+        if !a.mcp_supported && !a.skill_supported && !a.hook_supported {
+            plan.skipped_capture_only.push(a.display_name.clone());
+            continue;
+        }
+        let repair_mcp = a.mcp_supported && a.mcp_configured && !a.mcp_binary_valid;
+        let do_mcp = a.mcp_supported && (!a.mcp_configured || repair_mcp);
+        let do_skill = a.skill_supported && !a.skill_installed;
+        let repair_hooks = a.hook_supported
+            && a.hook_enabled
+            && (!a.hook_binary_valid || a.hook_prereq_warning.is_some());
+        let do_hooks = a.hook_supported && (!a.hook_enabled || repair_hooks);
+        let preserve_project_scope =
+            repair_mcp && a.configured_scope.as_deref() == Some("project_scoped");
+
+        if do_mcp || do_skill || do_hooks {
+            plan.items.push(BatchConnectPlanItem {
+                agent: a.agent.clone(),
+                display_name: a.display_name.clone(),
+                do_mcp,
+                repair_mcp,
+                do_skill,
+                do_hooks,
+                repair_hooks,
+                is_trae_capture_hook: a.agent == "trae_cn",
+                preserve_project_scope,
+            });
+        } else {
+            plan.already_ready.push(a.display_name.clone());
+        }
+    }
+    plan
+}
+
 /// Map a session's computed `handoff_state` to a compact badge label and semantic pill tone.
 pub fn handoff_state_badge(state: &str) -> Option<(String, crate::theme::PillTone)> {
     use crate::theme::PillTone;
@@ -1313,8 +1698,13 @@ mod tests {
         assert_eq!(format_bytes(512), "512 B");
         assert_eq!(format_bytes(2048), "2.0 KB");
         assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
-        assert_eq!(short_date("2026-12-25T10:12:00Z"), "12-25");
-        assert_eq!(short_hhmm("2026-12-25T10:12:00Z"), "10:12");
+        let sample = "2026-12-25T10:12:00Z";
+        let expected_local = chrono::DateTime::parse_from_rfc3339(sample)
+            .unwrap()
+            .with_timezone(&chrono::Local);
+        assert_eq!(short_date(sample), expected_local.format("%m-%d").to_string());
+        assert_eq!(short_hhmm(sample), expected_local.format("%H:%M").to_string());
+        assert_eq!(short_hhmm("2026-12-25 09:45"), "09:45");
     }
 
     #[test]
@@ -1565,7 +1955,13 @@ mod tests {
         assert_eq!(step_value(12, -2, 2, 60), 10);
         assert_eq!(step_value(2, -5, 2, 60), 2);
         assert_eq!(auto_mode_from_index(auto_mode_index(AutoOrganizeMode::Remind)), AutoOrganizeMode::Remind);
-        assert_eq!(format_run_time("2026-12-25T06:48:46+00:00"), "12-25 06:48");
+        let run_ts = "2026-12-25T06:48:46+00:00";
+        let expected_run = chrono::DateTime::parse_from_rfc3339(run_ts)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%m-%d %H:%M")
+            .to_string();
+        assert_eq!(format_run_time(run_ts), expected_run);
 
         let usage = DailyOrganizeUsage {
             runs_today: 2,
@@ -1914,6 +2310,94 @@ mod tests {
     }
 
     #[test]
+    fn batch_connect_plan_handles_fresh_broken_healthy_trae_and_capture_only() {
+        let mk = |agent: &str, name: &str| AgentConnectStatus {
+            agent: agent.into(),
+            display_name: name.into(),
+            detected: true,
+            config_path: String::new(),
+            config_exists: true,
+            mcp_supported: true,
+            mcp_configured: false,
+            configured_scope: None,
+            mcp_binary_path: None,
+            mcp_binary_valid: true,
+            skill_supported: true,
+            hook_supported: true,
+            hook_enabled: false,
+            hook_binary_path: None,
+            hook_binary_valid: true,
+            hook_prereq_warning: None,
+            prompt_recall_enabled: false,
+            skill_installed: false,
+        };
+
+        let fresh = mk("claude", "Claude Code");
+        let broken_project = AgentConnectStatus {
+            mcp_configured: true,
+            configured_scope: Some("project_scoped".into()),
+            mcp_binary_valid: false,
+            skill_installed: true,
+            hook_enabled: true,
+            hook_prereq_warning: Some("codex_hooks_feature_disabled".into()),
+            ..mk("codex", "Codex CLI")
+        };
+        let healthy = AgentConnectStatus {
+            mcp_configured: true,
+            configured_scope: Some("project_scoped".into()),
+            skill_installed: true,
+            hook_enabled: true,
+            ..mk("zcode", "ZCode")
+        };
+        let trae = AgentConnectStatus {
+            mcp_supported: false,
+            skill_supported: false,
+            hook_supported: true,
+            ..mk("trae_cn", "Trae CN")
+        };
+        let capture_only = AgentConnectStatus {
+            mcp_supported: false,
+            skill_supported: false,
+            hook_supported: false,
+            ..mk("pi", "Pi CLI")
+        };
+        let undetected = AgentConnectStatus {
+            detected: false,
+            ..mk("cursor", "Cursor")
+        };
+
+        let plan = build_batch_connect_plan(&[
+            fresh,
+            broken_project,
+            healthy,
+            trae,
+            capture_only,
+            undetected,
+        ]);
+
+        assert_eq!(plan.items.len(), 3);
+        assert_eq!(plan.items[0].agent, "claude");
+        assert!(plan.items[0].do_mcp && !plan.items[0].repair_mcp);
+        assert!(plan.items[0].do_skill);
+        assert!(plan.items[0].do_hooks && !plan.items[0].repair_hooks);
+        assert!(!plan.items[0].preserve_project_scope);
+
+        assert_eq!(plan.items[1].agent, "codex");
+        assert!(plan.items[1].do_mcp && plan.items[1].repair_mcp);
+        assert!(plan.items[1].preserve_project_scope);
+        assert!(!plan.items[1].do_skill);
+        assert!(plan.items[1].do_hooks && plan.items[1].repair_hooks);
+
+        assert_eq!(plan.items[2].agent, "trae_cn");
+        assert!(!plan.items[2].do_mcp);
+        assert!(!plan.items[2].do_skill);
+        assert!(plan.items[2].do_hooks && plan.items[2].is_trae_capture_hook);
+
+        assert_eq!(plan.already_ready, vec!["ZCode"]);
+        assert_eq!(plan.skipped_capture_only, vec!["Pi CLI"]);
+    }
+
+    #[test]
     fn l0_budget_health_and_detail_error_summary() {
         use crate::theme::PillTone;
         let _guard = crate::i18n::TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1942,5 +2426,129 @@ mod tests {
         assert!(detail.contains("HTTP 400"));
         assert!(detail.contains("x-opencode-session"));
         assert!(detail.chars().count() > 40);
+    }
+
+    fn mk_mem(
+        id: &str,
+        scope: &str,
+        project: &str,
+        tier: &str,
+        auto_load: bool,
+        tok: i64,
+        body: &str,
+    ) -> MemoryRecord {
+        MemoryRecord {
+            id: id.into(),
+            scope: scope.into(),
+            project: project.into(),
+            tier: tier.into(),
+            kind: if tier == "l0" { "summary" } else { "decision" }.into(),
+            title: id.into(),
+            summary: String::new(),
+            body: body.into(),
+            status: "active".into(),
+            auto_load,
+            token_estimate: tok,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: Some("claude".into()),
+            conflict_with_id: None,
+            created_at: "2026-12-01T00:00:00Z".into(),
+            updated_at: "2026-12-01T00:00:00Z".into(),
+            invalidated_at: None,
+        }
+    }
+
+    #[test]
+    fn compute_single_and_all_projects_l0_summary_avoids_false_over_budget() {
+        let mut projects = Vec::new();
+        let mut all_mems = Vec::new();
+        for i in 0..11 {
+            let name = format!("proj-{i}");
+            projects.push(ProjectSummary {
+                project: name.clone(),
+                project_path: format!("/tmp/{name}"),
+                session_count: 10 + i as i64,
+                event_count: 0,
+                memory_count: 0,
+                pending_count: 0,
+                conflict_count: 0,
+                last_ts: String::new(),
+                last_ts_epoch: 0,
+                sources: vec![],
+            });
+            all_mems.push(mk_mem(&format!("l0-{i}"), "project", &name, "l0", true, 400, "brief"));
+        }
+        // 11 * 400 = 4,400 > 4,000 if summed, but each project individually is only 400 (10%).
+        let summary = compute_all_projects_l0_summary(&projects, &all_mems, &[], 4000);
+        assert_eq!(summary.total_projects, 11);
+        assert_eq!(summary.built_count, 11);
+        assert_eq!(summary.over_budget_count, 0);
+        assert_eq!(summary.heavy_count, 0);
+        assert_eq!(summary.max_project_tokens, 400);
+
+        let globals = vec![mk_mem("g1", "global", "global", "l1", true, 120, "pref")];
+        let (b, c, l1_t, g) = compute_single_project_l0_tokens(
+            &[
+                mk_mem("l0-x", "project", "p", "l0", true, 300, "brief"),
+                mk_mem("l1-auto", "project", "p", "l1", true, 500, "auto"),
+                mk_mem("l1-cold", "project", "p", "l1", false, 900, "cold"),
+            ],
+            &globals,
+            true,
+        );
+        assert_eq!((b, c, l1_t, g), (300, 1, 500, 120));
+        assert_eq!(
+            compute_single_project_l0_tokens(&[], &globals, false),
+            (0, 0, 0, 0)
+        );
+
+        // Add one project with total 3,800 (>90% of 4,000) and verify over_budget_count == 1.
+        all_mems.push(mk_mem("l1-heavy", "project", "proj-0", "l1", true, 3_280, "big"));
+        let summary_over = compute_all_projects_l0_summary(&projects, &all_mems, &globals, 4000);
+        assert_eq!(summary_over.over_budget_count, 1);
+        assert_eq!(summary_over.max_project_name.as_deref(), Some("proj-0"));
+        assert_eq!(summary_over.max_project_tokens, 3_800);
+
+        let _guard = crate::i18n::TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = memory_core::current_app_locale();
+        crate::i18n::apply_locale(memory_core::AppLocale::ZhCn);
+        assert_eq!(l0_all_projects_health(&summary).0, "全部项目健康");
+        assert_eq!(l0_all_projects_health(&summary_over).0, "1 个项目超预算");
+        crate::i18n::apply_locale(memory_core::AppLocale::En);
+        assert_eq!(l0_all_projects_health(&summary).0, "All Projects Healthy");
+        assert_eq!(l0_all_projects_health(&summary_over).0, "1 Over Budget");
+        crate::i18n::apply_locale(prev);
+    }
+
+    #[test]
+    fn ambient_any_and_parse_initial_view_cache_presets() {
+        let mut r1 = mk_run("auto", "ok", true, 2, 1_000_000);
+        r1.id = "r1".into();
+        r1.project = "ardea".into();
+        let mut dismissed = BTreeSet::new();
+        assert_eq!(
+            pick_ambient_auto_run_any(&[r1.clone()], &dismissed, 1_000_500).map(|r| r.project.as_str()),
+            Some("ardea")
+        );
+        dismissed.insert("r1".into());
+        assert!(pick_ambient_auto_run_any(&[r1], &dismissed, 1_000_500).is_none());
+
+        let l0 = parse_initial_view("project-l0");
+        assert_eq!(l0.view, ActiveView::Project);
+        assert_eq!(l0.cache_scope, Some(CacheScope::AllProjects));
+        assert_eq!(l0.cache_drill, Some(CacheDrillLevel::L0));
+
+        let single = parse_initial_view("project-single-l0");
+        assert_eq!(single.cache_scope, Some(CacheScope::SingleProject));
+        assert_eq!(single.cache_drill, Some(CacheDrillLevel::L0));
+
+        let edit = parse_initial_view("project-brief-edit");
+        assert_eq!(edit.cache_scope, Some(CacheScope::SingleProject));
+        assert_eq!(edit.cache_drill, Some(CacheDrillLevel::L0));
+        assert!(edit.project_brief_editing);
+
+        assert_eq!(parse_initial_view("project-l1").cache_drill, Some(CacheDrillLevel::L1));
+        assert_eq!(parse_initial_view("project-l2").cache_drill, Some(CacheDrillLevel::L2));
     }
 }

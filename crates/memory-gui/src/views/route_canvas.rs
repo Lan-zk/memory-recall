@@ -44,6 +44,11 @@ const CANVAS_H_COMPACT: f32 = 296.0;
 const DEMO_PHASE: f32 = 0.56;
 const L2_BAR_COUNT: usize = 52;
 const L2_BAR_ANCHORS: [usize; 12] = [8, 11, 14, 17, 21, 24, 27, 30, 34, 37, 40, 43];
+const LIVE_SIGNAL_WINDOW_SECS: i64 = 5 * 60;
+
+fn is_event_live(event_epoch: i64, now_epoch: i64) -> bool {
+    now_epoch.saturating_sub(event_epoch) <= LIVE_SIGNAL_WINDOW_SECS
+}
 
 const TOP_AGENTS: [&str; 5] = ["claude", "codex", "antigravity", "opencode", "dsh"];
 const ALL_ROUTE_AGENTS: [&str; 15] = [
@@ -119,7 +124,7 @@ struct L2BarGeom {
 
 #[derive(Clone)]
 struct ActiveSignal {
-    agent_idx: usize,
+    agent_idx: Option<usize>,
     /// 0 = L0, 1 = L1, 2 = L2
     tier_idx: usize,
     orb_idx: usize,
@@ -146,6 +151,26 @@ struct FlowModel {
     pinned: Option<RouteCanvasTarget>,
 }
 
+fn format_event_summary(ev: &CacheEventRecord) -> String {
+    let ctx_part = if !ev.session_title.is_empty() {
+        format!(" · {}", truncate_chars(&ev.session_title, 18))
+    } else if !ev.project.is_empty() {
+        format!(" · {}", truncate_chars(&ev.project, 16))
+    } else {
+        String::new()
+    };
+    let is_write = ev.operation == "write" || ev.operation == "sync";
+    let arrow = if is_write { "→" } else { "←" };
+    let tier_part = if is_write {
+        t!("route.write_tier", tier = cache_tier_label(&ev.tier)).into_owned()
+    } else if ev.hit {
+        t!("route.hit_tier", tier = cache_tier_label(&ev.tier)).into_owned()
+    } else {
+        t!("route.miss_tier", tier = cache_tier_label(&ev.tier)).into_owned()
+    };
+    format!("{}{ctx_part} {arrow} {tier_part}", agent_short_name(&ev.agent))
+}
+
 pub fn render_route_canvas(
     app: &MemoryRecallApp,
     compact: bool,
@@ -165,15 +190,25 @@ pub fn render_route_canvas(
             .collect(),
         None => recent.iter().collect(),
     };
-    let active_ev: Option<&CacheEventRecord> = app
+    let now_epoch = memory_core::now_iso_and_epoch().1;
+    let explicit_ev: Option<&CacheEventRecord> = app
         .route_focus_event_id
-        .and_then(|fid| filtered_events.iter().copied().find(|e| e.id == fid))
-        .or_else(|| {
-            scrub_bucket
-                .and_then(|(_, b)| b.latest_event_id)
-                .and_then(|lid| filtered_events.iter().copied().find(|e| e.id == lid))
-        })
-        .or_else(|| filtered_events.first().copied());
+        .and_then(|fid| filtered_events.iter().copied().find(|e| e.id == fid));
+    let latest_ev: Option<&CacheEventRecord> = filtered_events.first().copied();
+    let is_replay = scrub_bucket.is_some() || explicit_ev.is_some();
+    let active_ev: Option<&CacheEventRecord> = if scrub_bucket.is_some() {
+        explicit_ev
+            .or_else(|| {
+                scrub_bucket
+                    .and_then(|(_, b)| b.latest_event_id)
+                    .and_then(|lid| filtered_events.iter().copied().find(|e| e.id == lid))
+            })
+            .or(latest_ev)
+    } else if explicit_ev.is_some() {
+        explicit_ev
+    } else {
+        latest_ev.filter(|e| is_event_live(e.created_epoch, now_epoch))
+    };
 
     let model = build_flow_model(app, active_l0_all, active_l1_all, active_ev);
     let animate_live = app.route_replay_enabled && !app.is_demo_mode;
@@ -181,37 +216,32 @@ pub fn render_route_canvas(
     let layout = StageLayout::new(compact);
 
     let active_summary = match active_ev {
-        Some(ev) => {
-            let ctx_part = if !ev.session_title.is_empty() {
-                format!(" · {}", truncate_chars(&ev.session_title, 18))
-            } else if !ev.project.is_empty() {
-                format!(" · {}", truncate_chars(&ev.project, 16))
-            } else {
-                String::new()
-            };
-            let is_write = ev.operation == "write" || ev.operation == "sync";
-            let arrow = if is_write { "→" } else { "←" };
-            let tier_part = if is_write {
-                t!("route.write_tier", tier = cache_tier_label(&ev.tier)).into_owned()
-            } else if ev.hit {
-                t!("route.hit_tier", tier = cache_tier_label(&ev.tier)).into_owned()
-            } else {
-                t!("route.miss_tier", tier = cache_tier_label(&ev.tier)).into_owned()
-            };
-            format!("{}{ctx_part} {arrow} {tier_part}", agent_short_name(&ev.agent))
-        }
-        None => t!(
-            "route.idle_summary",
-            l0 = model.l0_count,
-            l1 = model.l1_total,
-            l2 = format_int_commas(model.l2_sessions)
-        )
-        .into_owned(),
+        Some(ev) => format_event_summary(ev),
+        None => match latest_ev {
+            Some(last) => t!(
+                "route.last_event_summary",
+                time = short_hhmm(&last.created_at),
+                detail = format_event_summary(last)
+            )
+            .into_owned(),
+            None => t!(
+                "route.idle_summary",
+                l0 = model.l0_count,
+                l1 = model.l1_total,
+                l2 = format_int_commas(model.l2_sessions)
+            )
+            .into_owned(),
+        },
     };
 
     let status_badge = if let Some((_, b)) = scrub_bucket {
         pill(
             t!("route.badge_replay", hour = b.hour_label.as_str()).into_owned(),
+            PillTone::Accent,
+        )
+    } else if let Some(ev) = explicit_ev {
+        pill(
+            t!("route.badge_replay", hour = short_hhmm(&ev.created_at)).into_owned(),
             PillTone::Accent,
         )
     } else if active_ev.is_some() {
@@ -255,8 +285,8 @@ pub fn render_route_canvas(
             h_flex()
                 .flex_shrink_0()
                 .items_center()
-                .gap(px(SPACE_1))
-                .when(scrub_bucket.is_some(), |el| {
+                .gap(px(SPACE_2))
+                .when(is_replay, |el| {
                     el.child(action_btn(
                         "rc-back-live-top",
                         t!("route.back_live").into_owned(),
@@ -282,7 +312,10 @@ pub fn render_route_canvas(
                     }),
                 ))
                 .when_some(
-                    active_ev.filter(|e| !e.session_id.is_empty()).cloned(),
+                    active_ev
+                        .or(latest_ev)
+                        .filter(|e| !e.session_id.is_empty())
+                        .cloned(),
                     |el, ev| {
                         el.child(action_btn(
                             "rc-open-session",
@@ -1184,7 +1217,10 @@ fn agent_idx_from_str(agent: &str, selected: &[&'static str]) -> Option<usize> {
     selected.iter().position(|&id| id == norm)
 }
 
-fn select_top_agents(app: &MemoryRecallApp) -> Vec<&'static str> {
+fn select_top_agents(
+    app: &MemoryRecallApp,
+    active_external_agent: Option<&'static str>,
+) -> Vec<&'static str> {
     let mut ranked: Vec<(&'static str, i64, bool, bool, i64, usize)> = ALL_ROUTE_AGENTS
         .iter()
         .enumerate()
@@ -1232,7 +1268,62 @@ fn select_top_agents(app: &MemoryRecallApp) -> Vec<&'static str> {
             }
         }
     }
+    if let Some(id) = active_external_agent {
+        if !picked.contains(&id) {
+            if let Some(last) = picked.last_mut() {
+                *last = id;
+            }
+        }
+    }
     picked
+}
+
+fn resolve_signal_orb_idx(
+    ev: &CacheEventRecord,
+    l1_orbs: &[L1Orb],
+    agent_idx: Option<usize>,
+) -> usize {
+    if l1_orbs.is_empty() {
+        return 0;
+    }
+    let pick_slot = |matches: &[usize]| -> usize {
+        matches[ev.id.unsigned_abs() as usize % matches.len()]
+    };
+    if !ev.project.is_empty() {
+        if agent_idx.is_some() {
+            let exact: Vec<usize> = l1_orbs
+                .iter()
+                .enumerate()
+                .filter(|(_, orb)| {
+                    orb.project.eq_ignore_ascii_case(&ev.project) && orb.agent_idx == agent_idx
+                })
+                .map(|(i, _)| i)
+                .collect();
+            if !exact.is_empty() {
+                return pick_slot(&exact);
+            }
+        }
+        let by_proj: Vec<usize> = l1_orbs
+            .iter()
+            .enumerate()
+            .filter(|(_, orb)| orb.project.eq_ignore_ascii_case(&ev.project))
+            .map(|(i, _)| i)
+            .collect();
+        if !by_proj.is_empty() {
+            return pick_slot(&by_proj);
+        }
+    } else if agent_idx.is_some() {
+        let by_agent: Vec<usize> = l1_orbs
+            .iter()
+            .enumerate()
+            .filter(|(_, orb)| orb.agent_idx == agent_idx)
+            .map(|(i, _)| i)
+            .collect();
+        if !by_agent.is_empty() {
+            return pick_slot(&by_agent);
+        }
+    }
+    (ev.id.unsigned_abs() as usize + agent_idx.unwrap_or(0) * 2) % l1_orbs.len()
 }
 
 fn build_l1_orbs(
@@ -1362,8 +1453,12 @@ fn build_flow_model(
     let active_agent_norm = active_ev
         .map(|e| normalize_agent_id(&e.agent))
         .unwrap_or("");
+    let active_external_agent = ALL_ROUTE_AGENTS
+        .iter()
+        .copied()
+        .find(|&id| id == active_agent_norm);
 
-    let selected_agents = select_top_agents(app);
+    let selected_agents = select_top_agents(app, active_external_agent);
     let agents: Vec<AgentNode> = selected_agents
         .iter()
         .map(|&id| {
@@ -1422,7 +1517,7 @@ fn build_flow_model(
                 calls_7d,
                 writes_7d,
                 latest_session_title,
-                is_active: active_agent_norm == id,
+                is_active: active_ev.is_some() && active_agent_norm == id,
             }
         })
         .collect();
@@ -1479,7 +1574,7 @@ fn build_flow_model(
 
     let signal = active_ev.map(|ev| {
         let norm_ag = normalize_agent_id(&ev.agent);
-        let agent_idx = agents.iter().position(|a| a.id == norm_ag).unwrap_or(0);
+        let agent_idx = agents.iter().position(|a| a.id == norm_ag);
         let tier_idx = match ev.tier.to_ascii_lowercase().as_str() {
             "l0" => 0,
             "l1" => 1,
@@ -1497,7 +1592,7 @@ fn build_flow_model(
                 }
             }
         };
-        let orb_idx = (ev.id.unsigned_abs() as usize + agent_idx * 2) % l1_orbs.len().max(1);
+        let orb_idx = resolve_signal_orb_idx(ev, &l1_orbs, agent_idx);
         let pill_text = if is_write {
             t!(
                 "route.sig_write",
@@ -2092,13 +2187,19 @@ fn paint_constellation_scene(
         }
         None => {
             if let Some(sig) = active_sig {
-                if sig.agent_idx < 5 {
-                    focus_agent[sig.agent_idx] = true;
+                if let Some(ai) = sig.agent_idx {
+                    if ai < 5 {
+                        focus_agent[ai] = true;
+                    }
+                } else if sig.tier_idx == 0 {
+                    hub_boost = true;
                 }
-                if matches!(sig.tier_idx, 1 | 2) && sig.orb_idx < focus_orb.len() {
-                    focus_orb[sig.orb_idx] = true;
+                if sig.agent_idx.is_none() || matches!(sig.tier_idx, 1 | 2) {
+                    if sig.orb_idx < focus_orb.len() {
+                        focus_orb[sig.orb_idx] = true;
+                    }
                 }
-                if sig.tier_idx == 2 {
+                if sig.agent_idx.is_none() || sig.tier_idx == 2 {
                     if let Some(orb) = model.l1_orbs.get(sig.orb_idx) {
                         if orb.l2_bar_idx < L2_BAR_COUNT {
                             focus_bar[orb.l2_bar_idx] = true;
@@ -2151,15 +2252,17 @@ fn paint_constellation_scene(
         );
     }
 
+    let motion_active = animate_live && model.signal.is_some();
+
     // 2. Compute L2 bars ONCE per frame so filaments & comets anchor onto exact bar tops
-    let l2_bars = compute_l2_bars(&g, model, t, animate_live, dark, &focus_bar);
+    let l2_bars = compute_l2_bars(&g, model, t, motion_active, dark, &focus_bar);
     paint_l2_spectrum(&g, model, &l2_bars, emphasize_all_l2, dim_unfocused, dark, window);
 
     // 3. Precompute L1 orb positions
     let orb_positions: Vec<(f32, f32)> = model
         .l1_orbs
         .iter()
-        .map(|o| g.orb_pos(o, t, animate_live))
+        .map(|o| g.orb_pos(o, t, motion_active))
         .collect();
 
     // 4. Filaments: exact L2 bar top -> L1 orbs, subtle neighbor web, and L1 orbs -> Center Hub
@@ -2368,12 +2471,7 @@ fn paint_constellation_scene(
         }
     }
 
-    // 6. Quiet rising ambient distillation motes (strictly integer loop speeds)
-    if animate_live {
-        paint_ambient_motes(&g, model, &orb_positions, &l2_bars, t, dark, window);
-    }
-
-    // 7. Luminous L1 Constellation Orbs (4-step feathered glow + breathing ring on focus)
+    // 6. Luminous L1 Constellation Orbs (4-step feathered glow + breathing ring on focus)
     let orb_glow_scale = if dark { 1.0 } else { 0.62 };
     for (i, orb) in model.l1_orbs.iter().enumerate() {
         let (ox, oy) = orb_positions[i];
@@ -2800,95 +2898,6 @@ fn paint_center_hub(
             ..Hsla::from(rgb(if dark { p.indigo_active } else { p.indigo }))
         },
     );
-    if diamond.len() >= 28 {
-        let mut spec_pb = PathBuilder::stroke(px(1.25));
-        spec_pb.move_to(point(px(diamond[17].0), px(diamond[17].1)));
-        for &(x, y) in &diamond[18..=25] {
-            spec_pb.line_to(point(px(x), px(y)));
-        }
-        if let Ok(path) = spec_pb.build() {
-            window.paint_path(
-                path,
-                Hsla {
-                    a: if dark { 0.56 } else { 0.82 },
-                    ..Hsla::from(rgb(p.pulse_core))
-                },
-            );
-        }
-    }
-}
-
-fn paint_ambient_motes(
-    g: &StageGeom,
-    model: &FlowModel,
-    orb_positions: &[(f32, f32)],
-    l2_bars: &[L2BarGeom],
-    t: f32,
-    dark: bool,
-    window: &mut Window,
-) {
-    let n = model.l1_orbs.len().max(1);
-    // 5 softly rising L2 -> L1 motes anchored onto exact bar tops (`1.0x` loop speed)
-    for m in 0..5usize {
-        let oi = (m * 2) % n;
-        let orb = &model.l1_orbs[oi];
-        let pos = orb_positions[oi];
-        let bar = l2_bars[orb.l2_bar_idx.min(l2_bars.len() - 1)];
-        let local_t = (t + m as f32 * 0.20) % 1.0;
-        let u = ease_in_out_cubic(local_t);
-        let pt = g.orb_to_l2(pos, (bar.cx, bar.top_y)).reversed().eval(u);
-        let fade = (local_t * PI).sin().max(0.0);
-        paint_disc(
-            window,
-            pt.0,
-            pt.1,
-            3.6,
-            Hsla {
-                a: fade * if dark { 0.26 } else { 0.16 },
-                ..Hsla::from(rgb(orb.color))
-            },
-        );
-        paint_disc(
-            window,
-            pt.0,
-            pt.1,
-            1.6,
-            Hsla {
-                a: fade * if dark { 0.78 } else { 0.60 },
-                ..Hsla::from(rgb(orb.color))
-            },
-        );
-    }
-    // 3 calmly gliding L1 -> Hub motes (`1.0x` loop speed — zero backward jump on wrap)
-    for m in 0..3usize {
-        let oi = (m * 4 + 1) % n;
-        let pos = orb_positions[oi];
-        let local_t = (t + m as f32 * 0.33333334) % 1.0;
-        let u = ease_in_out_cubic(local_t);
-        let pt = g.hub_to_orb(pos).reversed().eval(u);
-        let fade = (local_t * PI).sin().max(0.0);
-        let col = pal().indigo_active;
-        paint_disc(
-            window,
-            pt.0,
-            pt.1,
-            3.4,
-            Hsla {
-                a: fade * if dark { 0.24 } else { 0.16 },
-                ..Hsla::from(rgb(col))
-            },
-        );
-        paint_disc(
-            window,
-            pt.0,
-            pt.1,
-            1.5,
-            Hsla {
-                a: fade * if dark { 0.74 } else { 0.58 },
-                ..Hsla::from(rgb(col))
-            },
-        );
-    }
 }
 
 /// Evaluate exact bidirectional travel path for the active signal.
@@ -2900,10 +2909,43 @@ fn eval_signal_point(
     u: f32,
 ) -> (f32, f32) {
     let u = u.clamp(0.0, 1.0);
-    let top_down = g.agent_to_hub(sig.agent_idx);
     let hub_orb = g.hub_to_orb(orb_pos);
     let orb_l2 = g.orb_to_l2(orb_pos, l2_anchor);
 
+    let Some(agent_idx) = sig.agent_idx else {
+        return match (sig.is_write, sig.tier_idx) {
+            // Internal Write -> L0 brief: L2 -> L1 orb -> Center Hub
+            (true, 0) => {
+                if u < 0.5 {
+                    orb_l2.reversed().eval(u * 2.0)
+                } else {
+                    hub_orb.reversed().eval((u - 0.5) * 2.0)
+                }
+            }
+            // Internal Write -> L1 cards: L2 -> L1 orb
+            (true, 1) => orb_l2.reversed().eval(u),
+            // Internal Write -> L2: Center Hub -> L1 orb -> L2
+            (true, _) => {
+                if u < 0.5 {
+                    hub_orb.eval(u * 2.0)
+                } else {
+                    orb_l2.eval((u - 0.5) * 2.0)
+                }
+            }
+            // Internal Read <- L0/L1: L1 orb -> Center Hub
+            (false, 0) | (false, 1) => hub_orb.reversed().eval(u),
+            // Internal Read <- L2: L2 -> L1 orb -> Center Hub
+            (false, _) => {
+                if u < 0.5 {
+                    orb_l2.reversed().eval(u * 2.0)
+                } else {
+                    hub_orb.reversed().eval((u - 0.5) * 2.0)
+                }
+            }
+        };
+    };
+
+    let top_down = g.agent_to_hub(agent_idx);
     match (sig.is_write, sig.tier_idx) {
         // Write -> L0: Agent -> Hub
         (true, 0) => top_down.eval(u),
@@ -2987,19 +3029,30 @@ fn paint_active_signal_pulse(
         if !(sig.hit || sig.is_write) {
             return p.dot_idle;
         }
-        let ag_hex = model
-            .agents
-            .get(sig.agent_idx)
-            .map(|a| a.accent)
-            .unwrap_or(sig.color);
-        let on_agent_leg = match (sig.is_write, sig.tier_idx) {
-            (_, 0) => true,
-            (true, 1) => u < 0.5,
-            (false, 1) => u >= 0.5,
-            (true, _) => u < 0.34,
-            (false, _) => u >= 0.66,
-        };
-        if on_agent_leg { ag_hex } else { sig.color }
+        match sig.agent_idx {
+            Some(ai) => {
+                let ag_hex = model
+                    .agents
+                    .get(ai)
+                    .map(|a| a.accent)
+                    .unwrap_or(sig.color);
+                let on_agent_leg = match (sig.is_write, sig.tier_idx) {
+                    (_, 0) => true,
+                    (true, 1) => u < 0.5,
+                    (false, 1) => u >= 0.5,
+                    (true, _) => u < 0.34,
+                    (false, _) => u >= 0.66,
+                };
+                if on_agent_leg { ag_hex } else { sig.color }
+            }
+            None => {
+                if sig.is_write && sig.tier_idx == 0 && u < 0.5 {
+                    p.teal
+                } else {
+                    sig.color
+                }
+            }
+        }
     };
 
     const STEPS: usize = 11;
@@ -3073,6 +3126,7 @@ fn render_24h_scrubber(
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let total_24h_reads: i64 = hourly.iter().map(|b| b.read_calls).sum();
+    let total_24h_writes: i64 = hourly.iter().map(|b| b.writes).sum();
     let max_activity = hourly
         .iter()
         .map(|b| b.read_calls + b.writes)
@@ -3104,7 +3158,12 @@ fn render_24h_scrubber(
             .into_owned()
         }
     } else {
-        t!("route.timeline_summary_all", reads = total_24h_reads).into_owned()
+        t!(
+            "route.timeline_summary_all",
+            reads = total_24h_reads,
+            writes = total_24h_writes
+        )
+        .into_owned()
     };
 
     let mut bars = h_flex().w_full().h(px(34.)).items_end().gap(px(SPACE_1));
@@ -3119,7 +3178,7 @@ fn render_24h_scrubber(
         let bar_col = if activity <= 0 {
             pal().border
         } else if b.read_calls == 0 && b.writes > 0 {
-            pal().indigo_border
+            pal().ochre
         } else {
             match b.top_tier.as_str() {
                 "l0" => pal().indigo,
@@ -3282,6 +3341,7 @@ fn render_recent_ticker(
                     t!("route.ticker_label_recent").into_owned()
                 }),
         );
+        let in_scrub = scrub_bucket.is_some();
         for ev in hop_items {
             let selected = active_id == Some(ev.id);
             let is_w = ev.operation == "write" || ev.operation == "sync";
@@ -3319,8 +3379,12 @@ fn render_recent_ticker(
                     .cursor_pointer()
                     .hover(|s| s.bg(rgb(pal().bg_hover)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.route_focus_event_id = Some(eid);
-                        this.route_replay_enabled = true;
+                        if !in_scrub && this.route_focus_event_id == Some(eid) {
+                            this.route_focus_event_id = None;
+                        } else {
+                            this.route_focus_event_id = Some(eid);
+                            this.route_replay_enabled = true;
+                        }
                         cx.notify();
                     }))
                     .child(status_dot(if is_w {
@@ -3353,10 +3417,12 @@ fn render_recent_ticker(
 mod tests {
     use super::{
         build_l1_orbs, ease_in_out_cubic, eval_signal_point, format_compact_count,
-        format_int_commas, hub_ripple_progress, l2_bar_height, normalize_agent_id, ActiveSignal,
-        CubicCurve, StageGeom, StageLayout, L2_BAR_COUNT, TOP_AGENTS,
+        format_int_commas, hub_ripple_progress, is_event_live, l2_bar_height, normalize_agent_id,
+        resolve_signal_orb_idx, ActiveSignal, CubicCurve, StageGeom, StageLayout, L2_BAR_COUNT,
+        LIVE_SIGNAL_WINDOW_SECS, TOP_AGENTS,
     };
     use gpui_kit::{point, px, size, Bounds};
+    use memory_core::CacheEventRecord;
 
     #[test]
     fn stage_geom_symmetry_and_arch_monotonicity() {
@@ -3408,7 +3474,7 @@ mod tests {
         let l2_anchor = (312.0, 298.0);
 
         let write_sig = ActiveSignal {
-            agent_idx: 0,
+            agent_idx: Some(0),
             tier_idx: 1,
             orb_idx: 1,
             is_write: true,
@@ -3425,12 +3491,71 @@ mod tests {
             tier_idx: 2,
             is_write: false,
             hit: true,
-            ..write_sig
+            ..write_sig.clone()
         };
         let rs = eval_signal_point(&g, &read_l2_sig, orb_pos, l2_anchor, 0.0);
         let re = eval_signal_point(&g, &read_l2_sig, orb_pos, l2_anchor, 1.0);
         assert!((rs.0 - l2_anchor.0).abs() < 1e-3 && (rs.1 - l2_anchor.1).abs() < 1e-3);
         assert!((re.0 - g.agent_x(0)).abs() < 1e-3 && (re.1 - g.agent_y(0)).abs() < 1e-3);
+
+        // Internal Built-in AI (`agent_idx: None`) routes L2 -> L1 orb / Hub, never to a top agent.
+        let internal_l1_write = ActiveSignal {
+            agent_idx: None,
+            tier_idx: 1,
+            is_write: true,
+            hit: true,
+            ..write_sig.clone()
+        };
+        let il1s = eval_signal_point(&g, &internal_l1_write, orb_pos, l2_anchor, 0.0);
+        let il1e = eval_signal_point(&g, &internal_l1_write, orb_pos, l2_anchor, 1.0);
+        assert!((il1s.0 - l2_anchor.0).abs() < 1e-3 && (il1s.1 - l2_anchor.1).abs() < 1e-3);
+        assert!((il1e.0 - orb_pos.0).abs() < 1e-3 && (il1e.1 - orb_pos.1).abs() < 1e-3);
+
+        let internal_l0_write = ActiveSignal {
+            agent_idx: None,
+            tier_idx: 0,
+            is_write: true,
+            hit: true,
+            ..write_sig
+        };
+        let il0s = eval_signal_point(&g, &internal_l0_write, orb_pos, l2_anchor, 0.0);
+        let il0m = eval_signal_point(&g, &internal_l0_write, orb_pos, l2_anchor, 0.5);
+        let il0e = eval_signal_point(&g, &internal_l0_write, orb_pos, l2_anchor, 1.0);
+        assert!((il0s.0 - l2_anchor.0).abs() < 1e-3 && (il0s.1 - l2_anchor.1).abs() < 1e-3);
+        assert!((il0m.0 - orb_pos.0).abs() < 1e-3 && (il0m.1 - orb_pos.1).abs() < 1e-3);
+        assert!((il0e.0 - g.cx).abs() < 1e-3 && (il0e.1 - g.hub_y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn resolve_signal_orb_matches_project_and_live_window() {
+        let mut orbs = build_l1_orbs(&[], 4, 4, 4, false, &TOP_AGENTS);
+        for (i, orb) in orbs.iter_mut().enumerate() {
+            orb.project = if i == 7 { "ardea".into() } else { "other".into() };
+        }
+        let ev = CacheEventRecord {
+            id: 42,
+            tier: "l1".into(),
+            channel: "builtin-api".into(),
+            agent: "builtin:openai-compatible".into(),
+            project: "ardea".into(),
+            session_id: "s1".into(),
+            session_title: String::new(),
+            operation: "write".into(),
+            action: "organize:cards".into(),
+            hit: true,
+            items_returned: 2,
+            tokens_served: 0,
+            latency_ms: 100,
+            detail: String::new(),
+            created_at: String::new(),
+            created_epoch: 1_000,
+        };
+        assert_eq!(resolve_signal_orb_idx(&ev, &orbs, None), 7);
+
+        let now = 2_000;
+        assert!(is_event_live(now - LIVE_SIGNAL_WINDOW_SECS, now));
+        assert!(is_event_live(now - 60, now));
+        assert!(!is_event_live(now - LIVE_SIGNAL_WINDOW_SECS - 1, now));
     }
 
     #[test]

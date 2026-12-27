@@ -17,10 +17,12 @@ use memory_core::{truncate_chars, ConflictResolution, MemoryRecord};
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    auto_run_strip_text, format_native_agent_breakdown, l0_budget_health,
+    auto_run_strip_text, compute_all_projects_l0_summary, compute_single_project_l0_tokens,
+    format_native_agent_breakdown, l0_all_projects_health, l0_budget_health,
     merge_projects_with_custom, native_kind_label, native_kind_tone, organize_run_can_rollback,
-    pick_ambient_auto_run, remind_pending_for, short_date, short_hhmm, short_origin_path,
-    ActiveView, CacheDrillLevel, CacheScope, ProjectTab, ReviewScope,
+    pick_ambient_auto_run, pick_ambient_auto_run_any, remind_pending_all, remind_pending_for,
+    short_date, short_hhmm, short_origin_path, ActiveView, AllProjectsL0Summary, CacheDrillLevel,
+    CacheL0Filter, CacheScope, ProjectTab, ReviewScope,
 };
 use crate::theme::{
     action_btn, agent_chip, agent_short_name, card_surface, code_well, ease_out_expo,
@@ -31,7 +33,7 @@ use crate::theme::{
     SPACE_WELL,
 };
 use crate::views::cache_strata_canvas::{
-    render_cache_strata_canvas, StrataCanvasData, STRATA_STAGE_H,
+    format_compact_tok, render_cache_strata_canvas, StrataCanvasData, STRATA_STAGE_H,
 };
 
 pub fn render_project_view(
@@ -226,61 +228,122 @@ pub fn render_project_view(
         );
     }
 
-    let right_actions = h_flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(SPACE_2))
-        .child(action_btn(
-            "cache-hdr-handoff",
-            t!("project.handoff_records").into_owned(),
-            if is_handoff {
-                BtnKind::Secondary
-            } else {
-                BtnKind::Ghost
-            },
-            Some(IconName::ArrowRightLeft),
-            true,
-            false,
-            cx.listener(|this, _, _, cx| {
-                this.project_tab = if this.project_tab == ProjectTab::Handoff {
-                    ProjectTab::Context
+    let right_actions = if is_all_scope {
+        let gp_count = app.snapshot.global_prefs.len();
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(SPACE_2))
+            .child(action_btn(
+                "cache-hdr-handoff",
+                t!("project.handoff_records").into_owned(),
+                if is_handoff {
+                    BtnKind::Secondary
                 } else {
-                    ProjectTab::Handoff
-                };
-                cx.notify();
-            }),
-        ))
-        .child(action_btn(
-            "cache-hdr-remember",
-            t!("project.remember_one").into_owned(),
-            BtnKind::Secondary,
-            Some(IconName::Plus),
-            true,
-            false,
-            cx.listener(|this, _, window, cx| {
-                let proj = this.active_project.clone();
-                this.open_remember_dialog(
-                    String::new(),
-                    0,
-                    "manual".to_string(),
-                    proj,
-                    String::new(),
-                    window,
-                    cx,
-                );
-            }),
-        ))
-        .child(action_btn(
-            "cache-hdr-organize",
-            t!("project.ai_organize").into_owned(),
-            BtnKind::Primary,
-            Some(IconName::Sparkles),
-            true,
-            app.active_project.is_empty(),
-            cx.listener(|this, _, window, cx| {
-                this.open_organize_modal(false, window, cx);
-            }),
-        ));
+                    BtnKind::Ghost
+                },
+                Some(IconName::ArrowRightLeft),
+                true,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.project_tab = if this.project_tab == ProjectTab::Handoff {
+                        ProjectTab::Context
+                    } else {
+                        ProjectTab::Handoff
+                    };
+                    cx.notify();
+                }),
+            ))
+            .child(action_btn(
+                "cache-hdr-global-prefs",
+                t!("project.global_prefs_hdr_btn", count = gp_count).into_owned(),
+                BtnKind::Secondary,
+                Some(IconName::Sparkles),
+                true,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.project_tab = ProjectTab::Context;
+                    this.cache_scope = CacheScope::AllProjects;
+                    this.set_cache_drill(CacheDrillLevel::L0, cx);
+                }),
+            ))
+            .child(action_btn(
+                "cache-hdr-remember",
+                t!("project.remember_one").into_owned(),
+                BtnKind::Primary,
+                Some(IconName::Plus),
+                true,
+                false,
+                cx.listener(|this, _, window, cx| {
+                    let proj = this.active_project.clone();
+                    this.open_remember_dialog(
+                        String::new(),
+                        0,
+                        "manual".to_string(),
+                        proj,
+                        String::new(),
+                        window,
+                        cx,
+                    );
+                }),
+            ))
+    } else {
+        h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(SPACE_2))
+            .child(action_btn(
+                "cache-hdr-handoff",
+                t!("project.handoff_records").into_owned(),
+                if is_handoff {
+                    BtnKind::Secondary
+                } else {
+                    BtnKind::Ghost
+                },
+                Some(IconName::ArrowRightLeft),
+                true,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.project_tab = if this.project_tab == ProjectTab::Handoff {
+                        ProjectTab::Context
+                    } else {
+                        ProjectTab::Handoff
+                    };
+                    cx.notify();
+                }),
+            ))
+            .child(action_btn(
+                "cache-hdr-remember",
+                t!("project.remember_one").into_owned(),
+                BtnKind::Secondary,
+                Some(IconName::Plus),
+                true,
+                false,
+                cx.listener(|this, _, window, cx| {
+                    let proj = this.active_project.clone();
+                    this.open_remember_dialog(
+                        String::new(),
+                        0,
+                        "manual".to_string(),
+                        proj,
+                        String::new(),
+                        window,
+                        cx,
+                    );
+                }),
+            ))
+            .child(action_btn(
+                "cache-hdr-organize",
+                t!("project.ai_organize").into_owned(),
+                BtnKind::Primary,
+                Some(IconName::Sparkles),
+                true,
+                app.active_project.is_empty(),
+                cx.listener(|this, _, window, cx| {
+                    this.open_organize_modal(false, window, cx);
+                }),
+            ))
+    };
 
     let page_pad = if compact { SPACE_PAGE_COMPACT } else { SPACE_PAGE };
     let header = h_flex()
@@ -378,22 +441,36 @@ fn render_ambient_auto_banner(
     cx: &mut Context<MemoryRecallApp>,
 ) -> Option<AnyElement> {
     let now_epoch = memory_core::now_iso_and_epoch().1;
-    let run = pick_ambient_auto_run(
-        &app.snapshot.recent_organize_runs,
-        &app.active_project,
-        &app.dismissed_auto_runs,
-        now_epoch,
-    )
+    let is_all = app.cache_scope == CacheScope::AllProjects;
+    let run = if is_all {
+        pick_ambient_auto_run_any(
+            &app.snapshot.recent_organize_runs,
+            &app.dismissed_auto_runs,
+            now_epoch,
+        )
+    } else {
+        pick_ambient_auto_run(
+            &app.snapshot.recent_organize_runs,
+            &app.active_project,
+            &app.dismissed_auto_runs,
+            now_epoch,
+        )
+    }
     .filter(|r| !app.rolled_back_runs.contains(&r.id))
     .cloned()?;
 
-    let text = auto_run_strip_text(&run);
+    let strip = auto_run_strip_text(&run);
+    let text = if is_all && !run.project.is_empty() {
+        format!("{} · {strip}", run.project)
+    } else {
+        strip
+    };
     let can_rollback = organize_run_can_rollback(&run);
     let rid_rb = run.id.clone();
     let proj_rb = run.project.clone();
     let rid_dismiss = run.id.clone();
 
-    let mut actions = h_flex().items_center().gap(px(4.)).flex_shrink_0();
+    let mut actions = h_flex().items_center().gap(px(SPACE_GROUP)).flex_shrink_0();
     if can_rollback {
         actions = actions.child(action_btn(
             "pj-auto-rollback",
@@ -435,7 +512,7 @@ fn render_ambient_auto_banner(
                 h_flex()
                     .min_w_0()
                     .items_center()
-                    .gap(px(SPACE_2))
+                    .gap(px(SPACE_INLINE))
                     .child(status_dot(pal().indigo))
                     .child(
                         div()
@@ -463,21 +540,73 @@ fn render_strata_landing(
     let budget = app.snapshot.config.ui.context_token_budget.max(400);
     let l0_recs = scoped_memories(app, "l0");
     let l1_recs = scoped_memories(app, "l1");
-    let l0_tokens: usize = l0_recs
-        .iter()
-        .map(|m| m.token_estimate.max(0) as usize)
-        .sum();
-    let l0_budget_ratio = (l0_tokens as f32 / budget as f32).clamp(0.0, 1.0);
+    let is_all_scope = app.cache_scope == CacheScope::AllProjects;
+    let merged_projects = merge_projects_with_custom(&app.snapshot.projects, &app.snapshot.config);
+    let all_l0 = compute_all_projects_l0_summary(
+        &merged_projects,
+        &app.snapshot.all_memories,
+        &app.snapshot.global_prefs,
+        budget,
+    );
+    let (s_brief_tok, s_auto_l1_cnt, s_auto_l1_tok, s_global_tok) = compute_single_project_l0_tokens(
+        &app.snapshot.active_memories,
+        &app.snapshot.global_prefs,
+        app.receive_shared_prefs,
+    );
+    let single_total_tok = s_brief_tok + s_auto_l1_tok + s_global_tok;
 
-    let max_l0_tok = l0_recs
-        .iter()
-        .map(|m| m.token_estimate.max(20) as f32)
-        .fold(1.0_f32, f32::max);
-    let l0_blocks: Vec<f32> = l0_recs
-        .iter()
-        .take(6)
-        .map(|m| (m.token_estimate.max(20) as f32 / max_l0_tok).clamp(0.18, 1.0))
-        .collect();
+    let (l0_budget_ratio, l0_canvas_count, l0_blocks, l0_caption) = if is_all_scope {
+        let ratio = (all_l0.max_project_tokens as f32 / budget as f32).clamp(0.0, 1.0);
+        let peak = all_l0.max_project_tokens.max(1) as f32;
+        let blocks: Vec<f32> = all_l0
+            .rows
+            .iter()
+            .filter(|r| r.total_tokens > 0)
+            .take(4)
+            .map(|r| (r.total_tokens as f32 / peak).clamp(0.18, 1.0))
+            .collect();
+        let caption = t!(
+            "strata.l0_caption_all",
+            built = all_l0.built_count,
+            total = all_l0.total_projects,
+            max_tok = format_compact_tok(all_l0.max_project_tokens)
+        )
+        .into_owned();
+        (ratio, all_l0.built_count, blocks, caption)
+    } else {
+        let ratio = (single_total_tok as f32 / budget as f32).clamp(0.0, 1.0);
+        let mut weights: Vec<usize> = Vec::new();
+        if s_brief_tok > 0 {
+            weights.push(s_brief_tok);
+        }
+        for m in l1_recs.iter().filter(|m| m.auto_load) {
+            weights.push(m.token_estimate.max(20) as usize);
+        }
+        let max_w = weights.iter().copied().max().unwrap_or(1).max(1) as f32;
+        let blocks: Vec<f32> = weights
+            .into_iter()
+            .take(4)
+            .map(|w| (w as f32 / max_w).clamp(0.18, 1.0))
+            .collect();
+        let caption = if !l0_recs.is_empty() {
+            t!(
+                "strata.l0_caption_single",
+                tok = format_compact_tok(single_total_tok)
+            )
+            .into_owned()
+        } else if single_total_tok > 0 {
+            t!(
+                "strata.l0_caption_single_nobrief",
+                tok = format_compact_tok(single_total_tok)
+            )
+            .into_owned()
+        } else {
+            t!("strata.l0_caption_empty").into_owned()
+        };
+        let count = l0_recs.len().max(usize::from(single_total_tok > 0));
+        let _ = s_auto_l1_cnt;
+        (ratio, count, blocks, caption)
+    };
 
     let mut dec_cnt = 0usize;
     let mut pit_cnt = 0usize;
@@ -557,8 +686,8 @@ fn render_strata_landing(
     let canvas_data = StrataCanvasData {
         l0_blocks,
         l0_budget_ratio,
-        l0_count: l0_recs.len(),
-        l0_tokens,
+        l0_count: l0_canvas_count,
+        l0_caption,
         l1_buckets: [dec_cnt, pit_cnt, rule_cnt, native_cnt],
         l1_total,
         l2_columns,
@@ -579,7 +708,48 @@ fn render_strata_landing(
     let ochre_vis = if dark { palette.ochre } else { palette.ochre_border };
     let sky_vis = palette.bar_palette[2];
 
-    let l0_visual = render_l0_health_badge(l0_tokens, budget).into_any_element();
+    let (l0_role, l0_headline, l0_visual, l0_foot_left, l0_enter_label) = if is_all_scope {
+        let foot = if all_l0.max_project_tokens > 0 {
+            t!(
+                "project.tier_l0_foot_all",
+                used = format_commas(all_l0.max_project_tokens as i64),
+                budget = format_commas(budget as i64),
+                project = all_l0.max_project_name.as_deref().unwrap_or("")
+            )
+            .into_owned()
+        } else {
+            t!(
+                "project.tier_l0_foot_all_empty",
+                budget = format_commas(budget as i64)
+            )
+            .into_owned()
+        };
+        (
+            t!("project.tier_l0_sub_all").into_owned(),
+            t!(
+                "project.tier_l0_headline_all",
+                built = all_l0.built_count,
+                total = all_l0.total_projects
+            )
+            .into_owned(),
+            render_l0_all_health_badge(&all_l0).into_any_element(),
+            foot,
+            t!("project.tier_l0_enter_list").into_owned(),
+        )
+    } else {
+        (
+            t!("project.tier_l0_sub").into_owned(),
+            t!("project.tier_l0_headline", count = l0_recs.len()).into_owned(),
+            render_l0_health_badge(single_total_tok, budget).into_any_element(),
+            t!(
+                "project.tier_l0_foot_left",
+                used = format_commas(single_total_tok as i64),
+                budget = format_commas(budget as i64)
+            )
+            .into_owned(),
+            t!("project.enter_tier").into_owned(),
+        )
+    };
     let l1_visual = render_inline_stacked_bar(
         &[
             (dec_cnt as f32, palette.indigo),
@@ -596,16 +766,12 @@ fn render_strata_landing(
         "strata-card-l0",
         CacheDrillLevel::L0,
         "L0",
-        t!("project.tier_l0_sub").into_owned(),
-        t!("project.tier_l0_headline", count = l0_recs.len()).into_owned(),
+        l0_role,
+        l0_headline,
         l0_visual,
-        t!(
-            "project.tier_l0_foot_left",
-            used = format_commas(l0_tokens as i64),
-            budget = format_commas(budget as i64)
-        )
-        .into_owned(),
+        l0_foot_left,
         t!("project.tier_hits_7d", count = l0_hits).into_owned(),
+        l0_enter_label,
         palette.indigo,
         palette.indigo_wash,
         palette.indigo_border,
@@ -629,6 +795,7 @@ fn render_strata_landing(
         )
         .into_owned(),
         t!("project.tier_hits_7d", count = l1_hits).into_owned(),
+        t!("project.enter_tier").into_owned(),
         palette.teal,
         palette.teal_soft,
         palette.teal_border,
@@ -645,6 +812,7 @@ fn render_strata_landing(
         l2_visual,
         t!("project.tier_l2_foot_left", count = format_commas(l2_events)).into_owned(),
         t!("project.tier_hits_7d", count = l2_hits).into_owned(),
+        t!("project.enter_tier").into_owned(),
         palette.ochre,
         palette.ochre_soft,
         palette.ochre_border,
@@ -741,12 +909,21 @@ fn render_strata_landing(
                         .child(render_funnel_pill(
                             "funnel-jump-l0",
                             palette.indigo,
-                            t!(
-                                "project.funnel_l0",
-                                count = l0_recs.len(),
-                                tok = format_short_tok(l0_tokens)
-                            )
-                            .into_owned(),
+                            if is_all_scope {
+                                t!(
+                                    "project.funnel_l0_all",
+                                    built = all_l0.built_count,
+                                    total = all_l0.total_projects
+                                )
+                                .into_owned()
+                            } else {
+                                t!(
+                                    "project.funnel_l0",
+                                    count = l0_recs.len(),
+                                    tok = format_short_tok(single_total_tok)
+                                )
+                                .into_owned()
+                            },
                             CacheDrillLevel::L0,
                             cx,
                         )),
@@ -796,22 +973,38 @@ fn render_strata_landing(
                 ),
         );
 
-    let remind_pill = remind_pending_for(
-        &app.snapshot.auto_organize_candidates,
-        &app.snapshot.config,
-        &app.active_project,
-    )
-    .map(|c| {
-        pill(
-            t!("project.remind_pending", count = c.new_events).into_owned(),
-            PillTone::Accent,
+    let remind_pill = if is_all_scope {
+        remind_pending_all(&app.snapshot.auto_organize_candidates, &app.snapshot.config).map(
+            |(projects, events)| {
+                pill(
+                    t!(
+                        "project.remind_pending_all",
+                        projects = projects,
+                        events = events
+                    )
+                    .into_owned(),
+                    PillTone::Accent,
+                )
+            },
         )
-    });
+    } else {
+        remind_pending_for(
+            &app.snapshot.auto_organize_candidates,
+            &app.snapshot.config,
+            &app.active_project,
+        )
+        .map(|c| {
+            pill(
+                t!("project.remind_pending", count = c.new_events).into_owned(),
+                PillTone::Accent,
+            )
+        })
+    };
 
     let scope_note = match app.cache_scope {
         CacheScope::AllProjects => t!(
             "project.scope_all_note",
-            count = app.snapshot.projects.len()
+            count = all_l0.total_projects
         )
         .into_owned(),
         CacheScope::SingleProject => t!(
@@ -855,7 +1048,8 @@ fn render_strata_landing(
             app,
             &l0_recs,
             &l1_recs,
-            l0_tokens,
+            &all_l0,
+            single_total_tok,
             budget,
             l1_total,
             compact,
@@ -869,14 +1063,15 @@ fn render_cache_snapshot_deck(
     app: &MemoryRecallApp,
     l0_recs: &[&MemoryRecord],
     l1_recs: &[&MemoryRecord],
-    l0_tokens: usize,
+    all_l0: &AllProjectsL0Summary,
+    single_total_tok: usize,
     budget: usize,
     l1_total: usize,
     compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let p = pal();
-    let (l0_short_health, _, _) = l0_budget_health(l0_tokens, budget);
+    let (l0_short_health, _, _) = l0_budget_health(single_total_tok, budget);
 
     // --- Left Card: L0 开场直载预览 (SingleProject) OR 项目缓存覆盖排行 (AllProjects) ---
     let left_card: Div = match app.cache_scope {
@@ -920,7 +1115,7 @@ fn render_cache_snapshot_deck(
                                 )
                                 .child(mono_pill(format!(
                                     "{} · {l0_short_health}",
-                                    format_short_tok(l0_tokens)
+                                    format_short_tok(single_total_tok)
                                 ))),
                         )
                         .child(action_btn(
@@ -994,46 +1189,8 @@ fn render_cache_snapshot_deck(
             card
         }
         CacheScope::AllProjects => {
-            let mut l0_tok_by_proj: std::collections::BTreeMap<&str, usize> =
-                std::collections::BTreeMap::new();
-            let mut l1_cnt_by_proj: std::collections::BTreeMap<&str, usize> =
-                std::collections::BTreeMap::new();
-            for m in &app.snapshot.all_memories {
-                if m.status != "active" || m.project.is_empty() {
-                    continue;
-                }
-                if m.tier == "l0" {
-                    *l0_tok_by_proj.entry(m.project.as_str()).or_insert(0) +=
-                        m.token_estimate.max(0) as usize;
-                } else if m.tier == "l1" {
-                    *l1_cnt_by_proj.entry(m.project.as_str()).or_insert(0) += 1;
-                }
-            }
-            let merged = merge_projects_with_custom(&app.snapshot.projects, &app.snapshot.config);
-            let mut ranked: Vec<(String, usize, usize, i64)> = merged
-                .into_iter()
-                .map(|proj| {
-                    let l0_t = l0_tok_by_proj
-                        .get(proj.project.as_str())
-                        .copied()
-                        .unwrap_or(0);
-                    let l1_c = l1_cnt_by_proj
-                        .get(proj.project.as_str())
-                        .copied()
-                        .unwrap_or(0);
-                    (proj.project, l0_t, l1_c, proj.session_count.max(0))
-                })
-                .collect();
-            ranked.sort_by(|a, b| {
-                (b.1 > 0)
-                    .cmp(&(a.1 > 0))
-                    .then_with(|| b.2.cmp(&a.2))
-                    .then_with(|| b.3.cmp(&a.3))
-                    .then_with(|| a.0.cmp(&b.0))
-            });
-
             let mut list = v_flex().w_full().flex_1().gap(px(SPACE_2));
-            if ranked.is_empty() {
+            if all_l0.rows.is_empty() {
                 list = list.child(
                     v_flex()
                         .w_full()
@@ -1048,12 +1205,13 @@ fn render_cache_snapshot_deck(
                         ),
                 );
             } else {
-                for (idx, (pname, l0_t, l1_c, sess_cnt)) in
-                    ranked.into_iter().take(5).enumerate()
-                {
-                    let pid = pname.clone();
-                    let l0_badge = if l0_t > 0 {
-                        pill(format_short_tok(l0_t), PillTone::Accent)
+                for (idx, row) in all_l0.rows.iter().take(5).enumerate() {
+                    let pid = row.project.clone();
+                    let l0_badge = if row.has_brief {
+                        let (_, _, tone) = l0_budget_health(row.total_tokens, budget);
+                        pill(format_short_tok(row.total_tokens), tone)
+                    } else if row.auto_l1_count > 0 {
+                        pill(format!("L1·{}", row.auto_l1_count), PillTone::Teal)
                     } else {
                         pill(t!("project.deck_proj_unbuilt").into_owned(), PillTone::Neutral)
                     };
@@ -1074,15 +1232,13 @@ fn render_cache_snapshot_deck(
                             .hover(|s| s.bg(rgb(pal().bg_hover)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_project(pid.clone(), ProjectTab::Context, cx);
-                                this.cache_scope = CacheScope::SingleProject;
-                                cx.notify();
                             }))
                             .child(
                                 h_flex()
                                     .min_w_0()
                                     .flex_1()
                                     .items_center()
-                                    .gap(px(8.))
+                                    .gap(px(SPACE_GROUP))
                                     .child(
                                         div()
                                             .min_w_0()
@@ -1091,7 +1247,7 @@ fn render_cache_snapshot_deck(
                                             .text_size(px(FONT_UI_SM))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(p.ink_focal))
-                                            .child(pname),
+                                            .child(row.project.clone()),
                                     )
                                     .child(l0_badge),
                             )
@@ -1104,8 +1260,8 @@ fn render_cache_snapshot_deck(
                                     .child(
                                         t!(
                                             "project.deck_proj_meta",
-                                            l1 = l1_c,
-                                            sessions = sess_cnt
+                                            l1 = row.l1_total_count,
+                                            sessions = row.session_count
                                         )
                                         .into_owned(),
                                     ),
@@ -1214,16 +1370,17 @@ fn render_cache_snapshot_deck(
                     .child(right_tag),
             );
         }
-    } else if app.cache_scope == CacheScope::SingleProject
-        && !app.snapshot.project_native_memories.is_empty()
+    } else if !match app.cache_scope {
+        CacheScope::AllProjects => &app.snapshot.all_native_memories,
+        CacheScope::SingleProject => &app.snapshot.project_native_memories,
+    }
+    .is_empty()
     {
-        for (idx, n) in app
-            .snapshot
-            .project_native_memories
-            .iter()
-            .take(4)
-            .enumerate()
-        {
+        let native_src = match app.cache_scope {
+            CacheScope::AllProjects => &app.snapshot.all_native_memories,
+            CacheScope::SingleProject => &app.snapshot.project_native_memories,
+        };
+        for (idx, n) in native_src.iter().take(4).enumerate() {
             l1_list = l1_list.child(
                 div()
                     .id(SharedString::from(format!("deck-l1-native-{idx}")))
@@ -1265,6 +1422,31 @@ fn render_cache_snapshot_deck(
             );
         }
     } else {
+        let empty_cta = if app.cache_scope == CacheScope::AllProjects {
+            action_btn(
+                "deck-l1-pick-project",
+                t!("project.native_pick_project_fuse").into_owned(),
+                BtnKind::Secondary,
+                Some(IconName::FolderOpen),
+                true,
+                false,
+                cx.listener(|this, _, window, cx| {
+                    this.open_project_picker(window, cx);
+                }),
+            )
+        } else {
+            action_btn(
+                "deck-l1-organize",
+                t!("project.deck_l1_gen").into_owned(),
+                BtnKind::Secondary,
+                Some(IconName::Sparkles),
+                true,
+                app.active_project.is_empty(),
+                cx.listener(|this, _, window, cx| {
+                    this.open_organize_modal(false, window, cx);
+                }),
+            )
+        };
         l1_list = l1_list.child(
             v_flex()
                 .w_full()
@@ -1281,17 +1463,7 @@ fn render_cache_snapshot_deck(
                         .text_color(rgb(p.ink_muted))
                         .child(t!("project.deck_l1_empty").into_owned()),
                 )
-                .child(action_btn(
-                    "deck-l1-organize",
-                    t!("project.deck_l1_gen").into_owned(),
-                    BtnKind::Secondary,
-                    Some(IconName::Sparkles),
-                    true,
-                    app.active_project.is_empty(),
-                    cx.listener(|this, _, window, cx| {
-                        this.open_organize_modal(false, window, cx);
-                    }),
-                )),
+                .child(empty_cta),
         );
     }
 
@@ -1385,6 +1557,42 @@ fn render_funnel_pill(
                 .text_size(px(FONT_MONO_META))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(pal().ink_2))
+                .child(label),
+        )
+}
+
+fn render_l0_all_health_badge(summary: &AllProjectsL0Summary) -> impl IntoElement {
+    let (label, tone) = l0_all_projects_health(summary);
+    let (bg, fg, brd) = tone.colors();
+    let dot_col = match tone {
+        PillTone::Ok => pal().ok_dot,
+        PillTone::Ochre => {
+            if is_dark_mode() {
+                pal().ochre
+            } else {
+                pal().ochre_border
+            }
+        }
+        PillTone::Rose => pal().rose,
+        _ => pal().dot_idle,
+    };
+    h_flex()
+        .h(px(24.))
+        .items_center()
+        .gap(px(SPACE_INLINE))
+        .px(px(SPACE_2))
+        .rounded_full()
+        .bg(rgb(bg))
+        .border_1()
+        .border_color(rgb(brd))
+        .flex_shrink_0()
+        .child(status_dot(dot_col))
+        .child(
+            div()
+                .text_size(px(FONT_CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(fg))
+                .whitespace_nowrap()
                 .child(label),
         )
 }
@@ -1490,6 +1698,7 @@ fn render_tier_metric_card(
     visual_bar: AnyElement,
     breakdown_line: String,
     hits_badge: String,
+    enter_label: String,
     accent: u32,
     tint_bg: u32,
     tint_border: u32,
@@ -1648,7 +1857,7 @@ fn render_tier_metric_card(
                         } else {
                             pal().ink_muted
                         }))
-                        .child(t!("project.enter_tier").into_owned()),
+                        .child(enter_label),
                 ),
         )
 }
@@ -1716,56 +1925,475 @@ fn render_drill_breadcrumb(
 }
 
 // ---------------------------------------------------------------------------
-// L0 Drill-Down View: Budget Meter + Project Selector Chips + Full Brief + Globals
+// L0 Drill-Down View: All-Projects Roster OR Single-Project Brief Editor
 // ---------------------------------------------------------------------------
 
 fn render_l0_drill_view(
+    app: &MemoryRecallApp,
+    compact: bool,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    match app.cache_scope {
+        CacheScope::AllProjects => render_l0_all_projects_view(app, compact, cx).into_any_element(),
+        CacheScope::SingleProject => {
+            render_l0_single_project_view(app, compact, cx).into_any_element()
+        }
+    }
+}
+
+fn render_l0_all_projects_view(
+    app: &MemoryRecallApp,
+    compact: bool,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let budget = app.snapshot.config.ui.context_token_budget.max(400);
+    let merged_projects = merge_projects_with_custom(&app.snapshot.projects, &app.snapshot.config);
+    let summary = compute_all_projects_l0_summary(
+        &merged_projects,
+        &app.snapshot.all_memories,
+        &app.snapshot.global_prefs,
+        budget,
+    );
+
+    let breadcrumb = render_drill_breadcrumb(
+        app,
+        t!(
+            "project.l0_all_summary",
+            built = summary.built_count,
+            total = summary.total_projects,
+            over = summary.over_budget_count
+        )
+        .into_owned(),
+        cx,
+    );
+
+    let attention_count = summary.heavy_count + summary.over_budget_count;
+    let unbuilt_count = summary.total_projects.saturating_sub(summary.built_count);
+    let filter = app.cache_l0_filter;
+    let q = app.cache_search_query.trim().to_ascii_lowercase();
+
+    let filtered: Vec<_> = summary
+        .rows
+        .iter()
+        .filter(|row| {
+            let tab_ok = match filter {
+                CacheL0Filter::Built => row.has_brief,
+                CacheL0Filter::HeavyOrOver => {
+                    let (_, _, tone) = l0_budget_health(row.total_tokens, budget);
+                    matches!(tone, PillTone::Ochre | PillTone::Rose)
+                }
+                CacheL0Filter::Unbuilt => !row.has_brief,
+                CacheL0Filter::All => true,
+            };
+            if !tab_ok {
+                return false;
+            }
+            if q.is_empty() {
+                true
+            } else {
+                row.project.to_ascii_lowercase().contains(&q)
+            }
+        })
+        .collect();
+
+    let filter_specs: [(CacheL0Filter, &'static str, String); 4] = [
+        (
+            CacheL0Filter::Built,
+            "l0-flt-built",
+            t!("project.l0_filter_built", count = summary.built_count).into_owned(),
+        ),
+        (
+            CacheL0Filter::HeavyOrOver,
+            "l0-flt-attn",
+            t!("project.l0_filter_attention", count = attention_count).into_owned(),
+        ),
+        (
+            CacheL0Filter::Unbuilt,
+            "l0-flt-unbuilt",
+            t!("project.l0_filter_unbuilt", count = unbuilt_count).into_owned(),
+        ),
+        (
+            CacheL0Filter::All,
+            "l0-flt-all",
+            t!("project.l0_filter_all", count = summary.total_projects).into_owned(),
+        ),
+    ];
+
+    let mut filter_pills = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
+    for (f_val, f_id, f_lbl) in filter_specs {
+        let active = filter == f_val;
+        filter_pills = filter_pills.child(native_filter_pill(
+            f_id,
+            f_lbl,
+            active,
+            cx.listener(move |this, _, _, cx| {
+                this.cache_l0_filter = f_val;
+                cx.notify();
+            }),
+        ));
+    }
+
+    let dark = is_dark_mode();
+    let ochre_vis = if dark { pal().ochre } else { pal().ochre_border };
+    let meter_track_col = Hsla {
+        a: if dark { 0.11 } else { 0.08 },
+        ..Hsla::from(rgb(pal().ink_focal))
+    };
+
+    let legend_row = h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(px(SPACE_3))
+        .flex_wrap()
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(SPACE_3))
+                .flex_wrap()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_1))
+                        .child(status_dot(pal().indigo))
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(pal().ink_muted))
+                                .child(t!("project.l0_legend_brief").into_owned()),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_1))
+                        .child(status_dot(pal().teal))
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(pal().ink_muted))
+                                .child(t!("project.l0_legend_auto_l1").into_owned()),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_1))
+                        .child(status_dot(ochre_vis))
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(pal().ink_muted))
+                                .child(t!("project.l0_legend_global").into_owned()),
+                        ),
+                ),
+        )
+        .child(
+            div().w(px(if compact { 188. } else { 236. })).child(
+                Input::new(&app.cache_search_input)
+                    .h(px(28.))
+                    .cleanable(true)
+                    .aria_label(t!("project.l0_roster_search_aria").into_owned())
+                    .prefix(
+                        Icon::new(IconName::Search)
+                            .xsmall()
+                            .text_color(rgb(pal().ink_muted)),
+                    ),
+            ),
+        );
+
+    let mut rows_col = v_flex().w_full().gap(px(SPACE_2));
+    if filtered.is_empty() {
+        rows_col = rows_col.child(empty_state_card(
+            IconName::Layers,
+            t!("project.l0_roster_empty_title").into_owned(),
+            t!("project.l0_roster_empty_desc").into_owned(),
+            Some(
+                action_btn(
+                    "l0-roster-reset-all",
+                    t!("project.l0_roster_show_all").into_owned(),
+                    BtnKind::Secondary,
+                    None,
+                    true,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.cache_l0_filter = CacheL0Filter::All;
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+            ),
+        ));
+    } else {
+        for (idx, row) in filtered.iter().take(80).enumerate() {
+            let pid_row = row.project.clone();
+            let pid_btn = row.project.clone();
+            let pct = ((row.total_tokens as f64 / budget.max(1) as f64) * 100.0).round() as u32;
+            let has_any_tok = row.total_tokens > 0;
+            let breakdown = if row.has_brief || row.auto_l1_count > 0 {
+                if row.global_tokens > 0 {
+                    t!(
+                        "project.l0_row_breakdown",
+                        brief = row.brief_tokens,
+                        cards = row.auto_l1_count,
+                        card_tok = row.auto_l1_tokens,
+                        global_tok = row.global_tokens
+                    )
+                    .into_owned()
+                } else {
+                    t!(
+                        "project.l0_row_breakdown_noglobal",
+                        brief = row.brief_tokens,
+                        cards = row.auto_l1_count,
+                        card_tok = row.auto_l1_tokens
+                    )
+                    .into_owned()
+                }
+            } else {
+                t!(
+                    "project.l0_row_unbuilt_meta",
+                    l1 = row.l1_total_count,
+                    sessions = row.session_count
+                )
+                .into_owned()
+            };
+
+            let b_ratio = (row.brief_tokens as f32 / budget as f32).clamp(0.0, 1.0);
+            let c_ratio = (row.auto_l1_tokens as f32 / budget as f32).clamp(0.0, 1.0 - b_ratio);
+            let g_ratio =
+                (row.global_tokens as f32 / budget as f32).clamp(0.0, 1.0 - b_ratio - c_ratio);
+
+            let status_badge = if row.has_brief {
+                let (short, _, tone) = l0_budget_health(row.total_tokens, budget);
+                pill(format!("{short} {pct}%"), tone)
+            } else if row.auto_l1_count > 0 {
+                pill(
+                    t!("project.l0_row_no_brief_cards", pct = pct).into_owned(),
+                    PillTone::Teal,
+                )
+            } else {
+                pill(t!("project.deck_proj_unbuilt").into_owned(), PillTone::Neutral)
+            };
+
+            let mut meter_bar = h_flex()
+                .w(px(if compact { 112. } else { 148. }))
+                .h(px(7.))
+                .rounded_full()
+                .bg(meter_track_col)
+                .overflow_hidden();
+            if has_any_tok {
+                if b_ratio > 0.0 {
+                    meter_bar = meter_bar.child(div().h_full().w(relative(b_ratio)).bg(rgb(pal().indigo)));
+                }
+                if c_ratio > 0.0 {
+                    meter_bar = meter_bar.child(div().h_full().w(relative(c_ratio)).bg(rgb(pal().teal)));
+                }
+                if g_ratio > 0.0 {
+                    meter_bar = meter_bar.child(div().h_full().w(relative(g_ratio)).bg(rgb(ochre_vis)));
+                }
+            }
+
+            rows_col = rows_col.child(
+                div()
+                    .id(SharedString::from(format!("l0-roster-row-{idx}")))
+                    .w_full()
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
+                    .rounded(px(8.))
+                    .bg(rgb(pal().bg_soft))
+                    .border_1()
+                    .border_color(rgb(pal().border_soft))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(SPACE_3))
+                    .flex_wrap()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(pal().bg_hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_project_at_tier(pid_row.clone(), CacheDrillLevel::L0, cx);
+                    }))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(180.))
+                            .gap(px(SPACE_1))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(SPACE_2))
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .font_family(MONO_FONT)
+                                            .text_size(px(FONT_UI_SM))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(pal().ink_focal))
+                                            .truncate()
+                                            .child(row.project.clone()),
+                                    )
+                                    .when_some(row.brief_source_agent.clone(), |el, ag| {
+                                        el.child(agent_chip(&ag))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(FONT_MONO_META))
+                                    .text_color(rgb(pal().ink_muted))
+                                    .truncate()
+                                    .child(breakdown),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(SPACE_3))
+                            .flex_wrap()
+                            .child(
+                                v_flex()
+                                    .items_end()
+                                    .gap(px(SPACE_1))
+                                    .child(meter_bar)
+                                    .child(
+                                        div()
+                                            .font_family(MONO_FONT)
+                                            .text_size(px(FONT_MONO_META))
+                                            .text_color(rgb(pal().ink_muted))
+                                            .child(format!(
+                                                "~{} / {} tok ({pct}%)",
+                                                format_commas(row.total_tokens as i64),
+                                                format_commas(budget as i64)
+                                            )),
+                                    ),
+                            )
+                            .child(status_badge)
+                            .child(action_btn(
+                                SharedString::from(format!("l0-roster-btn-{idx}")),
+                                if row.has_brief {
+                                    t!("project.l0_row_edit").into_owned()
+                                } else {
+                                    t!("project.l0_row_build").into_owned()
+                                },
+                                if row.has_brief {
+                                    BtnKind::Secondary
+                                } else {
+                                    BtnKind::Ghost
+                                },
+                                None,
+                                true,
+                                false,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_project_at_tier(
+                                        pid_btn.clone(),
+                                        CacheDrillLevel::L0,
+                                        cx,
+                                    );
+                                }),
+                            )),
+                    ),
+            );
+        }
+    }
+
+    let roster_card = card_surface()
+        .gap(px(SPACE_WELL))
+        .child(
+            v_flex()
+                .w_full()
+                .gap(px(SPACE_GROUP))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(SPACE_3))
+                        .flex_wrap()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(SPACE_2))
+                                .flex_wrap()
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_CARD_TITLE))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(pal().ink_focal))
+                                        .child(t!("project.l0_roster_title").into_owned()),
+                                )
+                                .child(mono_pill(
+                                    t!(
+                                        "project.l0_cap_badge",
+                                        budget = format_commas(budget as i64)
+                                    )
+                                    .into_owned(),
+                                )),
+                        )
+                        .child(filter_pills),
+                )
+                .child(legend_row),
+        )
+        .child(rows_col)
+        .when(filtered.len() > 80, |el| {
+            el.child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(FONT_MONO_META))
+                    .text_color(rgb(pal().ink_muted))
+                    .child(
+                        t!(
+                            "project.l0_roster_truncated",
+                            shown = 80,
+                            total = filtered.len()
+                        )
+                        .into_owned(),
+                    ),
+            )
+        });
+
+    v_flex()
+        .w_full()
+        .max_w(px(1180.))
+        .mx_auto()
+        .gap(px(SPACE_SECTION))
+        .child(breadcrumb)
+        .child(render_globals_card(app, false, cx))
+        .child(roster_card)
+}
+
+fn render_l0_single_project_view(
     app: &MemoryRecallApp,
     _compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let budget = app.snapshot.config.ui.context_token_budget.max(400);
-    let own_cards: Vec<_> = app
+    let brief_record = app
         .snapshot
         .active_memories
         .iter()
-        .filter(|m| m.tier == "l1")
-        .collect();
-    let brief_record = app.snapshot.active_memories.iter().find(|m| m.tier == "l0");
+        .find(|m| m.status == "active" && m.tier == "l0");
     let brief_body = brief_record
         .map(|m| m.body.trim())
         .filter(|s| !s.is_empty());
-    let brief_tok = brief_record
-        .map(|m| m.token_estimate.max(0) as usize)
-        .unwrap_or(0);
-    let loaded_cards: Vec<_> = own_cards.iter().filter(|m| m.auto_load).collect();
-    let global_tok: usize = if app.receive_shared_prefs {
-        app.snapshot
-            .global_prefs
-            .iter()
-            .filter(|m| m.auto_load)
-            .map(|m| m.token_estimate.max(0) as usize)
-            .sum()
-    } else {
-        0
-    };
-    let card_tok: usize = loaded_cards
-        .iter()
-        .map(|m| m.token_estimate.max(0) as usize)
-        .sum();
+    let (brief_tok, loaded_cards_cnt, card_tok, global_tok) = compute_single_project_l0_tokens(
+        &app.snapshot.active_memories,
+        &app.snapshot.global_prefs,
+        app.receive_shared_prefs,
+    );
     let total_tok = brief_tok + card_tok + global_tok;
-    let usage_pct = ((total_tok as f32 / budget as f32) * 100.0).round() as u32;
     let meter_fill_ratio = if total_tok == 0 {
         0.0
     } else {
         (total_tok as f32 / budget as f32).clamp(0.04, 1.0)
     };
-    let (quota_bar_color, quota_text_color) = if usage_pct > 85 {
-        (pal().rose, pal().rose)
-    } else if usage_pct >= 65 {
-        (pal().ochre, pal().ochre)
-    } else {
-        (pal().indigo, pal().ink_2)
+    let (l0_short_health, _, health_tone) = l0_budget_health(total_tok, budget);
+    let (quota_bar_color, quota_text_color) = match health_tone {
+        PillTone::Rose => (pal().rose, pal().rose),
+        PillTone::Ochre => (pal().ochre, pal().ochre),
+        _ => (pal().indigo, pal().ink_2),
     };
     let meter_track_col = Hsla {
         a: if is_dark_mode() { 0.11 } else { 0.08 },
@@ -1776,15 +2404,6 @@ fn render_l0_drill_view(
         ..Hsla::from(rgb(pal().ink_focal))
     };
 
-    let all_l0_projects: Vec<String> = app
-        .snapshot
-        .all_memories
-        .iter()
-        .filter(|m| m.status == "active" && m.tier == "l0" && !m.project.is_empty())
-        .map(|m| m.project.clone())
-        .collect();
-
-    let (l0_short_health, _, _) = l0_budget_health(total_tok, budget);
     let breadcrumb = render_drill_breadcrumb(
         app,
         t!(
@@ -1880,67 +2499,13 @@ fn render_l0_drill_view(
                         "project.l0_meter_hint",
                         budget = budget,
                         brief = brief_tok,
-                        cards = loaded_cards.len(),
+                        cards = loaded_cards_cnt,
                         card_tok = card_tok,
                         global_tok = global_tok
                     )
                     .into_owned(),
                 ),
         );
-
-    // Quick project L0 selector chips when viewing AllProjects
-    let project_chips: Option<AnyElement> =
-        if app.cache_scope == CacheScope::AllProjects && !all_l0_projects.is_empty() {
-            let mut row = h_flex().w_full().items_center().gap(px(SPACE_2)).flex_wrap();
-            row = row.child(
-                div()
-                    .text_size(px(FONT_CAPTION))
-                    .text_color(rgb(pal().ink_muted))
-                    .child(t!("project.l0_switch_chips").into_owned()),
-            );
-            for (idx, pname) in all_l0_projects.iter().take(12).enumerate() {
-                let is_cur = pname == &app.active_project;
-                let pid = pname.clone();
-                row = row.child(
-                    div()
-                        .id(SharedString::from(format!("l0-proj-chip-{idx}")))
-                        .h(px(24.))
-                        .flex()
-                        .items_center()
-                        .px(px(SPACE_3))
-                        .rounded_full()
-                        .bg(rgb(if is_cur {
-                            pal().indigo_soft
-                        } else {
-                            pal().bg_card
-                        }))
-                        .border_1()
-                        .border_color(rgb(if is_cur {
-                            pal().indigo_border
-                        } else {
-                            pal().border_soft
-                        }))
-                        .font_family(MONO_FONT)
-                        .text_size(px(FONT_MONO_META))
-                        .text_color(rgb(if is_cur {
-                            pal().indigo_active
-                        } else {
-                            pal().ink_2
-                        }))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(pal().bg_hover)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_project(pid.clone(), ProjectTab::Context, cx);
-                            this.cache_drill = CacheDrillLevel::L0;
-                            cx.notify();
-                        }))
-                        .child(pname.clone()),
-                );
-            }
-            Some(row.into_any_element())
-        } else {
-            None
-        };
 
     // Full Project Brief Card (Read / Edit / Empty)
     let brief_card = if app.brief_editing {
@@ -2184,17 +2749,15 @@ fn render_l0_drill_view(
             )
     };
 
-    let mut col = v_flex()
+    v_flex()
         .w_full()
         .max_w(px(1180.))
         .mx_auto()
         .gap(px(SPACE_SECTION))
         .child(breadcrumb)
-        .child(meter_card);
-    if let Some(chips) = project_chips {
-        col = col.child(chips);
-    }
-    col.child(brief_card).child(render_globals_card(app, cx))
+        .child(meter_card)
+        .child(brief_card)
+        .child(render_globals_card(app, true, cx))
 }
 
 // ---------------------------------------------------------------------------
@@ -2237,13 +2800,17 @@ fn render_l1_drill_view(
         })
         .collect();
 
+    let native_cnt = match app.cache_scope {
+        CacheScope::AllProjects => app.snapshot.all_native_memories.len(),
+        CacheScope::SingleProject => app.snapshot.project_native_memories.len(),
+    };
     let breadcrumb = render_drill_breadcrumb(
         app,
         t!(
             "project.l1_summary",
             total = all_l1.len(),
             shown = filtered.len(),
-            native = app.snapshot.project_native_memories.len()
+            native = native_cnt
         )
         .into_owned(),
         cx,
@@ -2509,11 +3076,31 @@ fn render_l2_drill_view(
         })
         .collect();
 
-    let breadcrumb = render_drill_breadcrumb(
-        app,
-        t!("project.l2_summary", count = sessions.len()).into_owned(),
-        cx,
-    );
+    let total_sessions_all = app.snapshot.overview.total_sessions.max(0) as usize;
+    let shown_sessions = sessions.len().min(60);
+    let summary_text = if app.cache_scope == CacheScope::AllProjects
+        && q.is_empty()
+        && ag_filter == "all"
+        && total_sessions_all > sessions.len()
+    {
+        t!(
+            "project.l2_summary_all_capped",
+            total = format_commas(total_sessions_all as i64),
+            shown = shown_sessions,
+            loaded = sessions.len()
+        )
+        .into_owned()
+    } else if sessions.len() > 60 {
+        t!(
+            "project.l2_summary_shown_cap",
+            count = sessions.len(),
+            shown = 60
+        )
+        .into_owned()
+    } else {
+        t!("project.l2_summary", count = sessions.len()).into_owned()
+    };
+    let breadcrumb = render_drill_breadcrumb(app, summary_text, cx);
 
     let agents: [(&str, String); 7] = [
         ("all", t!("common.all").into_owned()),
@@ -2588,21 +3175,59 @@ fn render_l2_drill_view(
     // Optional traced L2 event banner when user clicked `溯源 L2 原文 ↗` from L1
     let trace_banner: Option<AnyElement> = app.cache_trace_event_id.map(|ev_id| {
         let matched = app
-            .snapshot
-            .project_events
-            .iter()
-            .find(|(_, ev)| ev.id == ev_id);
-        let desc = if let Some((sess, ev)) = matched {
-            t!(
-                "project.l2_trace_hit",
-                id = ev_id,
-                title = sess.title.as_str(),
-                snippet = truncate_chars(&ev.content, 110)
+            .cache_trace_result
+            .as_ref()
+            .filter(|(_, ev)| ev.id == ev_id)
+            .or_else(|| {
+                app.snapshot
+                    .project_events
+                    .iter()
+                    .find(|(_, ev)| ev.id == ev_id)
+            });
+        let (desc, jump_sid) = if let Some((sess, ev)) = matched {
+            (
+                t!(
+                    "project.l2_trace_hit",
+                    id = ev_id,
+                    title = sess.title.as_str(),
+                    snippet = truncate_chars(&ev.content, 110)
+                )
+                .into_owned(),
+                Some(sess.session_id.clone()),
             )
-            .into_owned()
         } else {
-            t!("project.l2_trace_loading", id = ev_id).into_owned()
+            (
+                t!("project.l2_trace_loading", id = ev_id).into_owned(),
+                None,
+            )
         };
+        let mut trace_actions = h_flex().items_center().gap(px(SPACE_GROUP)).flex_shrink_0();
+        if let Some(sid) = jump_sid {
+            trace_actions = trace_actions.child(action_btn(
+                "l2-trace-jump",
+                t!("project.l2_trace_jump").into_owned(),
+                BtnKind::Secondary,
+                Some(IconName::ArrowUpRight),
+                true,
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.jump_to_session_event(sid.clone(), Some(ev_id), cx);
+                }),
+            ));
+        }
+        trace_actions = trace_actions.child(action_btn(
+            "l2-clear-trace",
+            t!("project.l2_clear_trace").into_owned(),
+            BtnKind::Ghost,
+            None,
+            true,
+            false,
+            cx.listener(|this, _, _, cx| {
+                this.cache_trace_event_id = None;
+                this.cache_trace_result = None;
+                cx.notify();
+            }),
+        ));
         h_flex()
             .w_full()
             .px(px(SPACE_3))
@@ -2614,6 +3239,7 @@ fn render_l2_drill_view(
             .items_center()
             .justify_between()
             .gap(px(SPACE_2))
+            .flex_wrap()
             .child(
                 div()
                     .min_w_0()
@@ -2622,18 +3248,7 @@ fn render_l2_drill_view(
                     .text_color(rgb(pal().ochre_meta))
                     .child(desc),
             )
-            .child(action_btn(
-                "l2-clear-trace",
-                t!("project.l2_clear_trace").into_owned(),
-                BtnKind::Ghost,
-                None,
-                true,
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.cache_trace_event_id = None;
-                    cx.notify();
-                }),
-            ))
+            .child(trace_actions)
             .into_any_element()
     });
 
@@ -2764,6 +3379,8 @@ fn render_l2_drill_view(
         }
     }
 
+    let show_more_strip = sessions.len() > 60
+        || (app.cache_scope == CacheScope::AllProjects && total_sessions_all > shown_sessions);
     let mut root = v_flex()
         .w_full()
         .max_w(px(1180.))
@@ -2774,7 +3391,56 @@ fn render_l2_drill_view(
     if let Some(tb) = trace_banner {
         root = root.child(tb);
     }
-    root.child(list)
+    root = root.child(list);
+    if show_more_strip {
+        let total_display = if app.cache_scope == CacheScope::AllProjects {
+            total_sessions_all.max(sessions.len())
+        } else {
+            sessions.len()
+        };
+        root = root.child(
+            h_flex()
+                .w_full()
+                .px(px(SPACE_CARD))
+                .py(px(SPACE_WELL))
+                .rounded(px(12.))
+                .bg(rgb(pal().bg_soft))
+                .border_1()
+                .border_color(rgb(pal().border_soft))
+                .items_center()
+                .justify_between()
+                .gap(px(SPACE_3))
+                .flex_wrap()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_size(px(FONT_UI_SM))
+                        .text_color(rgb(pal().ink_2))
+                        .child(
+                            t!(
+                                "project.l2_more_in_conv",
+                                shown = shown_sessions,
+                                total = format_commas(total_display as i64)
+                            )
+                            .into_owned(),
+                        ),
+                )
+                .child(action_btn(
+                    "l2-open-conversations",
+                    t!("project.l2_more_in_conv_btn").into_owned(),
+                    BtnKind::Secondary,
+                    Some(IconName::ArrowUpRight),
+                    true,
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_view(ActiveView::Conversations);
+                        cx.notify();
+                    }),
+                )),
+        );
+    }
+    root
 }
 
 fn render_native_memories_section(
@@ -2782,7 +3448,12 @@ fn render_native_memories_section(
     compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    let all_native = &app.snapshot.project_native_memories;
+    let is_all = app.cache_scope == CacheScope::AllProjects;
+    let all_native = if is_all {
+        &app.snapshot.all_native_memories
+    } else {
+        &app.snapshot.project_native_memories
+    };
     let total_cnt = all_native.len();
 
     let mut agents_present: Vec<String> = all_native
@@ -2792,13 +3463,59 @@ fn render_native_memories_section(
     agents_present.sort();
     agents_present.dedup();
 
+    let q = app.cache_search_query.trim().to_ascii_lowercase();
     let filtered: Vec<_> = all_native
         .iter()
-        .filter(|n| match app.native_agent_filter.as_deref() {
-            Some(f) => n.source_agent == f,
-            None => true,
+        .filter(|n| {
+            let ag_ok = match app.native_agent_filter.as_deref() {
+                Some(f) => n.source_agent == f,
+                None => true,
+            };
+            if !ag_ok {
+                return false;
+            }
+            if q.is_empty() {
+                true
+            } else {
+                n.title.to_ascii_lowercase().contains(&q)
+                    || n.summary.to_ascii_lowercase().contains(&q)
+                    || n.body.to_ascii_lowercase().contains(&q)
+                    || n.project.to_ascii_lowercase().contains(&q)
+                    || n.source_agent.to_ascii_lowercase().contains(&q)
+            }
         })
         .collect();
+
+    let header_title = if is_all {
+        t!("project.native_title_all", count = total_cnt).into_owned()
+    } else {
+        t!("project.native_title", count = total_cnt).into_owned()
+    };
+    let header_cta = if is_all {
+        action_btn(
+            "pj-native-fuse-pick",
+            t!("project.native_pick_project_fuse").into_owned(),
+            BtnKind::Secondary,
+            Some(IconName::FolderOpen),
+            true,
+            false,
+            cx.listener(|this, _, window, cx| {
+                this.open_project_picker(window, cx);
+            }),
+        )
+    } else {
+        action_btn(
+            "pj-native-fuse",
+            t!("project.native_fuse").into_owned(),
+            BtnKind::Secondary,
+            Some(IconName::Sparkles),
+            true,
+            app.active_project.is_empty(),
+            cx.listener(|this, _, window, cx| {
+                this.open_organize_modal(true, window, cx);
+            }),
+        )
+    };
 
     let header = h_flex()
         .w_full()
@@ -2832,25 +3549,10 @@ fn render_native_memories_section(
                         .text_size(px(15.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(pal().ink_focal))
-                        .child(t!("project.native_title", count = total_cnt).into_owned()),
+                        .child(header_title),
                 ),
         )
-        .child(
-            h_flex()
-                .items_center()
-                .gap(px(SPACE_2))
-                .child(action_btn(
-                    "pj-native-fuse",
-                    t!("project.native_fuse").into_owned(),
-                    BtnKind::Secondary,
-                    Some(IconName::Sparkles),
-                    true,
-                    app.active_project.is_empty(),
-                    cx.listener(|this, _, window, cx| {
-                        this.open_organize_modal(true, window, cx);
-                    }),
-                )),
-        );
+        .child(h_flex().items_center().gap(px(SPACE_2)).child(header_cta));
 
     let mut wrap = v_flex().w_full().gap(px(SPACE_WELL)).child(header);
     if !app.native_section_open {
@@ -2982,6 +3684,37 @@ fn render_native_memories_section(
             memory_core::truncate_chars(&nm.summary, 84)
         };
 
+        let is_global_native = nm.scope == "global";
+        let scope_chip: Option<AnyElement> = if is_all {
+            if is_global_native {
+                Some(
+                    pill(
+                        t!("project.native_scope_global").into_owned(),
+                        PillTone::Teal,
+                    )
+                    .into_any_element(),
+                )
+            } else if !nm.project.is_empty() {
+                let proj_id = nm.project.clone();
+                let proj_label = nm.project.clone();
+                Some(
+                    div()
+                        .id(SharedString::from(format!("nm-proj-{nid}")))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_project_at_tier(proj_id.clone(), CacheDrillLevel::L1, cx);
+                        }))
+                        .child(mono_pill(proj_label))
+                        .into_any_element(),
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         let mut card_top = v_flex()
             .id(SharedString::from(format!("nm-body-{nid_expand}")))
             .flex_1()
@@ -3000,6 +3733,7 @@ fn render_native_memories_section(
                     .flex_wrap()
                     .child(agent_chip(&nm.source_agent))
                     .child(pill(native_kind_label(&nm.kind), native_kind_tone(&nm.kind)))
+                    .when_some(scope_chip, |el, ch| el.child(ch))
                     .child(
                         div()
                             .ml_auto()
@@ -3044,15 +3778,20 @@ fn render_native_memories_section(
             )
             .into_any_element()
         } else {
+            let adopt_label = if is_global_native {
+                t!("project.native_adopt_global").into_owned()
+            } else {
+                t!("project.native_adopt_shared").into_owned()
+            };
             action_btn(
                 SharedString::from(format!("nm-adopt-{nid_adopt}")),
-                t!("project.native_adopt_shared").into_owned(),
+                adopt_label,
                 BtnKind::Secondary,
                 Some(IconName::Plus),
                 true,
                 false,
                 cx.listener(move |this, _, _, cx| {
-                    this.adopt_native_memory_action(nid_adopt.clone(), true, false, cx);
+                    this.adopt_native_memory_action(nid_adopt.clone(), true, is_global_native, cx);
                 }),
             )
             .into_any_element()
@@ -3097,8 +3836,16 @@ fn render_native_memories_section(
 
 fn render_globals_card(
     app: &MemoryRecallApp,
+    show_receive_toggle: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
+    let pref_tok: usize = app
+        .snapshot
+        .global_prefs
+        .iter()
+        .filter(|m| m.status == "active" && m.auto_load)
+        .map(|m| m.token_estimate.max(0) as usize)
+        .sum();
     let mut pref_pills = h_flex().gap(px(SPACE_2)).flex_wrap();
     if app.snapshot.global_prefs.is_empty() {
         pref_pills = pref_pills.child(
@@ -3108,10 +3855,11 @@ fn render_globals_card(
                 .child(t!("project.global_prefs_empty").into_owned()),
         );
     } else {
+        let active_tone = !show_receive_toggle || app.receive_shared_prefs;
         for g in &app.snapshot.global_prefs {
             pref_pills = pref_pills.child(pill(
                 g.title.clone(),
-                if app.receive_shared_prefs {
+                if active_tone {
                     PillTone::Teal
                 } else {
                     PillTone::Neutral
@@ -3123,30 +3871,56 @@ fn render_globals_card(
     let global_native = &app.snapshot.global_native_memories;
     let gn_cnt = global_native.len();
 
+    let header_right: AnyElement = if show_receive_toggle {
+        Checkbox::new("pj-recv-prefs")
+            .checked(app.receive_shared_prefs)
+            .label(t!("project.global_prefs_receive").into_owned())
+            .on_change(cx.listener(|this, val: &bool, _, cx| {
+                this.receive_shared_prefs = *val;
+                cx.notify();
+            }))
+            .into_any_element()
+    } else {
+        mono_pill(
+            t!(
+                "project.global_prefs_meta",
+                count = app.snapshot.global_prefs.len(),
+                tok = pref_tok
+            )
+            .into_owned(),
+        )
+        .into_any_element()
+    };
+
     let mut card = card_surface()
         .gap(px(SPACE_WELL))
         .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .gap(px(SPACE_3))
-                .flex_wrap()
+            v_flex()
+                .w_full()
+                .gap(px(SPACE_GROUP))
                 .child(
-                    div()
-                        .text_size(px(FONT_CARD_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(pal().ink))
-                        .child(t!("project.global_prefs_title").into_owned()),
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(SPACE_3))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_size(px(FONT_CARD_TITLE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(pal().ink))
+                                .child(t!("project.global_prefs_title").into_owned()),
+                        )
+                        .child(header_right),
                 )
-                .child(
-                    Checkbox::new("pj-recv-prefs")
-                        .checked(app.receive_shared_prefs)
-                        .label(t!("project.global_prefs_receive").into_owned())
-                        .on_change(cx.listener(|this, val: &bool, _, cx| {
-                            this.receive_shared_prefs = *val;
-                            cx.notify();
-                        })),
-                ),
+                .when(!show_receive_toggle, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(FONT_CAPTION))
+                            .text_color(rgb(pal().ink_muted))
+                            .child(t!("project.global_prefs_all_hint").into_owned()),
+                    )
+                }),
         )
         .child(pref_pills);
 

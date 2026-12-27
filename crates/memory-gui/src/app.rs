@@ -10,6 +10,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable, TitleBar};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use memory_core::adapters::generic::import_generic_file;
@@ -28,11 +29,12 @@ use memory_core::{
     test_agent_mcp_connection, test_ai_connection, upsert_memory, write_l0, AdapterRoots,
     AiApiStyle, AiAuthMethod, AiConfig, AiConfigItem, AiConnectionTestResult, AiModelListItem,
     AiProvider, AiReasoningLevel, CacheTelemetrySummary, ConflictResolution, ConnectScope,
-    CustomProjectConfig, ExternalAiImportSkipped, HandoffDraftRequest, HomePaths, MemoryDb,
-    MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest, OrganizeEngine, OrganizePreferences,
-    OrganizePreview, OrganizeProgress, OrganizeRequest, OrganizeResult, OrganizeStage,
-    OrganizeWriteMode, OverviewStats, RegisteredSourceRecord, SaveHandoffRequest, SearchQuery,
-    SessionFilter, SourceKind, TargetRoots, UninstallOptions, MAGPIE_GATEWAY_IMPORT_ID,
+    CustomProjectConfig, EventRecord, ExternalAiImportSkipped, HandoffDraftRequest, HomePaths,
+    MemoryDb, MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest, OrganizeEngine,
+    OrganizePreferences, OrganizePreview, OrganizeProgress, OrganizeRequest, OrganizeResult,
+    OrganizeStage, OrganizeWriteMode, OverviewStats, RegisteredSourceRecord, SaveHandoffRequest,
+    SearchQuery, SessionFilter, SessionRecord, SourceKind, TargetRoots, UninstallOptions,
+    MAGPIE_GATEWAY_IMPORT_ID,
 };
 
 use memory_core::{
@@ -47,10 +49,10 @@ use memory_core::{
 use crate::demo::{ensure_demo_skill_source, fake_home_if_seeded};
 use crate::paths::{resolve_bundled_skill_path, resolve_connect_mrecall};
 use crate::state::{
-    build_palette_items, filter_projects_for_tab, humanize_auto_skip_reason, is_text_turn,
-    merge_projects_with_custom, organize_run_detail_summary, organize_run_summary,
-    parse_initial_view, summarize_native_memories, ActiveView, CacheDrillLevel, CacheScope,
-    ConnectPreviewData, OrganizeModalPhase, OverviewContentScope, OverviewStatsWindow,
+    build_batch_connect_plan, build_palette_items, filter_projects_for_tab, humanize_auto_skip_reason,
+    is_text_turn, merge_projects_with_custom, organize_run_detail_summary, organize_run_summary,
+    parse_initial_view, summarize_native_memories, ActiveView, CacheDrillLevel, CacheL0Filter,
+    CacheScope, ConnectPreviewData, OrganizeModalPhase, OverviewContentScope, OverviewStatsWindow,
     PaletteAction, ProjectPickerTab, ProjectTab, ReviewScope, RouteCanvasTarget, SettingsTab,
     Snapshot, ToastState, ToastTone, TransferMode, TransferReceipt, UpdateUiState,
 };
@@ -125,6 +127,7 @@ pub struct MemoryRecallApp {
     // 「记忆缓存」 page (方案 D) drill-down state
     pub cache_drill: CacheDrillLevel,
     pub cache_scope: CacheScope,
+    pub cache_l0_filter: CacheL0Filter,
     pub cache_hover_tier: Option<CacheDrillLevel>,
     pub cache_prev_hover_tier: Option<CacheDrillLevel>,
     pub cache_hover_gen: u64,
@@ -133,6 +136,7 @@ pub struct MemoryRecallApp {
     pub cache_l2_agent: String,
     pub cache_search_query: String,
     pub cache_trace_event_id: Option<i64>,
+    pub cache_trace_result: Option<(SessionRecord, EventRecord)>,
     pub receive_shared_prefs: bool,
     pub relay_goal: String,
     pub relay_picked_ids: BTreeSet<i64>,
@@ -180,6 +184,9 @@ pub struct MemoryRecallApp {
     pub connect_applying: bool,
     pub connect_pinging: bool,
     pub connect_diff_open: bool,
+    pub connect_batch_open: bool,
+    pub connect_batch_gen: u64,
+    pub connect_batch_running: bool,
 
     // Settings / Uninstall state
     pub is_syncing: bool,
@@ -268,6 +275,10 @@ pub struct MemoryRecallApp {
     pub rolled_back_runs: BTreeSet<String>,
     pub update_state: UpdateUiState,
     pub update_cancel: Option<Arc<AtomicBool>>,
+    pub update_modal_open: bool,
+    pub update_modal_gen: u64,
+    pub update_auto_install: bool,
+    pub last_update_info: Option<UpdateInfo>,
     auto_check_gen: u64,
     uninstall_plan_stale: bool,
     _subscriptions: Vec<Subscription>,
@@ -711,8 +722,9 @@ impl MemoryRecallApp {
             is_migrating: false,
             active_project: initial_project.clone(),
             project_tab: init_cfg.project_tab.unwrap_or(ProjectTab::Context),
-            cache_drill: CacheDrillLevel::Overview,
-            cache_scope: CacheScope::AllProjects,
+            cache_drill: init_cfg.cache_drill.unwrap_or(CacheDrillLevel::Overview),
+            cache_scope: init_cfg.cache_scope.unwrap_or(CacheScope::AllProjects),
+            cache_l0_filter: CacheL0Filter::Built,
             cache_hover_tier: None,
             cache_prev_hover_tier: None,
             cache_hover_gen: 0,
@@ -721,6 +733,7 @@ impl MemoryRecallApp {
             cache_l2_agent: "all".to_string(),
             cache_search_query: String::new(),
             cache_trace_event_id: None,
+            cache_trace_result: None,
             receive_shared_prefs: true,
             relay_goal: default_relay_goal,
             relay_picked_ids: initial_relay_picked,
@@ -772,6 +785,9 @@ impl MemoryRecallApp {
             connect_applying: false,
             connect_pinging: false,
             connect_diff_open: init_cfg.connect_diff_open,
+            connect_batch_open: init_cfg.connect_batch_open,
+            connect_batch_gen: if init_cfg.connect_batch_open { 1 } else { 0 },
+            connect_batch_running: false,
             is_syncing: init_cfg.simulate_syncing,
             syncing_source: None,
             uninstall_card_open: init_cfg.settings_uninstall_open,
@@ -850,8 +866,20 @@ impl MemoryRecallApp {
             auto_advanced_open: false,
             dismissed_auto_runs: BTreeSet::new(),
             rolled_back_runs: BTreeSet::new(),
-            update_state: UpdateUiState::Idle,
+            update_state: if init_cfg.update_modal_demo {
+                UpdateUiState::Available(demo_update_info())
+            } else {
+                UpdateUiState::Idle
+            },
             update_cancel: None,
+            update_modal_open: init_cfg.update_modal_demo,
+            update_modal_gen: if init_cfg.update_modal_demo { 1 } else { 0 },
+            update_auto_install: false,
+            last_update_info: if init_cfg.update_modal_demo {
+                Some(demo_update_info())
+            } else {
+                None
+            },
             auto_check_gen: 0,
             uninstall_plan_stale: false,
             _subscriptions: subs,
@@ -874,7 +902,7 @@ impl MemoryRecallApp {
         app.start_live_sync_and_db_poller(cx);
         app.sync_sessions_on_startup(cx);
         app.sync_native_memories_on_startup(cx);
-        app.start_startup_update_check(cx);
+        app.start_background_update_checker(cx);
         app._subscriptions.push(
             window.observe_window_appearance({
                 let this_weak = cx.entity().downgrade();
@@ -899,22 +927,89 @@ impl MemoryRecallApp {
         app
     }
 
-    fn start_startup_update_check(&mut self, cx: &mut Context<Self>) {
-        if self.is_demo_mode || !self.snapshot.config.ui.auto_check_updates {
+    /// Silent update check 4s after launch, then every 6 hours while running.
+    fn start_background_update_checker(&mut self, cx: &mut Context<Self>) {
+        if self.is_demo_mode {
             return;
         }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(4)).await;
-            let _ = this.update(cx, |app, cx| {
-                app.check_for_updates_action(true, cx);
-            });
+            let keep = this
+                .update(cx, |app, cx| {
+                    if app.snapshot.config.ui.auto_check_updates {
+                        app.check_for_updates_action(true, cx);
+                    }
+                })
+                .is_ok();
+            if !keep {
+                return;
+            }
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(6 * 3600))
+                    .await;
+                if this
+                    .update(cx, |app, cx| {
+                        if app.snapshot.config.ui.auto_check_updates {
+                            app.check_for_updates_action(true, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
         })
         .detach();
+    }
+
+    pub fn open_update_modal(&mut self, cx: &mut Context<Self>) {
+        if !matches!(
+            self.update_state,
+            UpdateUiState::Available(_)
+                | UpdateUiState::Downloading { .. }
+                | UpdateUiState::Installing { .. }
+                | UpdateUiState::ReadyToInstall { .. }
+                | UpdateUiState::Error(_)
+        ) && self.last_update_info.is_none()
+        {
+            return;
+        }
+        self.update_modal_gen = self.update_modal_gen.wrapping_add(1);
+        self.update_modal_open = true;
+        cx.notify();
+    }
+
+    pub fn start_one_click_update(&mut self, info: UpdateInfo, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_state,
+            UpdateUiState::Downloading { .. } | UpdateUiState::Installing { .. }
+        ) {
+            return;
+        }
+        if let UpdateUiState::ReadyToInstall {
+            info: ready_info,
+            staged,
+        } = self.update_state.clone()
+        {
+            if ready_info.version == info.version {
+                self.update_state = UpdateUiState::Installing { info: ready_info };
+                cx.notify();
+                self.apply_update_action(staged, cx);
+                return;
+            }
+        }
+        self.last_update_info = Some(info.clone());
+        self.update_auto_install = true;
+        self.download_update_action(info, cx);
     }
 
     pub fn set_auto_check_updates(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.snapshot.config.ui.auto_check_updates = enabled;
         let _ = self.home.save_config(&self.snapshot.config);
+        if enabled && matches!(self.update_state, UpdateUiState::Idle) {
+            self.check_for_updates_action(true, cx);
+        }
         cx.notify();
     }
 
@@ -927,8 +1022,13 @@ impl MemoryRecallApp {
     pub fn check_for_updates_action(&mut self, silent: bool, cx: &mut Context<Self>) {
         if matches!(
             self.update_state,
-            UpdateUiState::Checking | UpdateUiState::Downloading { .. }
+            UpdateUiState::Checking
+                | UpdateUiState::Downloading { .. }
+                | UpdateUiState::Installing { .. }
         ) {
+            return;
+        }
+        if silent && matches!(self.update_state, UpdateUiState::ReadyToInstall { .. }) {
             return;
         }
         if self.is_demo_mode {
@@ -970,6 +1070,7 @@ impl MemoryRecallApp {
                                     cx,
                                 );
                             }
+                            app.last_update_info = Some(info.clone());
                             app.update_state = UpdateUiState::Available(info);
                         }
                     } else if !silent {
@@ -995,11 +1096,14 @@ impl MemoryRecallApp {
         self.snapshot.config.ui.skipped_update_version = Some(version.clone());
         let _ = self.home.save_config(&self.snapshot.config);
         self.update_state = UpdateUiState::Idle;
+        self.last_update_info = None;
+        self.update_modal_open = false;
         self.show_toast(t!("app.update_skipped", version = version), cx);
         cx.notify();
     }
 
     pub fn cancel_update_download(&mut self, cx: &mut Context<Self>) {
+        self.update_auto_install = false;
         if let Some(ref cancel) = self.update_cancel {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -1008,9 +1112,13 @@ impl MemoryRecallApp {
     }
 
     pub fn download_update_action(&mut self, info: UpdateInfo, cx: &mut Context<Self>) {
-        if matches!(self.update_state, UpdateUiState::Downloading { .. }) {
+        if matches!(
+            self.update_state,
+            UpdateUiState::Downloading { .. } | UpdateUiState::Installing { .. }
+        ) {
             return;
         }
+        self.last_update_info = Some(info.clone());
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_bg = cancel.clone();
         self.update_cancel = Some(cancel);
@@ -1078,8 +1186,20 @@ impl MemoryRecallApp {
                     .as_ref()
                     .is_some_and(|c| c.load(Ordering::Relaxed));
                 app.update_cancel = None;
+                let auto_install = std::mem::take(&mut app.update_auto_install);
                 match res {
                     Ok(staged) => {
+                        if auto_install {
+                            app.update_state = UpdateUiState::Installing { info: info.clone() };
+                            app.show_toast_tone(
+                                t!("app.update_installing", version = info.version),
+                                ToastTone::Info,
+                                cx,
+                            );
+                            cx.notify();
+                            app.apply_update_action(staged, cx);
+                            return;
+                        }
                         app.update_state = UpdateUiState::ReadyToInstall {
                             info: info.clone(),
                             staged,
@@ -1112,7 +1232,19 @@ impl MemoryRecallApp {
     }
 
     pub fn apply_update_action(&mut self, staged: StagedUpdate, cx: &mut Context<Self>) {
+        let info_for_restore = match &self.update_state {
+            UpdateUiState::Installing { info }
+            | UpdateUiState::ReadyToInstall { info, .. }
+            | UpdateUiState::Available(info)
+            | UpdateUiState::Downloading { info, .. } => Some(info.clone()),
+            _ => self.last_update_info.clone(),
+        };
+        if let Some(ref info) = info_for_restore {
+            self.update_state = UpdateUiState::Installing { info: info.clone() };
+            cx.notify();
+        }
         let home = self.home.clone();
+        let staged_fallback = staged.clone();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -1123,10 +1255,27 @@ impl MemoryRecallApp {
                     app.show_toast_tone(outcome.message, ToastTone::Ok, cx);
                     if outcome.should_quit {
                         cx.quit();
+                    } else if let Some(info) = info_for_restore.clone() {
+                        app.update_state = UpdateUiState::ReadyToInstall {
+                            info,
+                            staged: staged_fallback,
+                        };
+                        cx.notify();
                     }
                 }
                 Err(e) => {
-                    app.show_toast_tone(t!("app.update_install_failed", err = e), ToastTone::Error, cx);
+                    if let Some(info) = info_for_restore.clone() {
+                        app.update_state = UpdateUiState::ReadyToInstall {
+                            info,
+                            staged: staged_fallback,
+                        };
+                    }
+                    app.show_toast_tone(
+                        t!("app.update_install_failed", err = e),
+                        ToastTone::Error,
+                        cx,
+                    );
+                    cx.notify();
                 }
             });
         })
@@ -1561,6 +1710,7 @@ impl MemoryRecallApp {
         if entering_project || changed {
             self.cache_drill = CacheDrillLevel::Overview;
             self.cache_trace_event_id = None;
+            self.cache_trace_result = None;
         }
         self.set_view(ActiveView::Project);
         self.project_picker_open = false;
@@ -1698,6 +1848,26 @@ impl MemoryRecallApp {
         }
     }
 
+    pub fn open_project_at_tier(
+        &mut self,
+        project_id: String,
+        tier: CacheDrillLevel,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_project(project_id, ProjectTab::Context, cx);
+        self.cache_drill = tier;
+        self.cache_drill_gen = self.cache_drill_gen.wrapping_add(1);
+        if tier != CacheDrillLevel::Overview {
+            self.cache_hover_tier = None;
+            self.cache_prev_hover_tier = None;
+        }
+        if tier != CacheDrillLevel::L2 {
+            self.cache_trace_event_id = None;
+            self.cache_trace_result = None;
+        }
+        cx.notify();
+    }
+
     pub fn set_cache_drill(&mut self, level: CacheDrillLevel, cx: &mut Context<Self>) {
         self.project_tab = ProjectTab::Context;
         self.cache_drill = level;
@@ -1708,6 +1878,7 @@ impl MemoryRecallApp {
         }
         if level != CacheDrillLevel::L2 {
             self.cache_trace_event_id = None;
+            self.cache_trace_result = None;
         }
         cx.notify();
     }
@@ -1724,9 +1895,43 @@ impl MemoryRecallApp {
         self.cache_hover_tier = None;
         self.cache_prev_hover_tier = None;
         self.cache_trace_event_id = ev_id;
+        self.cache_trace_result = None;
         self.cache_l2_agent = source_agent
-            .filter(|s| !s.trim().is_empty())
+            .filter(|s| {
+                matches!(
+                    s.as_str(),
+                    "claude" | "codex" | "dsh" | "antigravity" | "opencode" | "zcode"
+                )
+            })
             .unwrap_or_else(|| "all".to_string());
+        if let Some(id) = ev_id {
+            if let Some(matched) = self
+                .snapshot
+                .project_events
+                .iter()
+                .find(|(_, ev)| ev.id == id)
+            {
+                self.cache_trace_result = Some(matched.clone());
+            } else {
+                let home = self.home.clone();
+                cx.spawn(async move |this, cx| {
+                    let hit = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let db = MemoryDb::open_home(&home).ok()?;
+                            db.get_event_with_session(id).ok().flatten()
+                        })
+                        .await;
+                    let _ = this.update(cx, |app, cx| {
+                        if app.cache_trace_event_id == Some(id) {
+                            app.cache_trace_result = hit;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
         cx.notify();
     }
 
@@ -2824,6 +3029,148 @@ impl MemoryRecallApp {
                     app.refresh_uninstall_plan(cx);
                 }
                 Err(e) => app.show_toast_tone(t!("app.skill_install_failed", err = e), ToastTone::Error, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_batch_connect_modal(&mut self, cx: &mut Context<Self>) {
+        let plan = build_batch_connect_plan(&self.snapshot.connect_agents);
+        if plan.items.is_empty() {
+            self.show_toast_tone(t!("app.batch_connect_empty"), ToastTone::Info, cx);
+            return;
+        }
+        self.connect_batch_gen = self.connect_batch_gen.wrapping_add(1);
+        self.connect_batch_open = true;
+        cx.notify();
+    }
+
+    pub fn run_batch_connect(&mut self, cx: &mut Context<Self>) {
+        if self.connect_batch_running || self.connect_applying {
+            return;
+        }
+        let plan = build_batch_connect_plan(&self.snapshot.connect_agents);
+        if plan.items.is_empty() {
+            self.connect_batch_open = false;
+            cx.notify();
+            return;
+        }
+        self.connect_batch_running = true;
+        self.connect_applying = true;
+        cx.notify();
+
+        let hp = self.home_paths.clone();
+        let backups = self.home.backups_dir();
+        let mrecall_bin = resolve_connect_mrecall(&self.home, self.is_demo_mode);
+        let skill_src =
+            resolve_bundled_skill_path().unwrap_or_else(|| ensure_demo_skill_source(&self.home));
+        let project_dir = self
+            .snapshot
+            .projects
+            .iter()
+            .find(|p| p.project == self.active_project)
+            .map(|p| p.project_path.clone())
+            .filter(|s| !s.is_empty())
+            .or_else(|| Some(".".into()));
+
+        cx.spawn(async move |this, cx| {
+            let (ok_count, failures) = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut ok_count = 0usize;
+                    let mut failures: Vec<(String, String)> = Vec::new();
+                    for item in plan.items {
+                        let mut item_err: Option<String> = None;
+                        if item.do_mcp {
+                            let scope = if item.preserve_project_scope {
+                                ConnectScope::ProjectScoped
+                            } else {
+                                ConnectScope::FullArchive
+                            };
+                            let pd = if item.preserve_project_scope {
+                                project_dir.as_deref()
+                            } else {
+                                None
+                            };
+                            match preview_mcp_patch(&hp, &item.agent, scope, pd, &mrecall_bin)
+                                .and_then(|p| apply_mcp_patch(&backups, &p))
+                            {
+                                Ok(_) => {}
+                                Err(e) => {
+                                    item_err = Some(format!("MCP: {e}"));
+                                }
+                            }
+                        }
+                        if item.do_skill {
+                            if let Err(e) = install_skill(&hp, &skill_src, &item.agent, &backups) {
+                                item_err.get_or_insert_with(|| format!("Skill: {e}"));
+                            }
+                        }
+                        if item.do_hooks {
+                            let hook_res = if item.repair_hooks {
+                                refresh_agent_hook_binary(&hp, &backups, &item.agent, &mrecall_bin)
+                                    .map(|_| ())
+                            } else {
+                                set_hook_enabled_with_bin(
+                                    &hp,
+                                    &backups,
+                                    &item.agent,
+                                    true,
+                                    &mrecall_bin,
+                                )
+                                .map(|_| ())
+                            };
+                            if let Err(e) = hook_res {
+                                item_err.get_or_insert_with(|| format!("Hooks: {e}"));
+                            }
+                        }
+                        if let Some(err) = item_err {
+                            failures.push((item.display_name, err));
+                        } else {
+                            ok_count += 1;
+                        }
+                    }
+                    (ok_count, failures)
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                app.connect_batch_running = false;
+                app.connect_applying = false;
+                app.connect_batch_open = false;
+                if failures.is_empty() {
+                    app.show_toast_tone(
+                        t!("app.batch_connect_done", count = ok_count),
+                        ToastTone::Ok,
+                        cx,
+                    );
+                } else if ok_count == 0 {
+                    let first = &failures[0];
+                    app.show_toast_tone(
+                        t!(
+                            "app.batch_connect_failed",
+                            err = format!("{}: {}", first.0, first.1)
+                        ),
+                        ToastTone::Error,
+                        cx,
+                    );
+                } else {
+                    let first = &failures[0];
+                    app.show_toast_tone(
+                        t!(
+                            "app.batch_connect_partial",
+                            ok = ok_count,
+                            fail = failures.len(),
+                            err = format!("{}: {}", first.0, first.1)
+                        ),
+                        ToastTone::Warn,
+                        cx,
+                    );
+                }
+                app.reload_snapshot(cx);
+                app.refresh_connect_preview(cx);
+                app.refresh_uninstall_plan(cx);
+                cx.notify();
             });
         })
         .detach();
@@ -5406,6 +5753,99 @@ impl Render for MemoryRecallApp {
                     .child(stage.clone()),
             );
         }
+        let update_tb_badge = match &self.update_state {
+            UpdateUiState::Available(info) => Some((
+                IconName::Download,
+                pal().ochre_soft,
+                pal().ochre_subtle_border,
+                pal().ochre,
+                pal().ochre_hover,
+                false,
+                true,
+                t!("overlays.upd_tb_aria", version = info.version.as_str()).into_owned(),
+            )),
+            UpdateUiState::Downloading { info, .. } => Some((
+                IconName::Download,
+                pal().indigo_soft,
+                pal().indigo_border,
+                pal().indigo_active,
+                pal().indigo_soft,
+                true,
+                false,
+                t!("overlays.upd_tb_dl_aria", version = info.version.as_str()).into_owned(),
+            )),
+            UpdateUiState::Installing { info } => Some((
+                IconName::Download,
+                pal().indigo_soft,
+                pal().indigo_border,
+                pal().indigo_active,
+                pal().indigo_soft,
+                true,
+                false,
+                t!(
+                    "overlays.upd_tb_installing_aria",
+                    version = info.version.as_str()
+                )
+                .into_owned(),
+            )),
+            UpdateUiState::ReadyToInstall { info, .. } => Some((
+                IconName::Check,
+                pal().ok_soft,
+                pal().ok_border,
+                pal().ok,
+                pal().ok_soft,
+                false,
+                true,
+                t!("overlays.upd_tb_ready_aria", version = info.version.as_str()).into_owned(),
+            )),
+            _ => None,
+        };
+        if let Some((icon, bg, border, fg, hover_bg, spinning, show_dot, aria)) = update_tb_badge {
+            tb_right = tb_right.child(
+                div()
+                    .id("tb-update-btn")
+                    .aria_label(aria)
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.))
+                    .rounded(px(6.))
+                    .bg(rgb(bg))
+                    .border_1()
+                    .border_color(rgb(border))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(hover_bg)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_update_modal(cx);
+                    }))
+                    .child(if spinning {
+                        Spinner::new()
+                            .xsmall()
+                            .color(Hsla::from(rgb(fg)))
+                            .into_any_element()
+                    } else {
+                        Icon::new(icon)
+                            .xsmall()
+                            .text_color(rgb(fg))
+                            .into_any_element()
+                    })
+                    .when(show_dot, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .top(px(-2.))
+                                .right(px(-2.))
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(rgb(fg)),
+                        )
+                    }),
+            );
+        }
         tb_right = tb_right.child(
             div()
                 .id("tb-cmd-btn")
@@ -5592,7 +6032,15 @@ impl Render for MemoryRecallApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ClosePalette, _, cx| {
-                if this.organize_open && this.organize_phase != OrganizeModalPhase::Running {
+                if this.update_modal_open
+                    && !matches!(this.update_state, UpdateUiState::Installing { .. })
+                {
+                    this.update_modal_open = false;
+                    cx.notify();
+                } else if this.connect_batch_open && !this.connect_batch_running {
+                    this.connect_batch_open = false;
+                    cx.notify();
+                } else if this.organize_open && this.organize_phase != OrganizeModalPhase::Running {
                     this.organize_open = false;
                     cx.notify();
                 } else if this.palette_open {
@@ -5655,11 +6103,37 @@ impl Render for MemoryRecallApp {
             root = root.child(organize::render_organize_modal(self, vp_h, cx));
         }
 
+        if self.connect_batch_open {
+            root = root.child(overlays::render_batch_connect_modal(self, cx));
+        }
+
+        if self.update_modal_open {
+            root = root.child(overlays::render_update_modal(self, cx));
+        }
+
         if let Some(toast_el) = overlays::render_toast(self, cx) {
             root = root.child(toast_el);
         }
 
         root
+    }
+}
+
+fn demo_update_info() -> UpdateInfo {
+    UpdateInfo {
+        version: "0.9.0".to_string(),
+        tag_name: "v0.9.0".to_string(),
+        title: "v0.9.0".to_string(),
+        notes: t!("overlays.upd_demo_notes").into_owned(),
+        html_url: "https://github.com/Lan-zk/memory-recall/releases/tag/v0.9.0".to_string(),
+        published_at: "2026-12-27T08:00:00Z".to_string(),
+        asset: Some(memory_core::ReleaseAssetInfo {
+            name: "memory-recall-0.9.0-macos-arm64.tar.gz".to_string(),
+            download_url: "https://example.invalid/memory-recall-0.9.0-macos-arm64.tar.gz".to_string(),
+            size: 14_820_000,
+        }),
+        checksums_url: None,
+        source_label: t!("settings_ui.upd_source_cnb").into_owned(),
     }
 }
 
@@ -5930,6 +6404,7 @@ fn load_snapshot_blocking(
         uninstall_plan,
         project_native_memories,
         global_native_memories,
+        all_native_memories,
         all_native_total,
         all_native_by_agent,
         native_projects_top,
@@ -5998,6 +6473,7 @@ fn empty_snapshot() -> Snapshot {
         uninstall_plan: None,
         project_native_memories: vec![],
         global_native_memories: vec![],
+        all_native_memories: vec![],
         all_native_total: 0,
         all_native_by_agent: vec![],
         native_projects_top: vec![],
