@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
@@ -22,17 +22,17 @@ use memory_core::{
     has_static_ai_memory_sync, inspect_uninstall_plan, install_skill, invalidate_memory,
     list_handoffs, list_memories, list_native_memories, merge_ai_configs,
     migrate_session_native_with_options, parse_dbx_ai_configs_json, preview_mcp_patch,
-    preview_organize_scope, read_l0, resolve_conflict, run_agent_organize, run_builtin_organize,
-    save_handoff, set_handoff_active_next, set_hook_enabled_with_bin, sync_all,
-    sync_project_markdown, sync_source, test_ai_connection, test_mcp_binary, upsert_memory,
-    write_l0, AdapterRoots, AiApiStyle, AiAuthMethod, AiConfig, AiConfigItem,
-    AiConnectionTestResult, AiModelListItem, AiProvider, AiReasoningLevel, CacheTelemetrySummary,
-    ConflictResolution, ConnectScope, CustomProjectConfig, ExternalAiImportSkipped,
-    HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome, MemoryInput, MemoryWatcher,
-    MigrationRequest, OrganizeEngine, OrganizePreferences, OrganizePreview, OrganizeProgress,
-    OrganizeRequest, OrganizeResult, OrganizeStage, OrganizeWriteMode, OverviewStats,
-    SaveHandoffRequest, SearchQuery, SessionFilter, SourceKind, TargetRoots, UninstallOptions,
-    MAGPIE_GATEWAY_IMPORT_ID,
+    preview_organize_scope, read_l0, refresh_agent_hook_binary, resolve_conflict,
+    run_agent_organize, run_builtin_organize, save_handoff, set_handoff_active_next,
+    set_hook_enabled_with_bin, sync_all, sync_changed_paths, sync_project_markdown, sync_source,
+    test_agent_mcp_connection, test_ai_connection, upsert_memory, write_l0, AdapterRoots,
+    AiApiStyle, AiAuthMethod, AiConfig, AiConfigItem, AiConnectionTestResult, AiModelListItem,
+    AiProvider, AiReasoningLevel, CacheTelemetrySummary, ConflictResolution, ConnectScope,
+    CustomProjectConfig, ExternalAiImportSkipped, HandoffDraftRequest, HomePaths, MemoryDb,
+    MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest, OrganizeEngine, OrganizePreferences,
+    OrganizePreview, OrganizeProgress, OrganizeRequest, OrganizeResult, OrganizeStage,
+    OrganizeWriteMode, OverviewStats, RegisteredSourceRecord, SaveHandoffRequest, SearchQuery,
+    SessionFilter, SourceKind, TargetRoots, UninstallOptions, MAGPIE_GATEWAY_IMPORT_ID,
 };
 
 use memory_core::{
@@ -45,7 +45,7 @@ use memory_core::{
 };
 
 use crate::demo::{ensure_demo_skill_source, fake_home_if_seeded};
-use crate::paths::{resolve_bundled_mrecall, resolve_bundled_skill_path};
+use crate::paths::{resolve_bundled_skill_path, resolve_connect_mrecall};
 use crate::state::{
     build_palette_items, filter_projects_for_tab, humanize_auto_skip_reason, is_text_turn,
     merge_projects_with_custom, organize_run_detail_summary, organize_run_summary,
@@ -90,6 +90,9 @@ pub struct MemoryRecallApp {
     pub route_pinned_target: Option<RouteCanvasTarget>,
     pub expanded_memory_ids: BTreeSet<String>,
     last_seen_cache_event_id: i64,
+    last_seen_event_id: i64,
+    pending_watch_paths: Arc<Mutex<Vec<PathBuf>>>,
+    bg_sync_in_flight: Arc<AtomicBool>,
 
     // Conversations state
     pub conv_search_query: String,
@@ -282,6 +285,10 @@ impl MemoryRecallApp {
         cx: &mut Context<Self>,
     ) -> Self {
         let fake_home = fake_home_if_seeded(&home);
+        if !is_demo_mode {
+            // Auto-heal `<home>/bin/mrecall` after app moves or upgrades.
+            let _ = resolve_connect_mrecall(&home, is_demo_mode);
+        }
         let (adapter_roots, target_roots, home_paths) = if let Some(ref fh) = fake_home {
             (
                 AdapterRoots::under_root(fh),
@@ -605,10 +612,17 @@ impl MemoryRecallApp {
                 cx.notify();
             }
         }));
+        let pending_watch_paths = Arc::new(Mutex::new(Vec::new()));
+        let bg_sync_in_flight = Arc::new(AtomicBool::new(false));
         let watcher = if initial_snapshot.config.watch_enabled
             && !initial_snapshot.config.privacy_paused
         {
-            start_watcher_safe(&adapter_roots)
+            start_watcher_safe(
+                &adapter_roots,
+                &initial_snapshot.config,
+                &initial_snapshot.registered_sources,
+                pending_watch_paths.clone(),
+            )
         } else {
             None
         };
@@ -616,12 +630,25 @@ impl MemoryRecallApp {
         let initial_global_native_open = initial_snapshot.global_prefs.is_empty()
             && !initial_snapshot.global_native_memories.is_empty();
 
-        let initial_last_cache_event_id = initial_snapshot
-            .cache_telemetry
-            .recent_events
-            .first()
-            .map(|e| e.id)
-            .unwrap_or(0);
+        let (initial_last_cache_event_id, initial_last_event_id) = MemoryDb::open_home(&home)
+            .ok()
+            .map(|db| {
+                (
+                    db.latest_cache_event_id().unwrap_or(0),
+                    db.latest_event_id().unwrap_or(0),
+                )
+            })
+            .unwrap_or_else(|| {
+                (
+                    initial_snapshot
+                        .cache_telemetry
+                        .recent_events
+                        .first()
+                        .map(|e| e.id)
+                        .unwrap_or(0),
+                    0,
+                )
+            });
 
         let initial_organize_use_builtin = match initial_snapshot.config.organize_engine {
             OrganizeEngine::BuiltinApi => true,
@@ -658,6 +685,9 @@ impl MemoryRecallApp {
             route_pinned_target: None,
             expanded_memory_ids: BTreeSet::new(),
             last_seen_cache_event_id: initial_last_cache_event_id,
+            last_seen_event_id: initial_last_event_id,
+            pending_watch_paths,
+            bg_sync_in_flight,
             conv_search_query: String::new(),
             conv_starred_only: false,
             conv_include_subagents: false,
@@ -841,7 +871,8 @@ impl MemoryRecallApp {
         }
         app.refresh_connect_preview(cx);
         app.start_auto_organize_heartbeat(cx);
-        app.start_live_cache_poller(cx);
+        app.start_live_sync_and_db_poller(cx);
+        app.sync_sessions_on_startup(cx);
         app.sync_native_memories_on_startup(cx);
         app.start_startup_update_check(cx);
         app._subscriptions.push(
@@ -1178,44 +1209,144 @@ impl MemoryRecallApp {
         .detach();
     }
 
-    fn start_live_cache_poller(&self, cx: &mut Context<Self>) {
+    fn start_live_sync_and_db_poller(&self, cx: &mut Context<Self>) {
         if self.is_demo_mode {
             return;
         }
         let home = self.home.clone();
+        let roots = self.adapter_roots.clone();
+        let queue = self.pending_watch_paths.clone();
+        let bg_flag = self.bg_sync_in_flight.clone();
         cx.spawn(async move |this, cx| {
+            let mut last_fallback_sync = Instant::now();
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(2500))
+                    .timer(Duration::from_millis(2000))
                     .await;
-                let Some(poll_needed) = this
-                    .update(cx, |app, _| {
-                        app.active_view == ActiveView::Overview && !app.snapshot.config.privacy_paused
-                    })
-                    .ok()
-                else {
-                    break;
+                let poll_state = match this.update(cx, |app, _| {
+                    if app.snapshot.config.privacy_paused {
+                        None
+                    } else {
+                        Some((
+                            app.snapshot.config.watch_enabled,
+                            app.is_syncing,
+                            app.snapshot.config.clone(),
+                        ))
+                    }
+                }) {
+                    Ok(v) => v,
+                    Err(_) => break,
                 };
-                if !poll_needed {
+                let Some((watch_enabled, is_syncing, cfg)) = poll_state else {
                     continue;
+                };
+
+                // 1) Drain debounced watcher paths or run quiet 45s fallback incremental sync.
+                if !is_syncing && !bg_flag.swap(true, Ordering::AcqRel) {
+                    let drained = drain_watch_queue(&queue);
+                    let run_fallback = drained.is_empty()
+                        && watch_enabled
+                        && last_fallback_sync.elapsed() >= Duration::from_secs(45);
+                    if !drained.is_empty() || run_fallback {
+                        if run_fallback {
+                            last_fallback_sync = Instant::now();
+                        }
+                        let this_sync = this.clone();
+                        let h_sync = home.clone();
+                        let r_sync = roots.clone();
+                        let flag_sync = bg_flag.clone();
+                        cx.spawn(async move |cx| {
+                            let res = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    let _reset = ResetBoolGuard(flag_sync);
+                                    let db = MemoryDb::open_home(&h_sync)?;
+                                    if drained.is_empty() {
+                                        sync_all(&db, &r_sync, &cfg)
+                                    } else {
+                                        sync_changed_paths(&db, &r_sync, &cfg, &drained)
+                                    }
+                                })
+                                .await;
+                            if let Ok(rep) = res {
+                                if rep.total_inserted > 0 {
+                                    let _ = this_sync.update(cx, |app, cx| {
+                                        app.reload_snapshot(cx);
+                                        app.schedule_auto_organize_check(20, cx);
+                                    });
+                                }
+                            }
+                        })
+                        .detach();
+                    } else {
+                        bg_flag.store(false, Ordering::Release);
+                    }
                 }
+
+                // 2) Poll DB watermarks across ALL views so CLI/Hook/MCP writes refresh live.
                 let h = home.clone();
                 let latest = cx
                     .background_executor()
                     .spawn(async move {
                         let db = MemoryDb::open_home(&h).ok()?;
-                        db.latest_cache_event_id().ok()
+                        Some((db.latest_cache_event_id().ok(), db.latest_event_id().ok()))
                     })
                     .await;
-                if let Some(latest_id) = latest {
+                if let Some((latest_cache_id, latest_ev_id)) = latest {
                     let _ = this.update(cx, |app, cx| {
-                        if latest_id > app.last_seen_cache_event_id {
-                            app.last_seen_cache_event_id = latest_id;
-                            if app.route_scrub_hour.is_none() {
-                                app.route_focus_event_id = None;
+                        let mut changed = false;
+                        if let Some(cid) = latest_cache_id {
+                            if cid > app.last_seen_cache_event_id {
+                                app.last_seen_cache_event_id = cid;
+                                if app.route_scrub_hour.is_none() {
+                                    app.route_focus_event_id = None;
+                                }
+                                changed = true;
                             }
+                        }
+                        if let Some(eid) = latest_ev_id {
+                            if eid > app.last_seen_event_id {
+                                app.last_seen_event_id = eid;
+                                changed = true;
+                            }
+                        }
+                        if changed {
                             app.reload_snapshot(cx);
                         }
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Quiet non-blocking incremental session sync on live startup so new transcripts appear
+    /// without manual action or overlapping watcher/fallback syncs.
+    fn sync_sessions_on_startup(&mut self, cx: &mut Context<Self>) {
+        if self.is_demo_mode || self.snapshot.config.privacy_paused {
+            return;
+        }
+        if self.bg_sync_in_flight.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let home = self.home.clone();
+        let roots = self.adapter_roots.clone();
+        let cfg = self.snapshot.config.clone();
+        let flag = self.bg_sync_in_flight.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let _reset = ResetBoolGuard(flag);
+                    let db = MemoryDb::open_home(&home)?;
+                    sync_all(&db, &roots, &cfg)
+                })
+                .await;
+            if let Ok(rep) = res {
+                if rep.total_inserted > 0 {
+                    let _ = this.update(cx, |app, cx| {
+                        app.reload_snapshot(cx);
+                        app.schedule_auto_organize_check(20, cx);
                     });
                 }
             }
@@ -2470,7 +2601,7 @@ impl MemoryRecallApp {
             .filter(|s| !s.is_empty())
             .or_else(|| Some(".".into()));
 
-        let mrecall_bin = resolve_bundled_mrecall();
+        let mrecall_bin = resolve_connect_mrecall(&self.home, self.is_demo_mode);
         cx.spawn(async move |this, cx| {
             let preview = cx
                 .background_executor()
@@ -2510,21 +2641,47 @@ impl MemoryRecallApp {
         self.connect_applying = true;
         cx.notify();
         let backups = self.home.backups_dir();
+        let hp = self.home_paths.clone();
+        let mrecall_bin = resolve_connect_mrecall(&self.home, self.is_demo_mode);
+        let has_hook = self
+            .snapshot
+            .connect_agents
+            .iter()
+            .any(|a| a.agent == agent && a.hook_supported && a.hook_enabled);
+        let agent_bg = agent.clone();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { apply_mcp_patch(&backups, &preview) })
+                .spawn(async move {
+                    let applied = apply_mcp_patch(&backups, &preview)?;
+                    let hook_err = if has_hook {
+                        refresh_agent_hook_binary(&hp, &backups, &agent_bg, &mrecall_bin)
+                            .err()
+                            .map(|e| e.to_string())
+                    } else {
+                        None
+                    };
+                    Ok::<_, memory_core::MemoryError>((applied, hook_err))
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.connect_applying = false;
                 match res {
-                    Ok(r) => {
-                        let msg = if r.backup_path.is_some() {
-                            t!("app.mcp_written_backup")
+                    Ok((r, hook_err)) => {
+                        if let Some(err) = hook_err {
+                            app.show_toast_tone(
+                                t!("app.repair_hook_warn", err = err),
+                                ToastTone::Warn,
+                                cx,
+                            );
                         } else {
-                            t!("app.mcp_written")
-                        };
-                        app.show_toast_tone(msg, ToastTone::Ok, cx);
+                            let msg = if r.backup_path.is_some() {
+                                t!("app.mcp_written_backup")
+                            } else {
+                                t!("app.mcp_written")
+                            };
+                            app.show_toast_tone(msg, ToastTone::Ok, cx);
+                        }
                         app.reload_snapshot(cx);
                         app.refresh_connect_preview(cx);
                         app.refresh_uninstall_plan(cx);
@@ -2543,17 +2700,106 @@ impl MemoryRecallApp {
         }
         self.connect_pinging = true;
         cx.notify();
-        let mrecall_bin = resolve_bundled_mrecall();
+        let hp = self.home_paths.clone();
+        let agent = self.connect_agent_id.clone();
+        let mrecall_bin = resolve_connect_mrecall(&self.home, self.is_demo_mode);
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { test_mcp_binary(&mrecall_bin, Duration::from_secs(3)) })
+                .spawn(async move {
+                    test_agent_mcp_connection(&hp, &agent, &mrecall_bin, Duration::from_secs(3))
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.connect_pinging = false;
                 match res {
                     Ok(p) => app.connect_ping = Some(p),
                     Err(e) => app.show_toast_tone(t!("app.ping_failed", err = e), ToastTone::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn repair_agent_connection(&mut self, agent: String, cx: &mut Context<Self>) {
+        if self.connect_applying {
+            return;
+        }
+        let Some(status) = self
+            .snapshot
+            .connect_agents
+            .iter()
+            .find(|a| a.agent == agent)
+            .cloned()
+        else {
+            return;
+        };
+        let scope = if status.configured_scope.as_deref() == Some("project_scoped") {
+            ConnectScope::ProjectScoped
+        } else {
+            ConnectScope::FullArchive
+        };
+        let project_dir = self
+            .snapshot
+            .projects
+            .iter()
+            .find(|p| p.project == self.active_project)
+            .map(|p| p.project_path.clone())
+            .filter(|s| !s.is_empty())
+            .or_else(|| Some(".".into()));
+        let hp = self.home_paths.clone();
+        let backups = self.home.backups_dir();
+        let mrecall_bin = resolve_connect_mrecall(&self.home, self.is_demo_mode);
+        let repair_mcp = status.mcp_supported && (status.mcp_configured || !status.mcp_binary_valid);
+        let repair_hook = status.hook_supported && status.hook_enabled;
+        let agent_bg = agent.clone();
+
+        self.connect_applying = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    if repair_mcp {
+                        let preview = preview_mcp_patch(
+                            &hp,
+                            &agent_bg,
+                            scope,
+                            project_dir.as_deref(),
+                            &mrecall_bin,
+                        )?;
+                        apply_mcp_patch(&backups, &preview)?;
+                    }
+                    if repair_hook {
+                        refresh_agent_hook_binary(&hp, &backups, &agent_bg, &mrecall_bin)?;
+                    }
+                    Ok::<(), memory_core::MemoryError>(())
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.connect_applying = false;
+                match res {
+                    Ok(()) => {
+                        app.show_toast_tone(
+                            t!(
+                                "app.repair_done",
+                                agent = crate::theme::agent_short_name(&agent)
+                            ),
+                            ToastTone::Ok,
+                            cx,
+                        );
+                        app.reload_snapshot(cx);
+                        app.refresh_connect_preview(cx);
+                        app.refresh_uninstall_plan(cx);
+                    }
+                    Err(e) => {
+                        app.show_toast_tone(
+                            t!("app.repair_failed", err = e),
+                            ToastTone::Error,
+                            cx,
+                        );
+                    }
                 }
                 cx.notify();
             });
@@ -2586,7 +2832,7 @@ impl MemoryRecallApp {
     pub fn toggle_agent_hook(&mut self, agent: String, enabled: bool, cx: &mut Context<Self>) {
         let hp = self.home_paths.clone();
         let backups = self.home.backups_dir();
-        let mrecall_bin = resolve_bundled_mrecall();
+        let mrecall_bin = resolve_connect_mrecall(&self.home, self.is_demo_mode);
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -2809,6 +3055,19 @@ impl MemoryRecallApp {
         .detach();
     }
 
+    fn refresh_watcher(&mut self) {
+        self._watcher = if self.snapshot.config.watch_enabled && !self.snapshot.config.privacy_paused {
+            start_watcher_safe(
+                &self.adapter_roots,
+                &self.snapshot.config,
+                &self.snapshot.registered_sources,
+                self.pending_watch_paths.clone(),
+            )
+        } else {
+            None
+        };
+    }
+
     pub fn set_watch_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         let mut cfg = self.snapshot.config.clone();
         cfg.watch_enabled = enabled;
@@ -2816,12 +3075,8 @@ impl MemoryRecallApp {
             self.show_toast_tone(t!("app.save_config_failed", err = e), ToastTone::Error, cx);
             return;
         }
-        self._watcher = if enabled && !cfg.privacy_paused {
-            start_watcher_safe(&self.adapter_roots)
-        } else {
-            None
-        };
         self.snapshot.config = cfg;
+        self.refresh_watcher();
         self.refresh_uninstall_plan(cx);
         self.show_toast(
             if enabled {
@@ -2841,12 +3096,8 @@ impl MemoryRecallApp {
             self.show_toast_tone(t!("app.save_config_failed", err = e), ToastTone::Error, cx);
             return;
         }
-        self._watcher = if !paused && cfg.watch_enabled {
-            start_watcher_safe(&self.adapter_roots)
-        } else {
-            None
-        };
         self.snapshot.config = cfg;
+        self.refresh_watcher();
         self.show_toast_tone(
             if paused {
                 t!("app.privacy_paused_on")
@@ -2882,11 +3133,17 @@ impl MemoryRecallApp {
                     let db = MemoryDb::open_home(&home)?;
                     let path = PathBuf::from(&path_str);
                     db.register_source(&label, &path_str, "jsonl")?;
-                    import_generic_file(&db, &path, &label)
+                    let (inserted, ignored) = import_generic_file(&db, &path, &label)?;
+                    let sources = db.list_registered_sources().ok();
+                    Ok::<_, memory_core::MemoryError>((inserted, ignored, sources))
                 })
                 .await;
             let _ = this.update(cx, |app, cx| match res {
-                Ok((inserted, _ignored)) => {
+                Ok((inserted, _ignored, sources)) => {
+                    if let Some(s) = sources {
+                        app.snapshot.registered_sources = s;
+                    }
+                    app.refresh_watcher();
                     app.show_toast_tone(
                         t!("app.custom_src_imported", count = inserted),
                         ToastTone::Ok,
@@ -2907,11 +3164,16 @@ impl MemoryRecallApp {
                 .background_executor()
                 .spawn(async move {
                     let db = MemoryDb::open_home(&home)?;
-                    db.remove_registered_source(&id)
+                    db.remove_registered_source(&id)?;
+                    Ok::<_, memory_core::MemoryError>(db.list_registered_sources().ok())
                 })
                 .await;
             let _ = this.update(cx, |app, cx| match res {
-                Ok(_) => {
+                Ok(sources) => {
+                    if let Some(s) = sources {
+                        app.snapshot.registered_sources = s;
+                    }
+                    app.refresh_watcher();
                     app.show_toast(t!("app.custom_src_removed"), cx);
                     app.reload_snapshot(cx);
                 }
@@ -5401,12 +5663,88 @@ impl Render for MemoryRecallApp {
     }
 }
 
-fn start_watcher_safe(roots: &AdapterRoots) -> Option<MemoryWatcher> {
-    let dirs = roots.watch_dirs();
+struct ResetBoolGuard(Arc<AtomicBool>);
+
+impl Drop for ResetBoolGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn push_registered_watch_dir(raw_path: &str, seen: &mut BTreeSet<PathBuf>, out: &mut Vec<PathBuf>) {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let p = PathBuf::from(trimmed);
+    let dir = if p.is_file() {
+        p.parent().map(std::path::Path::to_path_buf)
+    } else {
+        Some(p)
+    };
+    if let Some(d) = dir {
+        if !d.as_os_str().is_empty() && seen.insert(d.clone()) {
+            out.push(d);
+        }
+    }
+}
+
+fn collect_watch_dirs(
+    roots: &AdapterRoots,
+    config: &memory_core::AppConfig,
+    db_sources: &[RegisteredSourceRecord],
+) -> Vec<PathBuf> {
+    let mut seen = BTreeSet::new();
+    let mut dirs = Vec::new();
+    for d in roots.watch_dirs() {
+        if seen.insert(d.clone()) {
+            dirs.push(d);
+        }
+    }
+    for s in db_sources {
+        if s.enabled {
+            push_registered_watch_dir(&s.path, &mut seen, &mut dirs);
+        }
+    }
+    for s in &config.registered_sources {
+        if s.enabled {
+            push_registered_watch_dir(&s.path, &mut seen, &mut dirs);
+        }
+    }
+    dirs
+}
+
+fn drain_watch_queue(queue: &Arc<Mutex<Vec<PathBuf>>>) -> Vec<PathBuf> {
+    let Ok(mut guard) = queue.lock() else {
+        return Vec::new();
+    };
+    if guard.is_empty() {
+        return Vec::new();
+    }
+    let mut seen = BTreeSet::new();
+    guard.drain(..).filter(|p| seen.insert(p.clone())).collect()
+}
+
+fn start_watcher_safe(
+    roots: &AdapterRoots,
+    config: &memory_core::AppConfig,
+    db_sources: &[RegisteredSourceRecord],
+    queue: Arc<Mutex<Vec<PathBuf>>>,
+) -> Option<MemoryWatcher> {
+    let dirs = collect_watch_dirs(roots, config, db_sources);
     if dirs.is_empty() {
         return None;
     }
-    MemoryWatcher::start(dirs, Duration::from_millis(800), |_| {}).ok()
+    MemoryWatcher::start(dirs, Duration::from_millis(800), move |paths| {
+        if let Ok(mut q) = queue.lock() {
+            q.extend(paths);
+            if q.len() > 4096 {
+                let overflow = q.len() - 4096;
+                q.drain(..overflow);
+            }
+        }
+    })
+    .ok()
 }
 
 fn load_snapshot_blocking(

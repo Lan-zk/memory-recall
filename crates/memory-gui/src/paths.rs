@@ -31,6 +31,22 @@ pub fn resolve_bundled_mrecall() -> String {
     resolve_mrecall_from_exe_dir(current_exe_dir().as_deref(), cfg!(windows))
 }
 
+/// Resolve the `mrecall` path written into agent MCP / Hook configs.
+/// In live mode, promotes a bundled sibling binary to `<home>/bin/mrecall` (or `.exe`)
+/// so moving or upgrading the desktop app never breaks existing agent configs.
+pub fn resolve_connect_mrecall(home: &memory_core::MemoryHome, is_demo_mode: bool) -> String {
+    let bundled = resolve_bundled_mrecall();
+    if !is_demo_mode {
+        let bundled_path = Path::new(&bundled);
+        if bundled_path.is_file() {
+            if let Ok(stable) = memory_core::ensure_stable_mrecall_link(home, bundled_path) {
+                return stable.to_string_lossy().into_owned();
+            }
+        }
+    }
+    bundled
+}
+
 /// Ordered candidate locations for `skills/memory-recall/SKILL.md`:
 /// 1. macOS `.app`: `<exe_dir>/../Resources/skills/memory-recall/SKILL.md`
 /// 2. Windows install dir: `<exe_dir>/skills/memory-recall/SKILL.md`
@@ -138,5 +154,14 @@ mod tests {
             resolve_skill_path_from(Some(&mac_exe_dir), Some(&cwd)).as_deref(),
             Some(mac_skill.as_path())
         );
+    }
+
+    #[test]
+    fn resolve_connect_mrecall_handles_demo_mode_without_panic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = memory_core::MemoryHome::from_path(tmp.path());
+        let demo_path = resolve_connect_mrecall(&home, true);
+        assert_eq!(demo_path, resolve_bundled_mrecall());
+        assert!(!tmp.path().join("bin").exists());
     }
 }

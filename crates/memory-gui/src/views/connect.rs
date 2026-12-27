@@ -15,6 +15,7 @@ use gpui_kit::*;
 use memory_core::ConnectScope;
 
 use crate::app::MemoryRecallApp;
+use crate::state::{agent_has_broken_wiring, is_agent_wired};
 use crate::theme::{
     action_btn, card_surface, empty_state_card, icon_action_btn, notice_banner, pal, pill,
     pill_with_icon, spinner_action_btn, status_dot, BtnKind, PillTone, FONT_CAPTION,
@@ -38,7 +39,7 @@ pub fn render_connect_view(
         .snapshot
         .connect_agents
         .iter()
-        .filter(|a| a.detected && a.mcp_configured)
+        .filter(|a| is_agent_wired(a))
         .count();
     let all_connected = detected > 0 && connected == detected;
 
@@ -125,9 +126,18 @@ pub fn render_connect_view(
         let aid = ag.agent.clone();
         let active = app.connect_agent_id == ag.agent;
         let is_capture_only = !ag.mcp_supported && !ag.hook_supported;
+        let broken = agent_has_broken_wiring(ag);
+        let wired_ok = is_agent_wired(ag);
+        let mcp_ok = ag.mcp_configured && ag.mcp_binary_valid;
+        let hook_ok = ag.hook_supported
+            && ag.hook_enabled
+            && ag.hook_binary_valid
+            && ag.hook_prereq_warning.is_none();
         let dot_color = if !ag.detected {
             pal().dot_idle
-        } else if ag.mcp_configured || (ag.hook_supported && ag.hook_enabled) {
+        } else if broken {
+            pal().ochre
+        } else if wired_ok {
             pal().ok_dot
         } else if is_capture_only {
             pal().teal
@@ -137,17 +147,19 @@ pub fn render_connect_view(
 
         let summary = if !ag.detected {
             t!("connect.not_installed").into_owned()
+        } else if broken {
+            t!("connect.status_broken").into_owned()
         } else if is_capture_only {
             t!("connect.local_capture_only").into_owned()
         } else {
             let mut caps = Vec::new();
-            if ag.mcp_configured {
+            if mcp_ok {
                 caps.push("MCP".to_string());
             }
             if ag.skill_installed {
                 caps.push("Skill".to_string());
             }
-            if ag.hook_enabled {
+            if hook_ok {
                 caps.push(if ag.agent == "trae_cn" {
                     t!("connect.capture_hook_short").into_owned()
                 } else {
@@ -336,14 +348,72 @@ fn render_connect_detail(
     let aid_apply = agent_id.clone();
     let aid_skill = agent_id.clone();
     let aid_hook = agent_id.clone();
+    let aid_repair = agent_id.clone();
     let copy_cfg = manual_text.clone();
     let mcp_supported = ag.mcp_supported;
     let mcp_connected = ag.mcp_configured;
+    let mcp_healthy = ag.mcp_configured && ag.mcp_binary_valid;
     let skill_supported = ag.skill_supported;
     let skill_installed = ag.skill_installed;
     let hook_supported = ag.hook_supported;
     let hook_enabled = ag.hook_enabled;
+    let hook_healthy =
+        ag.hook_enabled && ag.hook_binary_valid && ag.hook_prereq_warning.is_none();
+    let broken = agent_has_broken_wiring(ag);
+    let wired_ok = is_agent_wired(ag);
     let is_trae = ag.agent == "trae_cn";
+
+    let repair_banner = if broken {
+        let mut issues = Vec::new();
+        if ag.mcp_configured && !ag.mcp_binary_valid {
+            issues.push(
+                t!(
+                    "connect.warn_mcp_missing",
+                    path = ag.mcp_binary_path.as_deref().unwrap_or("mrecall")
+                )
+                .into_owned(),
+            );
+        }
+        if ag.hook_enabled && !ag.hook_binary_valid {
+            issues.push(
+                t!(
+                    "connect.warn_hook_missing",
+                    path = ag.hook_binary_path.as_deref().unwrap_or("mrecall")
+                )
+                .into_owned(),
+            );
+        }
+        if let Some(ref warn) = ag.hook_prereq_warning {
+            if warn == "codex_hooks_feature_disabled" {
+                issues.push(t!("connect.warn_codex_hooks_disabled").into_owned());
+            } else {
+                issues.push(warn.clone());
+            }
+        }
+        let msg = issues.join(" · ");
+        Some(
+            notice_banner(IconName::TriangleAlert, PillTone::Ochre, msg)
+                .items_center()
+                .child(spinner_action_btn(
+                    "btn-cn-repair",
+                    if app.connect_applying {
+                        t!("connect.repairing").into_owned()
+                    } else {
+                        t!("connect.repair_btn").into_owned()
+                    },
+                    BtnKind::Ochre,
+                    Some(IconName::RefreshCw),
+                    true,
+                    app.connect_applying,
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.repair_agent_connection(aid_repair.clone(), cx);
+                    }),
+                )),
+        )
+    } else {
+        None
+    };
 
     let ping_ok_pill = app.connect_ping.as_ref().filter(|p| p.ok).map(|p| {
         pill_with_icon(
@@ -353,14 +423,18 @@ fn render_connect_detail(
         )
     });
 
-    let status_label = if mcp_supported {
-        if mcp_connected {
+    let status_label = if broken {
+        t!("connect.status_broken")
+    } else if mcp_supported {
+        if mcp_healthy {
             t!("connect.status_connected")
+        } else if wired_ok {
+            t!("connect.status_partial")
         } else {
             t!("connect.status_pending")
         }
     } else if is_trae {
-        if hook_enabled {
+        if hook_healthy {
             t!("connect.status_hook_active")
         } else {
             t!("connect.status_hook_pending")
@@ -369,10 +443,16 @@ fn render_connect_detail(
         t!("connect.local_capture_only")
     }
     .into_owned();
-    let status_dot_col = if mcp_supported {
-        if mcp_connected { pal().ok_dot } else { pal().star_gold }
+    let status_dot_col = if broken {
+        pal().ochre
+    } else if mcp_supported {
+        if mcp_healthy || wired_ok {
+            pal().ok_dot
+        } else {
+            pal().star_gold
+        }
     } else if is_trae {
-        if hook_enabled { pal().ok_dot } else { pal().star_gold }
+        if hook_healthy { pal().ok_dot } else { pal().star_gold }
     } else {
         pal().teal
     };
@@ -407,7 +487,9 @@ fn render_connect_detail(
                                 .gap(px(SPACE_INLINE))
                                 .text_size(px(FONT_CAPTION))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(if mcp_connected || (is_trae && hook_enabled) {
+                                .text_color(rgb(if broken {
+                                    pal().ochre
+                                } else if !broken && wired_ok {
                                     pal().ok
                                 } else {
                                     pal().ink_muted
@@ -585,7 +667,9 @@ fn render_connect_detail(
                                 .child(
                                     div()
                                         .text_size(px(FONT_CAPTION))
-                                        .text_color(rgb(if mcp_supported && mcp_connected {
+                                        .text_color(rgb(if mcp_supported && mcp_connected && !ag.mcp_binary_valid {
+                                            pal().ochre
+                                        } else if mcp_supported && mcp_healthy {
                                             pal().ok
                                         } else {
                                             pal().ink_muted
@@ -596,7 +680,9 @@ fn render_connect_detail(
                                             } else {
                                                 t!("connect.mcp_capture_note").into_owned()
                                             }
-                                        } else if mcp_connected {
+                                        } else if mcp_connected && !ag.mcp_binary_valid {
+                                            t!("connect.status_broken").into_owned()
+                                        } else if mcp_healthy {
                                             t!("connect.mcp_written").into_owned()
                                         } else {
                                             t!("connect.mcp_unconfigured").into_owned()
@@ -780,6 +866,7 @@ fn render_connect_detail(
         .gap(px(SPACE_SECTION))
         .overflow_y_scrollbar()
         .child(top_bar)
+        .when_some(repair_banner, |el, b| el.child(b))
         .child(matrix_card)
         .child(
             h_flex()

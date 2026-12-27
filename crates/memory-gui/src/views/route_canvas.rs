@@ -1590,6 +1590,7 @@ fn normalize_agent_id(agent: &str) -> &str {
         "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => "qwen_work",
         "trae_cn" | "trae-cn" | "trae" | "traecn" => "trae_cn",
         "grok_bot" | "grok-bot" | "grokbot" => "grok_bot",
+        s if s == "builtin" || s.starts_with("builtin:") => "builtin",
         _ => "",
     }
 }
@@ -1611,6 +1612,7 @@ fn short_agent_terminal_label(agent: &str) -> String {
         "qwen_work" => t!("agent.qwen_work").into_owned(),
         "trae_cn" => "Trae".to_string(),
         "grok_bot" => "Grok".to_string(),
+        "builtin" => t!("agent.builtin_ai_short").into_owned(),
         _ => "Agent".to_string(),
     }
 }
@@ -3468,6 +3470,8 @@ mod tests {
         assert!(hub_ripple_progress(0.40).is_none());
         assert!((hub_ripple_progress(0.64).unwrap() - 0.5).abs() < 1e-6);
         assert_eq!(normalize_agent_id("agy"), "antigravity");
+        assert_eq!(normalize_agent_id("builtin:openai"), "builtin");
+        assert_eq!(normalize_agent_id("builtin"), "builtin");
 
         let c = CubicCurve {
             p0: (0.0, 0.0),

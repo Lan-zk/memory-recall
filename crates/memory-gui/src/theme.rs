@@ -828,6 +828,7 @@ pub fn agent_short_name(agent: &str) -> String {
         "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => t!("agent.qwen_work").into_owned(),
         "trae_cn" | "trae-cn" | "trae" | "traecn" => "Trae CN".to_string(),
         "grok_bot" | "grok-bot" | "grokbot" => "Grok Bot".to_string(),
+        s if s == "builtin" || s.starts_with("builtin:") => t!("agent.builtin_ai").into_owned(),
         "generic" => t!("agent.generic").into_owned(),
         "manual" => t!("agent.manual").into_owned(),
         _ => t!("agent.other").into_owned(),
@@ -853,6 +854,9 @@ pub fn agent_chip_colors(agent: &str) -> (u32, u32, u32) {
             "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => (0x271e36, 0xc4abe0, 0x523e73),
             "trae_cn" | "trae-cn" | "trae" | "traecn" => (0x30181d, 0xe09aa4, 0x6b2c37),
             "grok_bot" | "grok-bot" | "grokbot" => (0x1e242c, 0xd8dee7, 0x3e4754),
+            s if s == "builtin" || s.starts_with("builtin:") => {
+                (p.indigo_soft, p.indigo_meta, p.indigo_border)
+            }
             _ => (p.bg_well, p.ink_2, p.border_soft),
         }
     } else {
@@ -872,6 +876,9 @@ pub fn agent_chip_colors(agent: &str) -> (u32, u32, u32) {
             "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => (0xf3e8ff, 0x6b21a8, 0xd8b4fe),
             "trae_cn" | "trae-cn" | "trae" | "traecn" => (0xffe4e6, 0xbe123c, 0xfda4af),
             "grok_bot" | "grok-bot" | "grokbot" => (0xf1f5f9, 0x334155, 0xcbd5e1),
+            s if s == "builtin" || s.starts_with("builtin:") => {
+                (p.indigo_soft, p.indigo_active, p.indigo_border)
+            }
             _ => (p.bg_well, p.ink_2, p.border_soft),
         }
     }
@@ -894,6 +901,9 @@ pub fn agent_compact_name(agent: &str) -> String {
         "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => t!("agent.qwen_compact").into_owned(),
         "trae_cn" | "trae-cn" | "trae" | "traecn" => "Trae".to_string(),
         "grok_bot" | "grok-bot" | "grokbot" => "Grok".to_string(),
+        s if s == "builtin" || s.starts_with("builtin:") => {
+            t!("agent.builtin_ai_short").into_owned()
+        }
         _ => agent_short_name(agent),
     }
 }
@@ -916,6 +926,7 @@ pub fn agent_dot_color(agent: &str) -> u32 {
             "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => 0xab8ecc,
             "trae_cn" | "trae-cn" | "trae" | "traecn" => 0xd97785,
             "grok_bot" | "grok-bot" | "grokbot" => 0xbcc6d4,
+            s if s == "builtin" || s.starts_with("builtin:") => 0x5891cc,
             _ => pal().dot_idle,
         }
     } else {
@@ -935,6 +946,7 @@ pub fn agent_dot_color(agent: &str) -> u32 {
             "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => 0x9333ea,
             "trae_cn" | "trae-cn" | "trae" | "traecn" => 0xe11d48,
             "grok_bot" | "grok-bot" | "grokbot" => 0x475569,
+            s if s == "builtin" || s.starts_with("builtin:") => 0x2563a8,
             _ => pal().dot_idle,
         }
     }

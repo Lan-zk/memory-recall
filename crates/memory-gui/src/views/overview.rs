@@ -19,8 +19,9 @@ use memory_core::{AutoOrganizeMode, MemoryRecord, TierHitStats};
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    count_wired_agents, format_relative_age, hit_rate_pct, organize_run_can_rollback,
-    organize_run_summary, overall_cache_readiness, ActiveView, OverviewStatsWindow, ProjectTab,
+    agent_has_broken_wiring, count_wired_agents, format_relative_age, hit_rate_pct,
+    is_agent_wired, organize_run_can_rollback, organize_run_summary, overall_cache_readiness,
+    ActiveView, OverviewStatsWindow, ProjectTab,
 };
 use crate::theme::{
     action_btn, agent_short_name, card_surface, pal, pill, spinner_action_btn, status_dot,
@@ -53,6 +54,7 @@ struct DailyRow {
     day: SharedString,
     calls: f64,
     hits: f64,
+    writes: f64,
 }
 
 #[derive(Clone)]
@@ -116,6 +118,12 @@ pub fn render_overview_view(
         PillTone::Ochre
     };
     let (wired_cnt, detected_cnt) = count_wired_agents(&app.snapshot.connect_agents);
+    let broken_cnt = app
+        .snapshot
+        .connect_agents
+        .iter()
+        .filter(|a| agent_has_broken_wiring(a))
+        .count();
 
     let primary_cta = if !has_connected {
         action_btn(
@@ -233,7 +241,7 @@ pub fn render_overview_view(
         app.snapshot.cache_telemetry.total_writes_all
     };
     let trend_card = render_trend_area_card(app, is_7d);
-    let agent_bar_card = render_agent_bar_card(app, is_7d, wired_cnt, total_writes);
+    let agent_bar_card = render_agent_bar_card(app, is_7d, wired_cnt, total_writes, broken_cnt);
     let tier_donut_card = render_tier_donut_card(
         app,
         is_7d,
@@ -241,6 +249,7 @@ pub fn render_overview_view(
         active_l1_all.len(),
         wired_cnt,
         total_writes,
+        broken_cnt,
     );
     let sankey_card = render_flow_sankey_card(
         app,
@@ -248,6 +257,7 @@ pub fn render_overview_view(
         active_l1_all.len(),
         wired_cnt,
         total_writes,
+        broken_cnt,
     );
 
     let charts_row_1 = if compact {
@@ -346,9 +356,12 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
             day: SharedString::from(p.day.clone()),
             calls: p.calls as f64,
             hits: p.hits as f64,
+            writes: p.writes as f64,
         })
         .collect();
-    let max_val = rows.iter().fold(0.0_f64, |acc, r| acc.max(r.calls).max(r.hits));
+    let max_val = rows
+        .iter()
+        .fold(0.0_f64, |acc, r| acc.max(r.calls).max(r.hits).max(r.writes));
 
     let mut chart = AreaChart::new(rows)
         .id("ov-trend-area")
@@ -363,7 +376,18 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
         .stroke(Hsla::from(rgb(pal().teal)))
         .fill(rgba(pal().area_fill_2_rgba))
         .name(t!("overview.trend_hits_name").into_owned())
-        .natural()
+        .natural();
+
+    if total_writes > 0 {
+        chart = chart
+            .y(|d: &DailyRow| d.writes)
+            .stroke(Hsla::from(rgb(pal().ochre)))
+            .fill(rgba((pal().ochre << 8) | 0x22))
+            .name(t!("overview.trend_writes_name").into_owned())
+            .natural();
+    }
+
+    chart = chart
         .x_axis(true)
         .y_axis(true)
         .y_tick_count(4)
@@ -422,7 +446,7 @@ fn render_trend_area_card(app: &MemoryRecallApp, is_7d: bool) -> impl IntoElemen
                                     t!("overview.trend_hits_stat_zero").into_owned()
                                 }),
                         )
-                        .children((total_calls == 0 && total_writes > 0).then(|| {
+                        .children((total_writes > 0).then(|| {
                             h_flex()
                                 .items_center()
                                 .gap(px(SPACE_INLINE))
@@ -439,6 +463,7 @@ fn render_agent_bar_card(
     is_7d: bool,
     wired_cnt: usize,
     total_writes: i64,
+    broken_cnt: usize,
 ) -> impl IntoElement {
     let palette = pal().bar_palette;
     let bars: Vec<AgentBarRow> = app
@@ -473,7 +498,9 @@ fn render_agent_bar_card(
         .collect();
 
     let body: AnyElement = if bars.is_empty() {
-        let empty_msg = if wired_cnt > 0 && total_writes > 0 {
+        let empty_msg = if broken_cnt > 0 {
+            t!("overview.empty_broken_wiring", count = broken_cnt).into_owned()
+        } else if wired_cnt > 0 && total_writes > 0 {
             t!("overview.empty_with_writes", wired = wired_cnt, writes = total_writes).into_owned()
         } else if wired_cnt > 0 {
             t!("overview.empty_connected", wired = wired_cnt).into_owned()
@@ -565,6 +592,7 @@ fn render_tier_donut_card(
     l1_cnt: usize,
     wired_cnt: usize,
     total_writes: i64,
+    broken_cnt: usize,
 ) -> impl IntoElement {
     let find = |k: &str| -> Option<&TierHitStats> {
         app.snapshot.cache_telemetry.tiers.iter().find(|t| t.tier == k)
@@ -613,7 +641,9 @@ fn render_tier_donut_card(
     ];
 
     let body: AnyElement = if total_hits <= 0 {
-        let empty_msg = if wired_cnt > 0 && total_writes > 0 {
+        let empty_msg = if broken_cnt > 0 {
+            t!("overview.empty_broken_wiring", count = broken_cnt).into_owned()
+        } else if wired_cnt > 0 && total_writes > 0 {
             t!("overview.empty_with_writes", wired = wired_cnt, writes = total_writes).into_owned()
         } else if wired_cnt > 0 {
             t!("overview.empty_connected", wired = wired_cnt).into_owned()
@@ -759,10 +789,13 @@ fn render_flow_sankey_card(
     l1_cnt: usize,
     wired_cnt: usize,
     total_writes: i64,
+    broken_cnt: usize,
 ) -> impl IntoElement {
     let flows = &app.snapshot.cache_telemetry.tier_agent_flows;
     let body: AnyElement = if flows.is_empty() {
-        let empty_msg = if wired_cnt > 0 && total_writes > 0 {
+        let empty_msg = if broken_cnt > 0 {
+            t!("overview.empty_broken_wiring", count = broken_cnt).into_owned()
+        } else if wired_cnt > 0 && total_writes > 0 {
             t!("overview.empty_with_writes", wired = wired_cnt, writes = total_writes).into_owned()
         } else if wired_cnt > 0 {
             t!("overview.empty_connected", wired = wired_cnt).into_owned()
@@ -925,8 +958,11 @@ fn render_compact_agent_matrix(
         let mcp = st.map(|s| s.mcp_configured).unwrap_or(false);
         let hook = st.map(|s| s.hook_enabled).unwrap_or(false);
         let skill = st.map(|s| s.skill_installed).unwrap_or(false);
-        let wired = detected && (mcp || hook || skill);
-        let dot_col = if wired {
+        let broken = st.is_some_and(agent_has_broken_wiring);
+        let wired = st.is_some_and(is_agent_wired);
+        let dot_col = if broken {
+            pal().ochre
+        } else if wired {
             pal().ok_dot
         } else if capture_only {
             pal().teal
@@ -937,6 +973,12 @@ fn render_compact_agent_matrix(
         };
 
         let mut tags = h_flex().flex_1().min_w_0().items_center().gap(px(4.)).flex_wrap();
+        if broken {
+            tags = tags.child(pill(
+                t!("overview.matrix_needs_repair").into_owned(),
+                PillTone::Ochre,
+            ));
+        }
         if hook {
             tags = tags.child(pill(
                 if *agent_id == "trae_cn" {
@@ -944,18 +986,29 @@ fn render_compact_agent_matrix(
                 } else {
                     t!("overview.matrix_l0_inject").into_owned()
                 },
-                PillTone::Teal,
+                if broken && st.is_some_and(|s| !s.hook_binary_valid || s.hook_prereq_warning.is_some()) {
+                    PillTone::Ochre
+                } else {
+                    PillTone::Teal
+                },
             ));
         }
         if mcp {
-            tags = tags.child(pill("MCP", PillTone::Ok));
+            tags = tags.child(pill(
+                "MCP",
+                if broken && st.is_some_and(|s| !s.mcp_binary_valid) {
+                    PillTone::Ochre
+                } else {
+                    PillTone::Ok
+                },
+            ));
         }
         if skill {
             tags = tags.child(pill("Skill", PillTone::Neutral));
         }
         if capture_only {
             tags = tags.child(pill(t!("overview.matrix_capture_only").into_owned(), PillTone::Neutral));
-        } else if !wired && detected {
+        } else if !wired && !broken && detected {
             tags = tags.child(
                 div()
                     .text_size(px(FONT_CAPTION))
@@ -971,7 +1024,21 @@ fn render_compact_agent_matrix(
             );
         }
 
-        let trailing: AnyElement = if wired {
+        let trailing: AnyElement = if broken {
+            let target = (*agent_id).to_string();
+            action_btn(
+                SharedString::from(format!("ov-m-repair-{agent_id}")),
+                t!("overview.matrix_repair_btn").into_owned(),
+                BtnKind::Ghost,
+                None,
+                true,
+                app.connect_applying,
+                cx.listener(move |this, _, _, cx| {
+                    this.repair_agent_connection(target.clone(), cx);
+                }),
+            )
+            .into_any_element()
+        } else if wired {
             div()
                 .text_size(px(FONT_CAPTION))
                 .text_color(rgb(pal().ink_muted))

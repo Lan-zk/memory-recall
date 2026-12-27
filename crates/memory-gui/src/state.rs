@@ -1242,13 +1242,25 @@ pub fn cache_channel_label(channel: &str) -> &'static str {
     match channel.to_ascii_lowercase().as_str() {
         "hook" => "Hook",
         "mcp" => "MCP",
+        "builtin-api" => "API",
         _ => "CLI",
     }
 }
 
-/// Returns true when a detected agent has at least one active integration channel (MCP / Hook / Skill).
+/// Returns true when a detected agent's existing wiring points to a missing binary or lacks a prerequisite.
+pub fn agent_has_broken_wiring(a: &AgentConnectStatus) -> bool {
+    a.detected
+        && ((a.mcp_configured && !a.mcp_binary_valid)
+            || (a.hook_enabled && !a.hook_binary_valid)
+            || a.hook_prereq_warning.is_some())
+}
+
+/// Returns true when a detected agent has at least one healthy integration channel (MCP / Hook / Skill).
 pub fn is_agent_wired(a: &AgentConnectStatus) -> bool {
-    a.detected && (a.mcp_configured || a.hook_enabled || a.skill_installed)
+    a.detected
+        && ((a.mcp_configured && a.mcp_binary_valid)
+            || (a.hook_enabled && a.hook_binary_valid && a.hook_prereq_warning.is_none())
+            || a.skill_installed)
 }
 
 /// Returns `(wired_count, connectable_detected_count)` with a single unified definition across Sidebar, Overview, and Tray.
@@ -1732,9 +1744,14 @@ mod tests {
             mcp_supported: true,
             mcp_configured: true,
             configured_scope: None,
+            mcp_binary_path: None,
+            mcp_binary_valid: true,
             skill_supported: true,
             hook_supported: true,
             hook_enabled: true,
+            hook_binary_path: None,
+            hook_binary_valid: true,
+            hook_prereq_warning: None,
             prompt_recall_enabled: false,
             skill_installed: true,
         }];
@@ -1761,9 +1778,14 @@ mod tests {
                 mcp_supported: true,
                 mcp_configured: true,
                 configured_scope: None,
+                mcp_binary_path: None,
+                mcp_binary_valid: true,
                 skill_supported: true,
                 hook_supported: true,
                 hook_enabled: false,
+                hook_binary_path: None,
+                hook_binary_valid: true,
+                hook_prereq_warning: None,
                 prompt_recall_enabled: false,
                 skill_installed: false,
             },
@@ -1776,9 +1798,14 @@ mod tests {
                 mcp_supported: true,
                 mcp_configured: false,
                 configured_scope: None,
+                mcp_binary_path: None,
+                mcp_binary_valid: true,
                 skill_supported: true,
                 hook_supported: false,
                 hook_enabled: false,
+                hook_binary_path: None,
+                hook_binary_valid: true,
+                hook_prereq_warning: None,
                 prompt_recall_enabled: false,
                 skill_installed: false,
             },
@@ -1791,14 +1818,99 @@ mod tests {
                 mcp_supported: false,
                 mcp_configured: false,
                 configured_scope: None,
+                mcp_binary_path: None,
+                mcp_binary_valid: true,
                 skill_supported: false,
                 hook_supported: false,
                 hook_enabled: false,
+                hook_binary_path: None,
+                hook_binary_valid: true,
+                hook_prereq_warning: None,
                 prompt_recall_enabled: false,
                 skill_installed: false,
             },
         ];
         assert_eq!(count_wired_agents(&agents), (1, 2));
+    }
+
+    #[test]
+    fn broken_wiring_and_builtin_api_channel_label() {
+        let base = AgentConnectStatus {
+            agent: "codex".into(),
+            display_name: "Codex CLI".into(),
+            detected: true,
+            config_path: String::new(),
+            config_exists: true,
+            mcp_supported: true,
+            mcp_configured: false,
+            configured_scope: None,
+            mcp_binary_path: None,
+            mcp_binary_valid: true,
+            skill_supported: true,
+            hook_supported: true,
+            hook_enabled: false,
+            hook_binary_path: None,
+            hook_binary_valid: true,
+            hook_prereq_warning: None,
+            prompt_recall_enabled: false,
+            skill_installed: false,
+        };
+        assert!(!agent_has_broken_wiring(&base));
+        assert!(!is_agent_wired(&base));
+
+        let broken_mcp = AgentConnectStatus {
+            mcp_configured: true,
+            mcp_binary_path: Some("/old/app/mrecall".into()),
+            mcp_binary_valid: false,
+            ..base.clone()
+        };
+        assert!(agent_has_broken_wiring(&broken_mcp));
+        assert!(!is_agent_wired(&broken_mcp));
+        assert_eq!(count_wired_agents(&[broken_mcp.clone()]), (0, 1));
+
+        let broken_hook = AgentConnectStatus {
+            hook_enabled: true,
+            hook_binary_path: Some("/old/app/mrecall".into()),
+            hook_binary_valid: false,
+            ..base.clone()
+        };
+        assert!(agent_has_broken_wiring(&broken_hook));
+        assert!(!is_agent_wired(&broken_hook));
+
+        let codex_prereq = AgentConnectStatus {
+            hook_enabled: true,
+            hook_binary_valid: true,
+            hook_prereq_warning: Some("codex_hooks_feature_disabled".into()),
+            ..base.clone()
+        };
+        assert!(agent_has_broken_wiring(&codex_prereq));
+        assert!(!is_agent_wired(&codex_prereq));
+
+        let healthy_mcp_broken_hook = AgentConnectStatus {
+            mcp_configured: true,
+            mcp_binary_valid: true,
+            hook_enabled: true,
+            hook_binary_valid: false,
+            ..base.clone()
+        };
+        assert!(agent_has_broken_wiring(&healthy_mcp_broken_hook));
+        assert!(is_agent_wired(&healthy_mcp_broken_hook));
+
+        let undetected_broken = AgentConnectStatus {
+            detected: false,
+            ..broken_mcp
+        };
+        assert!(!agent_has_broken_wiring(&undetected_broken));
+        assert!(!is_agent_wired(&undetected_broken));
+
+        let skill_only = AgentConnectStatus {
+            skill_installed: true,
+            ..base
+        };
+        assert!(!agent_has_broken_wiring(&skill_only));
+        assert!(is_agent_wired(&skill_only));
+
+        assert_eq!(cache_channel_label("builtin-api"), "API");
     }
 
     #[test]
