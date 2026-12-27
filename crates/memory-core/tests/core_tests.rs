@@ -2153,7 +2153,7 @@ fn organize_preview_filters_noise_redacts_secrets_and_caps_tokens() {
     )
     .unwrap();
     assert_eq!(preview.session_count, 2);
-    assert_eq!(preview.excluded_noise_count, 2);
+    assert_eq!(preview.excluded_noise_count, 1);
     assert_eq!(preview.existing_memory_count, 1);
     assert!(preview.will_truncate);
     assert!(preview.estimated_input_tokens > 0);
@@ -3013,7 +3013,7 @@ fn auto_organize_tick_incremental_quality_gates_and_noop() {
                             { "kind": "rule", "title": "WAL Mode Required", "content": "Always configure SQLite journal_mode=WAL and busy_timeout=5000 on startup!", "confidence": 0.95, "evidence_event_ids": [2] },
                             // Activated + supersedes old_decision (frees slot 11 -> auto_load = true!)
                             { "kind": "decision", "title": "Persistent SQLite Queue", "content": "Replace in-memory channel with durable SQLite-backed job queue.", "confidence": 0.92, "evidence_event_ids": [3], "supersedes_memory_id": old_decision.id },
-                            // Activated beyond auto-load cap (12/12 already) -> active with auto_load = false!
+                            // Activated via LRU hot-cache eviction of oldest pre-existing hot card
                             { "kind": "decision", "title": "Retry Backoff Policy", "content": "Use exponential retry backoff of 1h, 6h, and 24h on transient CLI errors.", "confidence": 0.90, "evidence_event_ids": [4] }
                         ],
                         "obsolete_memory_ids": []
@@ -3056,7 +3056,20 @@ fn auto_organize_tick_incremental_quality_gates_and_noop() {
     assert!(sup.auto_load);
     let overflow = all_mems.iter().find(|m| m.title == "Retry Backoff Policy").unwrap();
     assert_eq!(overflow.status, "active");
-    assert!(!overflow.auto_load);
+    assert!(overflow.auto_load);
+    let active_hot_count = all_mems
+        .iter()
+        .filter(|m| m.status == "active" && m.auto_load)
+        .count();
+    assert!(active_hot_count <= 12, "active hot count exceeded cap: {active_hot_count}");
+    assert!(
+        all_mems.iter().any(|m| {
+            m.status == "active"
+                && !m.auto_load
+                && (m.title == "WAL Mode Required" || m.title.starts_with("Baseline Convention "))
+        }),
+        "at least one older pre-seeded hot card must be evicted to cold"
+    );
     assert_eq!(
         all_mems
             .iter()

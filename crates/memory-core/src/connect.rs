@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Map, Value};
 use similar::TextDiff;
 
-use crate::config::{atomic_write, backup_file, resolve_user_home_dir};
+use crate::config::{atomic_write, backup_file, resolve_user_home_dir, MemoryHome, MEMORY_RECALL_HOME_ENV};
 use crate::error::{MemoryError, Result};
 use crate::models::{
     AgentConnectStatus, ConfigApplyResult, ConfigPatchPreview, ConnectScope, HookStatus,
@@ -250,12 +250,12 @@ impl HomePaths {
             "codex" => Ok(self.codex_home().join("config.toml")),
             "opencode" => Ok(self.home_dir.join(".config/opencode/opencode.json")),
             "antigravity" => {
-                let primary = self.home_dir.join(".gemini/antigravity/mcp_config.json");
-                let alt = self.home_dir.join(".gemini/config/mcp_config.json");
-                if !primary.exists() && alt.exists() {
-                    Ok(alt)
+                let preferred = self.home_dir.join(".gemini/config/mcp_config.json");
+                let config_dir = self.home_dir.join(".gemini/config");
+                if preferred.exists() || config_dir.exists() {
+                    Ok(preferred)
                 } else {
-                    Ok(primary)
+                    Ok(self.home_dir.join(".gemini/antigravity/mcp_config.json"))
                 }
             }
             "dsh" => {
@@ -284,6 +284,16 @@ impl HomePaths {
             other => Err(MemoryError::Unsupported(format!(
                 "MCP auto-configuration is not supported for {other}"
             ))),
+        }
+    }
+
+    pub fn all_mcp_config_paths(&self, agent: &str) -> Result<Vec<PathBuf>> {
+        match normalize_agent(agent)? {
+            "antigravity" => Ok(vec![
+                self.home_dir.join(".gemini/config/mcp_config.json"),
+                self.home_dir.join(".gemini/antigravity/mcp_config.json"),
+            ]),
+            other => Ok(vec![self.mcp_config_path(other)?]),
         }
     }
 
@@ -395,6 +405,137 @@ impl HomePaths {
     }
 }
 
+pub(crate) fn stable_mrecall_binary_path(home: &MemoryHome) -> PathBuf {
+    home.root()
+        .join("bin")
+        .join(if cfg!(windows) { "mrecall.exe" } else { "mrecall" })
+}
+
+fn is_default_memory_home(home: &MemoryHome) -> bool {
+    if std::env::var_os(MEMORY_RECALL_HOME_ENV)
+        .filter(|v| !v.is_empty())
+        .is_some()
+    {
+        return false;
+    }
+    let Some(real_home) = resolve_user_home_dir() else {
+        return false;
+    };
+    let default_root = real_home.join(".memory-recall");
+    let a = fs::canonicalize(home.root()).unwrap_or_else(|_| home.root().to_path_buf());
+    let b = fs::canonicalize(&default_root).unwrap_or(default_root);
+    a == b
+}
+
+#[cfg(unix)]
+fn update_unix_symlink(link_path: &Path, target: &Path) -> Result<()> {
+    let parent = link_path.parent().unwrap_or_else(|| Path::new("."));
+    let tmp_link = parent.join(format!(".mrecall.{}.tmp", uuid::Uuid::new_v4()));
+    let _ = fs::remove_file(&tmp_link);
+    std::os::unix::fs::symlink(target, &tmp_link)?;
+    if fs::rename(&tmp_link, link_path).is_err() {
+        let _ = fs::remove_file(&tmp_link);
+        if link_path
+            .symlink_metadata()
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            let _ = fs::remove_file(link_path);
+        }
+        std::os::unix::fs::symlink(target, link_path)?;
+    }
+    Ok(())
+}
+
+/// Ensure a stable `mrecall` entry exists under `<home>/bin/mrecall(.exe)` pointing to (Unix
+/// symlink) or copying (Windows) `source_binary`.
+pub fn ensure_stable_mrecall_link(home: &MemoryHome, source_binary: &Path) -> Result<PathBuf> {
+    if !source_binary.is_file() {
+        return Err(MemoryError::NotFound(format!(
+            "source mrecall binary not found: {}",
+            source_binary.display()
+        )));
+    }
+    let target = stable_mrecall_binary_path(home);
+    if let (Ok(src_canon), Ok(dst_canon)) =
+        (fs::canonicalize(source_binary), fs::canonicalize(&target))
+    {
+        if src_canon == dst_canon {
+            return Ok(target);
+        }
+    }
+    if let Some(bin_dir) = target.parent() {
+        fs::create_dir_all(bin_dir)?;
+    }
+
+    #[cfg(unix)]
+    {
+        update_unix_symlink(&target, source_binary)?;
+        if is_default_memory_home(home) {
+            if let Some(real_home) = resolve_user_home_dir() {
+                let local_bin = real_home.join(".local/bin/mrecall");
+                if local_bin
+                    .symlink_metadata()
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false)
+                {
+                    if let Ok(existing_target) = fs::read_link(&local_bin) {
+                        let lower = existing_target.to_string_lossy().to_ascii_lowercase();
+                        if lower.contains("memory-recall")
+                            || lower.contains("memory recall")
+                            || lower.contains("mrecall")
+                        {
+                            let _ = update_unix_symlink(&local_bin, &target);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let src_meta = fs::metadata(source_binary)?;
+        let needs_copy = match fs::metadata(&target) {
+            Ok(dst_meta) if dst_meta.is_file() => {
+                src_meta.len() != dst_meta.len()
+                    || src_meta.modified().ok() != dst_meta.modified().ok()
+            }
+            _ => true,
+        };
+        if needs_copy {
+            let parent = target.parent().unwrap_or_else(|| Path::new("."));
+            let tmp_copy = parent.join(format!(".mrecall.{}.tmp", uuid::Uuid::new_v4()));
+            fs::copy(source_binary, &tmp_copy)?;
+            if let Err(err) = fs::rename(&tmp_copy, &target) {
+                let _ = fs::remove_file(&tmp_copy);
+                return Err(err.into());
+            }
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = is_default_memory_home(home);
+    }
+
+    Ok(target)
+}
+
+fn is_configured_binary_valid(paths: &HomePaths, bin: &str) -> bool {
+    let cleaned = bin.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    if cleaned.is_empty() {
+        return false;
+    }
+    if cleaned.contains('/') || cleaned.contains('\\') {
+        Path::new(cleaned).is_file()
+    } else if paths.is_isolated {
+        true
+    } else {
+        paths.has_cli_binary("mrecall")
+    }
+}
+
 pub fn detect_agents(paths: &HomePaths) -> Vec<AgentConnectStatus> {
     KNOWN_AGENTS
         .iter()
@@ -412,24 +553,46 @@ pub fn detect_agents(paths: &HomePaths) -> Vec<AgentConnectStatus> {
                 spec.id,
                 cfg_exists || (spec.hook_supported && cfg_path.exists()),
             );
-            let (mcp_configured, configured_scope) = if spec.mcp_supported && cfg_path.exists() {
-                inspect_mcp_config(&cfg_path, spec.id)
+            let (mcp_configured, configured_scope, mcp_binary_path) =
+                if spec.mcp_supported && cfg_path.exists() {
+                    inspect_mcp_config(&cfg_path, spec.id)
+                } else {
+                    (false, None, None)
+                };
+            let mcp_binary_valid = !mcp_configured
+                || mcp_binary_path
+                    .as_deref()
+                    .is_some_and(|b| is_configured_binary_valid(paths, b));
+
+            let hook_cfg_path_opt = if spec.hook_supported {
+                paths.hook_config_path(spec.id).ok()
             } else {
-                (false, None)
+                None
             };
-            let (hook_enabled, prompt_recall_enabled) = if spec.hook_supported {
-                paths
-                    .hook_config_path(spec.id)
-                    .ok()
-                    .map(|p| {
-                        (
-                            has_managed_hooks(&p),
-                            has_managed_hook_event(&p, "UserPromptSubmit"),
-                        )
-                    })
-                    .unwrap_or((false, false))
+            let (hook_enabled, prompt_recall_enabled, hook_binary_path) =
+                if let Some(ref p) = hook_cfg_path_opt {
+                    let enabled = has_managed_hooks(p);
+                    let prompt_recall = has_managed_hook_event(p, "UserPromptSubmit");
+                    let bin = if enabled {
+                        first_managed_hook_binary(p)
+                    } else {
+                        None
+                    };
+                    (enabled, prompt_recall, bin)
+                } else {
+                    (false, false, None)
+                };
+            let hook_binary_valid = !hook_enabled
+                || hook_binary_path
+                    .as_deref()
+                    .is_some_and(|b| is_configured_binary_valid(paths, b));
+            let hook_prereq_warning = if spec.id == "codex"
+                && hook_enabled
+                && !codex_hooks_feature_enabled(&paths.codex_home().join("config.toml"))
+            {
+                Some("codex_hooks_feature_disabled".to_string())
             } else {
-                (false, false)
+                None
             };
             let skill_installed = if spec.skill_supported {
                 paths
@@ -449,9 +612,14 @@ pub fn detect_agents(paths: &HomePaths) -> Vec<AgentConnectStatus> {
                 mcp_supported: spec.mcp_supported,
                 mcp_configured,
                 configured_scope,
+                mcp_binary_path,
+                mcp_binary_valid,
                 skill_supported: spec.skill_supported,
                 hook_supported: spec.hook_supported,
                 hook_enabled,
+                hook_binary_path,
+                hook_binary_valid,
+                hook_prereq_warning,
                 prompt_recall_enabled,
                 skill_installed,
             }
@@ -637,6 +805,50 @@ pub fn test_mcp_binary(binary_path: &str, timeout: Duration) -> Result<McpPingRe
     })
 }
 
+/// Test an agent's currently configured MCP binary if configured (failing immediately when its
+/// configured path is missing); otherwise fall back to `fallback_bin`.
+pub fn test_agent_mcp_connection(
+    paths: &HomePaths,
+    agent: &str,
+    fallback_bin: &str,
+    timeout: Duration,
+) -> Result<McpPingResult> {
+    let spec = agent_spec(agent)?;
+    if !spec.mcp_supported {
+        return Err(MemoryError::Unsupported(format!(
+            "MCP auto-configuration is not supported for {}",
+            spec.display
+        )));
+    }
+    let cfg_path = paths.mcp_config_path(spec.id)?;
+    if cfg_path.exists() {
+        let (configured, _scope, cmd_opt) = inspect_mcp_config(&cfg_path, spec.id);
+        if configured {
+            if let Some(cmd) = cmd_opt {
+                let cleaned = cmd.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+                if !is_configured_binary_valid(paths, cleaned) {
+                    return Ok(McpPingResult {
+                        ok: false,
+                        server_name: None,
+                        server_version: None,
+                        latency_ms: 0,
+                        error: Some(format!("configured binary missing: {cleaned}")),
+                    });
+                }
+                return test_mcp_binary(cleaned, timeout);
+            }
+            return Ok(McpPingResult {
+                ok: false,
+                server_name: None,
+                server_version: None,
+                latency_ms: 0,
+                error: Some("configured binary missing: <empty>".to_string()),
+            });
+        }
+    }
+    test_mcp_binary(fallback_bin, timeout)
+}
+
 /// Copy `SKILL.md` into the target agent's skills directory with backup before overwrite.
 pub fn install_skill(
     paths: &HomePaths,
@@ -681,36 +893,51 @@ pub(crate) fn remove_mcp_config_inner(
     backups_dir: Option<&Path>,
     agent: &str,
 ) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+    let results = remove_mcp_configs_inner(paths, backups_dir, agent)?;
+    match results.into_iter().next() {
+        Some((modified, backup)) => Ok((Some(modified), backup)),
+        None => Ok((None, None)),
+    }
+}
+
+pub(crate) fn remove_mcp_configs_inner(
+    paths: &HomePaths,
+    backups_dir: Option<&Path>,
+    agent: &str,
+) -> Result<Vec<(PathBuf, Option<PathBuf>)>> {
     let spec = agent_spec(agent)?;
     if !spec.mcp_supported {
-        return Ok((None, None));
+        return Ok(Vec::new());
     }
     let agent = spec.id;
-    let cfg_path = paths.mcp_config_path(agent)?;
-    if !cfg_path.exists() {
-        return Ok((None, None));
+    let mut results = Vec::new();
+    for cfg_path in paths.all_mcp_config_paths(agent)? {
+        if !cfg_path.exists() {
+            continue;
+        }
+        let original = fs::read_to_string(&cfg_path)?;
+        let is_yaml = cfg_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.eq_ignore_ascii_case("yml") || s.eq_ignore_ascii_case("yaml"))
+            .unwrap_or(false);
+        let (updated, removed) = match agent {
+            "codex" => remove_codex_toml_section(&original),
+            "opencode" => remove_json_server_key(&original, "mcp")?,
+            "dsh" if is_yaml => remove_dsh_yaml_block(&original)?,
+            _ => remove_json_server_key(&original, "mcpServers")?,
+        };
+        if !removed {
+            continue;
+        }
+        let backup = match backups_dir {
+            Some(dir) => backup_file(&cfg_path, dir, &format!("mcp-uninstall-{agent}"))?,
+            None => None,
+        };
+        atomic_write(&cfg_path, updated.as_bytes())?;
+        results.push((cfg_path, backup));
     }
-    let original = fs::read_to_string(&cfg_path)?;
-    let is_yaml = cfg_path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.eq_ignore_ascii_case("yml") || s.eq_ignore_ascii_case("yaml"))
-        .unwrap_or(false);
-    let (updated, removed) = match agent {
-        "codex" => remove_codex_toml_section(&original),
-        "opencode" => remove_json_server_key(&original, "mcp")?,
-        "dsh" if is_yaml => remove_dsh_yaml_block(&original)?,
-        _ => remove_json_server_key(&original, "mcpServers")?,
-    };
-    if !removed {
-        return Ok((None, None));
-    }
-    let backup = match backups_dir {
-        Some(dir) => backup_file(&cfg_path, dir, &format!("mcp-uninstall-{agent}"))?,
-        None => None,
-    };
-    atomic_write(&cfg_path, updated.as_bytes())?;
-    Ok((Some(cfg_path), backup))
+    Ok(results)
 }
 
 /// Back up and remove `<agent>/skills/memory-recall/SKILL.md`, then delete the `memory-recall`
@@ -934,6 +1161,10 @@ pub fn set_hook_enabled_with_options(
     let updated = format!("{}\n", serde_json::to_string_pretty(&doc)?);
     atomic_write(&cfg_path, updated.as_bytes())?;
 
+    if agent == "codex" {
+        ensure_codex_hooks_feature_enabled(&paths.codex_home().join("config.toml"), backups_dir)?;
+    }
+
     Ok(HookStatus {
         agent: agent.to_string(),
         display_name: display.to_string(),
@@ -942,6 +1173,123 @@ pub fn set_hook_enabled_with_options(
         installed: true,
         enabled: true,
     })
+}
+
+/// If `agent` supports hooks and already has managed hooks installed, rewrite them with
+/// `binary_path` while preserving the existing `UserPromptSubmit` preference.
+pub fn refresh_agent_hook_binary(
+    paths: &HomePaths,
+    backups_dir: &Path,
+    agent: &str,
+    binary_path: &str,
+) -> Result<bool> {
+    let spec = agent_spec(agent)?;
+    if !spec.hook_supported {
+        return Ok(false);
+    }
+    let cfg_path = paths.hook_config_path(spec.id)?;
+    if !cfg_path.exists() || !has_managed_hooks(&cfg_path) {
+        return Ok(false);
+    }
+    let prompt_recall_enabled = has_managed_hook_event(&cfg_path, "UserPromptSubmit");
+    set_hook_enabled_with_options(
+        paths,
+        backups_dir,
+        spec.id,
+        true,
+        binary_path,
+        prompt_recall_enabled,
+    )?;
+    Ok(true)
+}
+
+fn codex_hooks_feature_enabled(codex_toml_path: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(codex_toml_path) else {
+        return false;
+    };
+    let mut in_features = false;
+    for line in raw.lines() {
+        let code = line.split('#').next().unwrap_or("").trim();
+        if code.is_empty() {
+            continue;
+        }
+        if code.starts_with('[') && code.ends_with(']') {
+            in_features = code == "[features]";
+            continue;
+        }
+        if in_features {
+            if let Some((key, val)) = code.split_once('=') {
+                if key.trim() == "hooks" {
+                    return val.trim() == "true";
+                }
+            }
+        }
+    }
+    false
+}
+
+fn patch_codex_hooks_feature(original: &str) -> (String, bool) {
+    let mut lines: Vec<String> = original.lines().map(str::to_string).collect();
+    let mut features_header_idx: Option<usize> = None;
+    let mut in_features = false;
+    let mut hooks_line_idx: Option<usize> = None;
+
+    for (idx, line) in lines.iter().enumerate() {
+        let code = line.split('#').next().unwrap_or("").trim();
+        if code.is_empty() {
+            continue;
+        }
+        if code.starts_with('[') && code.ends_with(']') {
+            if code == "[features]" {
+                features_header_idx = Some(idx);
+                in_features = true;
+            } else {
+                in_features = false;
+            }
+            continue;
+        }
+        if in_features {
+            if let Some((key, val)) = code.split_once('=') {
+                if key.trim() == "hooks" {
+                    if val.trim() == "true" {
+                        return (original.to_string(), false);
+                    }
+                    hooks_line_idx = Some(idx);
+                    break;
+                }
+            }
+        }
+    }
+
+    if let Some(idx) = hooks_line_idx {
+        lines[idx] = "hooks = true".to_string();
+        return (format!("{}\n", lines.join("\n")), true);
+    }
+    if let Some(header_idx) = features_header_idx {
+        lines.insert(header_idx + 1, "hooks = true".to_string());
+        return (format!("{}\n", lines.join("\n")), true);
+    }
+    let trimmed = original.trim_end();
+    if trimmed.is_empty() {
+        ("[features]\nhooks = true\n".to_string(), true)
+    } else {
+        (format!("{trimmed}\n\n[features]\nhooks = true\n"), true)
+    }
+}
+
+fn ensure_codex_hooks_feature_enabled(codex_toml_path: &Path, backups_dir: &Path) -> Result<()> {
+    let original = if codex_toml_path.exists() {
+        fs::read_to_string(codex_toml_path)?
+    } else {
+        String::new()
+    };
+    let (updated, changed) = patch_codex_hooks_feature(&original);
+    if !changed {
+        return Ok(());
+    }
+    let _ = backup_file(codex_toml_path, backups_dir, "codex-features")?;
+    atomic_write(codex_toml_path, updated.as_bytes())?;
+    Ok(())
 }
 
 pub(crate) fn remove_all_hooks_inner(
@@ -1059,13 +1407,118 @@ pub(crate) fn has_managed_hook_event(cfg_path: &Path, event_key: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn extract_command_executable(cmd: &str) -> Option<String> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = rest.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' && chars.peek() == Some(&'"') {
+                out.push('"');
+                chars.next();
+            } else if ch == '"' {
+                let tok = out.trim();
+                return (!tok.is_empty()).then(|| tok.to_string());
+            } else {
+                out.push(ch);
+            }
+        }
+        let tok = out.trim();
+        return (!tok.is_empty()).then(|| tok.to_string());
+    }
+    if let Some(rest) = trimmed.strip_prefix('\'') {
+        let tok = rest.split('\'').next().unwrap_or("").trim();
+        return (!tok.is_empty()).then(|| tok.to_string());
+    }
+    trimmed
+        .split_whitespace()
+        .next()
+        .map(str::to_string)
+        .filter(|s| !s.is_empty())
+}
+
+fn first_managed_hook_binary(cfg_path: &Path) -> Option<String> {
+    let raw = fs::read_to_string(cfg_path).ok()?;
+    let doc = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok()?;
+    let hooks_obj = doc.get("hooks").and_then(Value::as_object)?;
+    for &event_key in HOOK_EVENTS {
+        let Some(arr) = hooks_obj.get(event_key).and_then(Value::as_array) else {
+            continue;
+        };
+        for entry in arr {
+            if !is_managed_hook_entry(entry) {
+                continue;
+            }
+            if let Some(inner_hooks) = entry.get("hooks").and_then(Value::as_array) {
+                for h in inner_hooks {
+                    let is_managed_inner = h.get("_managed_by").and_then(Value::as_str)
+                        == Some(HOOK_MARKER)
+                        || h.get("command")
+                            .and_then(Value::as_str)
+                            .map(|c| {
+                                c.contains(HOOK_MARKER)
+                                    || c.contains("mrecall hook ")
+                                    || c.contains("trae-capture")
+                            })
+                            .unwrap_or(false);
+                    if is_managed_inner {
+                        if let Some(cmd) = h.get("command").and_then(Value::as_str) {
+                            if let Some(bin) = extract_command_executable(cmd) {
+                                return Some(bin);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(cmd) = entry.get("command").and_then(Value::as_str) {
+                if let Some(bin) = extract_command_executable(cmd) {
+                    return Some(bin);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_toml_or_yaml_string(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if let Some(inner) = s.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\\' => match chars.next() {
+                    Some('\\') => out.push('\\'),
+                    Some('"') => out.push('"'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => return None,
+                },
+                '"' => return Some(out),
+                other => out.push(other),
+            }
+        }
+        return None;
+    }
+    if let Some(inner) = s.strip_prefix('\'') {
+        return inner.split('\'').next().map(str::to_string);
+    }
+    let bare = s.split('#').next().unwrap_or("").trim();
+    (!bare.is_empty()).then(|| bare.to_string())
+}
+
 pub(crate) fn has_mcp_config(cfg_path: &Path, agent: &str) -> bool {
     inspect_mcp_config(cfg_path, agent).0
 }
 
-fn inspect_mcp_config(cfg_path: &Path, agent: &str) -> (bool, Option<String>) {
+fn inspect_mcp_config(cfg_path: &Path, agent: &str) -> (bool, Option<String>, Option<String>) {
     let Ok(raw) = fs::read_to_string(cfg_path) else {
-        return (false, None);
+        return (false, None, None);
     };
     let is_yaml = cfg_path
         .extension()
@@ -1077,6 +1530,7 @@ fn inspect_mcp_config(cfg_path: &Path, agent: &str) -> (bool, Option<String>) {
             let mut in_section = false;
             let mut found = false;
             let mut project_scoped = false;
+            let mut command_bin: Option<String> = None;
             for line in raw.lines() {
                 let trimmed = line.trim();
                 if is_codex_memory_recall_header(trimmed) {
@@ -1087,8 +1541,18 @@ fn inspect_mcp_config(cfg_path: &Path, agent: &str) -> (bool, Option<String>) {
                 if in_section && trimmed.starts_with('[') && trimmed.ends_with(']') {
                     in_section = false;
                 }
-                if in_section && trimmed.contains("--project") {
-                    project_scoped = true;
+                if in_section {
+                    if trimmed.contains("--project") {
+                        project_scoped = true;
+                    }
+                    if command_bin.is_none() {
+                        if let Some((key, val)) = trimmed.split_once('=') {
+                            if key.trim() == "command" {
+                                command_bin = parse_toml_or_yaml_string(val)
+                                    .filter(|s| !s.trim().is_empty());
+                            }
+                        }
+                    }
                 }
             }
             let scope = found.then(|| {
@@ -1098,34 +1562,66 @@ fn inspect_mcp_config(cfg_path: &Path, agent: &str) -> (bool, Option<String>) {
                     "full_archive".to_string()
                 }
             });
-            (found, scope)
+            (found, scope, command_bin)
         }
         "opencode" => inspect_json_mcp_config(&raw, "mcp"),
         "dsh" if is_yaml => {
-            let found = raw.contains(DSH_YAML_START) && raw.contains(DSH_YAML_END);
+            let mut inside = false;
+            let mut has_start = false;
+            let mut has_end = false;
+            let mut project_scoped = false;
+            let mut command_bin: Option<String> = None;
+            for line in raw.lines() {
+                let trimmed = line.trim();
+                if trimmed == DSH_YAML_START {
+                    inside = true;
+                    has_start = true;
+                    continue;
+                }
+                if trimmed == DSH_YAML_END {
+                    if inside {
+                        has_end = true;
+                        inside = false;
+                    }
+                    continue;
+                }
+                if !inside {
+                    continue;
+                }
+                if trimmed.contains("\"--project\"") || trimmed.contains("'--project'") {
+                    project_scoped = true;
+                }
+                if command_bin.is_none() {
+                    if let Some(rest) = trimmed.strip_prefix("command:") {
+                        command_bin =
+                            parse_toml_or_yaml_string(rest).filter(|s| !s.trim().is_empty());
+                    }
+                }
+            }
+            let found = has_start && has_end;
             let scope = found.then(|| {
-                if raw.contains("\"--project\"") || raw.contains("'--project'") {
+                if project_scoped {
                     "project_scoped".to_string()
                 } else {
                     "full_archive".to_string()
                 }
             });
-            (found, scope)
+            (found, scope, if found { command_bin } else { None })
         }
         _ => inspect_json_mcp_config(&raw, "mcpServers"),
     }
 }
 
-fn inspect_json_mcp_config(raw: &str, container_key: &str) -> (bool, Option<String>) {
+fn inspect_json_mcp_config(raw: &str, container_key: &str) -> (bool, Option<String>, Option<String>) {
     let Ok(doc) = serde_json::from_str::<Value>(raw) else {
-        return (false, None);
+        return (false, None, None);
     };
     let Some(entry) = doc
         .get(container_key)
         .and_then(Value::as_object)
         .and_then(|m| m.get(HOOK_MARKER))
     else {
-        return (false, None);
+        return (false, None, None);
     };
     let project_scoped = entry.to_string().contains("--project");
     let scope = if project_scoped {
@@ -1133,7 +1629,20 @@ fn inspect_json_mcp_config(raw: &str, container_key: &str) -> (bool, Option<Stri
     } else {
         "full_archive".to_string()
     };
-    (true, Some(scope))
+    let command_bin = match entry.get("command") {
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        }
+        Some(Value::Array(arr)) => arr
+            .first()
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        _ => None,
+    };
+    (true, Some(scope), command_bin)
 }
 
 fn remove_json_server_key(original: &str, container_key: &str) -> Result<(String, bool)> {

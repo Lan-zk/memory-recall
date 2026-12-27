@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::MemoryHome;
 use crate::connect::{
-    has_managed_hooks, has_mcp_config, remove_all_hooks_inner, remove_mcp_config_inner,
-    remove_skill_inner, HomePaths, KNOWN_AGENTS,
+    has_managed_hooks, has_mcp_config, remove_all_hooks_inner, remove_mcp_configs_inner,
+    remove_skill_inner, stable_mrecall_binary_path, HomePaths, KNOWN_AGENTS,
 };
 use crate::error::{MemoryError, Result};
 
@@ -67,12 +67,11 @@ pub fn inspect_uninstall_plan(home: &MemoryHome, paths: &HomePaths) -> Result<Un
     let mut agents = Vec::new();
     for spec in KNOWN_AGENTS {
         let mcp_config_path = if spec.mcp_supported {
-            let mcp_cfg = paths.mcp_config_path(spec.id)?;
-            if mcp_cfg.exists() && has_mcp_config(&mcp_cfg, spec.id) {
-                Some(mcp_cfg.to_string_lossy().into_owned())
-            } else {
-                None
-            }
+            paths
+                .all_mcp_config_paths(spec.id)?
+                .into_iter()
+                .find(|p| p.exists() && has_mcp_config(p, spec.id))
+                .map(|p| p.to_string_lossy().into_owned())
         } else {
             None
         };
@@ -110,7 +109,7 @@ pub fn inspect_uninstall_plan(home: &MemoryHome, paths: &HomePaths) -> Result<Un
         }
     }
 
-    let cli_paths = detect_cli_paths(paths);
+    let cli_paths = detect_cli_paths(home, paths);
     let watch_active = if home.config_path().exists() {
         home.load_config().map(|c| c.watch_enabled).unwrap_or(false)
     } else {
@@ -156,14 +155,16 @@ pub fn execute_uninstall(
         for item in &plan.agents {
             let mut cleaned_any = false;
             if item.mcp_config_path.is_some() {
-                match remove_mcp_config_inner(paths, backups_dir.as_deref(), &item.agent) {
-                    Ok((modified, backup)) => {
-                        if let Some(p) = modified {
-                            report.files_modified.push(p.to_string_lossy().into_owned());
+                match remove_mcp_configs_inner(paths, backups_dir.as_deref(), &item.agent) {
+                    Ok(results) => {
+                        for (modified, backup) in results {
+                            report
+                                .files_modified
+                                .push(modified.to_string_lossy().into_owned());
                             cleaned_any = true;
-                        }
-                        if let Some(b) = backup {
-                            report.backups_created.push(b.to_string_lossy().into_owned());
+                            if let Some(b) = backup {
+                                report.backups_created.push(b.to_string_lossy().into_owned());
+                            }
                         }
                     }
                     Err(e) => report
@@ -213,7 +214,7 @@ pub fn execute_uninstall(
     }
 
     if opts.remove_cli_links {
-        remove_cli_entries(&plan.cli_paths, &mut report);
+        remove_cli_entries(home, &plan.cli_paths, &mut report);
     }
 
     if opts.disable_watch {
@@ -268,11 +269,20 @@ fn is_real_user_home(paths: &HomePaths) -> bool {
     a == b
 }
 
-fn detect_cli_paths(paths: &HomePaths) -> Vec<String> {
+fn detect_cli_paths(home: &MemoryHome, paths: &HomePaths) -> Vec<String> {
+    let mut found = Vec::new();
+    let stable_bin = stable_mrecall_binary_path(home);
+    if std::fs::symlink_metadata(&stable_bin).is_ok() {
+        found.push(stable_bin.to_string_lossy().into_owned());
+    }
     #[cfg(windows)]
     {
         let _ = paths;
-        detect_windows_cli_path_entries()
+        for entry in detect_windows_cli_path_entries() {
+            if !found.contains(&entry) {
+                found.push(entry);
+            }
+        }
     }
     #[cfg(not(windows))]
     {
@@ -281,14 +291,16 @@ fn detect_cli_paths(paths: &HomePaths) -> Vec<String> {
             candidates.push(PathBuf::from("/usr/local/bin/mrecall"));
             candidates.push(PathBuf::from("/opt/homebrew/bin/mrecall"));
         }
-        let mut found = Vec::new();
         for cand in candidates {
             if is_removable_unix_symlink(&cand) {
-                found.push(cand.to_string_lossy().into_owned());
+                let s = cand.to_string_lossy().into_owned();
+                if !found.contains(&s) {
+                    found.push(s);
+                }
             }
         }
-        found
     }
+    found
 }
 
 #[cfg(not(windows))]
@@ -350,11 +362,23 @@ fn is_unsafe_path_entry(dir: &Path) -> bool {
     normal_count < 2
 }
 
-fn remove_cli_entries(cli_paths: &[String], report: &mut UninstallReport) {
+fn remove_cli_entries(home: &MemoryHome, cli_paths: &[String], report: &mut UninstallReport) {
+    let stable_bin = stable_mrecall_binary_path(home);
     #[cfg(windows)]
     {
         for entry in cli_paths {
             let dir = Path::new(entry);
+            if dir == stable_bin {
+                if std::fs::symlink_metadata(dir).is_ok() {
+                    match std::fs::remove_file(dir) {
+                        Ok(()) => report.cli_links_removed.push(entry.clone()),
+                        Err(e) => report
+                            .warnings
+                            .push(format!("failed removing stable CLI binary {entry}: {e}")),
+                    }
+                }
+                continue;
+            }
             if is_cargo_target_path(dir) || is_unsafe_path_entry(dir) {
                 report
                     .warnings
@@ -391,7 +415,11 @@ fn remove_cli_entries(cli_paths: &[String], report: &mut UninstallReport) {
     {
         for entry in cli_paths {
             let p = Path::new(entry);
-            if !is_removable_unix_symlink(p) {
+            let is_stable_home_bin = p == stable_bin;
+            if !is_stable_home_bin && !is_removable_unix_symlink(p) {
+                continue;
+            }
+            if std::fs::symlink_metadata(p).is_err() {
                 continue;
             }
             match std::fs::remove_file(p) {

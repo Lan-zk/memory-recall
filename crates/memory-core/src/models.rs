@@ -586,10 +586,20 @@ pub struct AgentConnectStatus {
     pub mcp_supported: bool,
     pub mcp_configured: bool,
     pub configured_scope: Option<String>,
+    #[serde(default)]
+    pub mcp_binary_path: Option<String>,
+    #[serde(default = "default_true")]
+    pub mcp_binary_valid: bool,
     #[serde(default = "default_true")]
     pub skill_supported: bool,
     pub hook_supported: bool,
     pub hook_enabled: bool,
+    #[serde(default)]
+    pub hook_binary_path: Option<String>,
+    #[serde(default = "default_true")]
+    pub hook_binary_valid: bool,
+    #[serde(default)]
+    pub hook_prereq_warning: Option<String>,
     #[serde(default)]
     pub prompt_recall_enabled: bool,
     pub skill_installed: bool,
@@ -730,6 +740,8 @@ pub struct DailyCachePoint {
     pub l1_hits: i64,
     pub l2_hits: i64,
     pub tokens_served: i64,
+    #[serde(default)]
+    pub writes: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

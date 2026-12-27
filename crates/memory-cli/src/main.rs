@@ -1663,7 +1663,27 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
 
             let mut emitted_l1_items: Vec<String> = Vec::new();
             for card in &ctx.l1_cards {
-                let item = format!("[{}] {}", card.kind, redact_secrets(&card.title));
+                let date = if card.updated_at.len() >= 10 {
+                    &card.updated_at[..10]
+                } else if card.created_at.len() >= 10 {
+                    &card.created_at[..10]
+                } else {
+                    "-"
+                };
+                let raw_summary = if !card.summary.trim().is_empty() {
+                    card.summary.trim()
+                } else {
+                    card.body.trim()
+                };
+                let summary_part = memory_core::truncate_chars(&redact_secrets(raw_summary), 90);
+                let item = format!(
+                    "[{} {} id:{}] {}: {}",
+                    card.kind,
+                    date,
+                    card.id,
+                    redact_secrets(&card.title),
+                    summary_part
+                );
                 emitted_l1_items.push(item);
                 let candidate = assemble_summary(&emitted_l1_items);
                 if estimate_tokens(&candidate) > SESSION_START_BUDGET {
@@ -1725,7 +1745,7 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                     ),
                 });
             }
-            output::print_json(&json!({
+            let mut out_json = json!({
                 "hook": "session-start",
                 "project": project,
                 "tokens": total_tokens_served,
@@ -1733,7 +1753,14 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 "has_active_handoff": ho_line.is_some(),
                 "pending_count": ctx.pending_count,
                 "conflict_count": ctx.conflict_count,
-            }))?;
+            });
+            if !summary.is_empty() {
+                out_json["hookSpecificOutput"] = json!({
+                    "hookEventName": "SessionStart",
+                    "additionalContext": summary,
+                });
+            }
+            output::print_json(&out_json)?;
         }
         Some(("user-prompt-submit", _)) => {
             const RECALL_MAX_AGE_SECS: i64 = 180 * 86_400;
@@ -1882,13 +1909,21 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                         .to_string(),
                 );
             }
-            output::print_json(&json!({
+            let reminder = reminder_parts.join("\n");
+            let mut out_json = json!({
                 "hook": "user-prompt-submit",
                 "project": project,
                 "terms": terms,
                 "hits": hits,
-                "reminder": reminder_parts.join("\n"),
-            }))?;
+                "reminder": reminder,
+            });
+            if !reminder.is_empty() {
+                out_json["hookSpecificOutput"] = json!({
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": reminder,
+                });
+            }
+            output::print_json(&out_json)?;
         }
         Some(("stop", _)) => {
             let cfg = match home.load_config() {

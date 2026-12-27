@@ -461,8 +461,10 @@ fn generic_adapter_namespaces_short_and_non_uuid_session_ids() {
 
 #[test]
 fn upsert_memory_protects_ownership_and_exports_guardrail_notice() {
-    assert!(MEMORY_GUARDRAIL_NOTICE.contains("memory_invalidate"));
-    assert!(MEMORY_GUARDRAIL_NOTICE.contains("memory_propose"));
+    assert!(MEMORY_GUARDRAIL_NOTICE.contains("memory_l1_write(status=\"stale\")"));
+    assert!(MEMORY_GUARDRAIL_NOTICE.contains("memory_l0_invalidate"));
+    assert!(MEMORY_GUARDRAIL_NOTICE.contains("propose_project_memory"));
+    assert!(MEMORY_GUARDRAIL_NOTICE.contains("mrecall memory invalidate"));
 
     let db = MemoryDb::open_in_memory().unwrap();
     let original = upsert_memory(

@@ -103,6 +103,22 @@ pub(crate) fn count_project_brief_updates(db: &MemoryDb, project: &str) -> Resul
     Ok(count)
 }
 
+pub(crate) fn last_successful_run_had_obsolete(db: &MemoryDb, project: &str) -> Result<bool> {
+    let obsolete_marked: Option<i64> = db
+        .conn()
+        .query_row(
+            "SELECT obsolete_marked
+             FROM organize_runs
+             WHERE project = ?1 AND status IN ('ok', 'noop')
+             ORDER BY created_epoch DESC, rowid DESC
+             LIMIT 1",
+            params![project.trim()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(obsolete_marked.unwrap_or(0) > 0)
+}
+
 pub(crate) fn capture_project_l1_snapshot(
     db: &MemoryDb,
     project: &str,
@@ -482,14 +498,18 @@ pub fn evaluate_auto_organize_candidates(
         }
 
         let idle_secs = (now_epoch - latest_activity_epoch).max(0);
-        let cooldown_remaining_secs = if last_run_epoch > 0 {
+        let is_partial_backlog =
+            watermark.as_ref().is_some_and(|w| w.last_status == "partial") && new_events > 0;
+        let cooldown_remaining_secs = if is_partial_backlog {
+            0
+        } else if last_run_epoch > 0 {
             (last_run_epoch + cooldown_secs - now_epoch).max(0)
         } else {
             0
         };
 
-        let events_threshold_met =
-            new_events >= cfg.min_new_events && new_sessions >= cfg.min_new_sessions;
+        let events_threshold_met = is_partial_backlog
+            || (new_events >= cfg.min_new_events && new_sessions >= cfg.min_new_sessions);
         let native_threshold_met = new_native_memories >= cfg.min_new_native_memories;
 
         let skip_reason = if next_retry_epoch > now_epoch {
@@ -513,7 +533,7 @@ pub fn evaluate_auto_organize_candidates(
             ))
         } else if cooldown_remaining_secs > 0 {
             Some(format!("cooldown ({cooldown_remaining_secs}s remaining)"))
-        } else if idle_secs < idle_threshold_secs {
+        } else if !is_partial_backlog && idle_secs < idle_threshold_secs {
             Some(format!(
                 "active recently (idle {idle_secs}s < {idle_threshold_secs}s)"
             ))

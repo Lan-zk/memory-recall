@@ -230,10 +230,38 @@ pub fn print_schema(tables: &[TableSchema]) {
 pub fn print_agents(agents: &[AgentConnectStatus]) {
     for a in agents {
         let scope = a.configured_scope.as_deref().unwrap_or("-");
+        let mut flags = Vec::new();
+        if a.mcp_configured && !a.mcp_binary_valid {
+            flags.push("mcp_binary_missing");
+        }
+        if a.hook_enabled && !a.hook_binary_valid {
+            flags.push("hook_binary_missing");
+        }
+        if let Some(ref warn) = a.hook_prereq_warning {
+            flags.push(warn.as_str());
+        }
+        let warn_suffix = if flags.is_empty() {
+            String::new()
+        } else {
+            format!(" [WARN: {}]", flags.join(", "))
+        };
         println!(
-            "{:<14} detected={:<5} mcp={:<5} scope={:<14} hooks={:<5} skill={:<5} {}",
+            "{:<14} detected={:<5} mcp={:<5} scope={:<14} hooks={:<5} skill={:<5} {}{warn_suffix}",
             a.display_name, a.detected, a.mcp_configured, scope, a.hook_enabled, a.skill_installed, a.config_path
         );
+        if a.mcp_configured && !a.mcp_binary_valid {
+            if let Some(ref bin) = a.mcp_binary_path {
+                println!("    ! MCP binary missing: {bin}");
+            }
+        }
+        if a.hook_enabled && !a.hook_binary_valid {
+            if let Some(ref bin) = a.hook_binary_path {
+                println!("    ! Hook binary missing: {bin}");
+            }
+        }
+        if let Some(ref warn) = a.hook_prereq_warning {
+            println!("    ! Hook prerequisite warning: {warn}");
+        }
     }
 }
 

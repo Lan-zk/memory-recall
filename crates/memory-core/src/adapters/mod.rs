@@ -1,11 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
 
 use crate::db::MemoryDb;
 use crate::error::Result;
-use crate::models::{AdapterSyncStats, NewEvent, WatermarkRecord};
+use crate::models::{AdapterSyncStats, NewEvent, SourceKind, WatermarkRecord};
 use crate::text::{canonical_project_from_path, fnv1a_64, now_iso_and_epoch, truncate_chars};
 
 pub mod antigravity;
@@ -280,8 +280,134 @@ impl AdapterRoots {
         if let Some(parent) = self.hermes_db_path.parent() {
             dirs.push(parent.to_path_buf());
         }
+        for dir in &self.native_memories.antigravity_knowledge_dirs {
+            if !dirs.contains(dir) {
+                dirs.push(dir.clone());
+            }
+        }
         dirs
     }
+
+    /// Map changed filesystem paths to the deduplicated built-in sources they belong to,
+    /// preserving `SourceKind::all_builtin()` order.
+    pub fn sources_for_paths(&self, paths: &[PathBuf]) -> Vec<SourceKind> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let mut matched = Vec::new();
+        for &kind in SourceKind::all_builtin() {
+            if self.paths_match_source(kind, paths) {
+                matched.push(kind);
+            }
+        }
+        matched
+    }
+
+    /// Return true when any changed path falls within configured native memory files or dirs.
+    pub fn touches_native_memories(&self, paths: &[PathBuf]) -> bool {
+        if paths.is_empty() {
+            return false;
+        }
+        let nm = &self.native_memories;
+        let single_roots = [
+            nm.claude_projects_dir.as_path(),
+            nm.claude_global_md.as_path(),
+            nm.zcode_memories_dir.as_path(),
+            nm.codex_dir.as_path(),
+            nm.antigravity_gemini_md.as_path(),
+            nm.dsh_agents_md.as_path(),
+            nm.opencode_agents_md.as_path(),
+            nm.cursor_rules_dir.as_path(),
+        ];
+        paths.iter().any(|path| {
+            single_roots
+                .iter()
+                .any(|root| path_starts_with_normalized(path, root))
+                || nm
+                    .antigravity_knowledge_dirs
+                    .iter()
+                    .any(|root| path_starts_with_normalized(path, root))
+        })
+    }
+
+    fn paths_match_source(&self, kind: SourceKind, paths: &[PathBuf]) -> bool {
+        let any_matches = |root: &Path| {
+            paths
+                .iter()
+                .any(|path| path_starts_with_normalized(path, root))
+        };
+        let parent_matches = |file_path: &Path| {
+            file_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .is_some_and(any_matches)
+        };
+        match kind {
+            SourceKind::Claude => any_matches(&self.claude_projects_dir),
+            SourceKind::Codex => {
+                any_matches(&self.codex_sessions_dir)
+                    || any_matches(&self.codex_archived_sessions_dir)
+            }
+            SourceKind::Dsh => any_matches(&self.dsh_sessions_dir),
+            SourceKind::Opencode => {
+                any_matches(&self.opencode_storage_dir) || parent_matches(&self.opencode_db_path)
+            }
+            SourceKind::Antigravity => {
+                any_matches(&self.antigravity_sessions_dir)
+                    || self.antigravity_extra_dirs.iter().any(|d| any_matches(d))
+            }
+            SourceKind::Zcode => {
+                any_matches(&self.zcode_sessions_dir) || parent_matches(&self.zcode_db_path)
+            }
+            SourceKind::Cursor => {
+                any_matches(&self.cursor_workspace_storage_dir)
+                    || self
+                        .cursor_workspace_storage_dir
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .map(|user_dir| user_dir.join("globalStorage"))
+                        .is_some_and(|dir| any_matches(&dir))
+            }
+            SourceKind::GeminiCli => any_matches(&self.gemini_cli_dir),
+            SourceKind::Workbuddy => any_matches(&self.workbuddy_projects_dir),
+            SourceKind::Hermes => parent_matches(&self.hermes_db_path),
+            SourceKind::Pi => any_matches(&self.pi_sessions_dir),
+            SourceKind::Omp => any_matches(&self.omp_sessions_dir),
+            SourceKind::QwenWork => self.qwen_work_dirs.iter().any(|d| any_matches(d)),
+            SourceKind::TraeCn => self.trae_cn_capture_dirs.iter().any(|d| any_matches(d)),
+            SourceKind::GrokBot => any_matches(&self.grok_bot_exports_dir),
+            SourceKind::Generic | SourceKind::Manual => false,
+        }
+    }
+}
+
+fn normalized_path_components(path: &Path) -> Vec<Component<'_>> {
+    let mut out = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.last(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !matches!(out.last(), Some(Component::RootDir | Component::Prefix(_))) {
+                    out.push(comp);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Component-wise normalized prefix match (handles trailing separators, `.` and `..`,
+/// and avoids false matches against sibling directories sharing a string prefix).
+pub(crate) fn path_starts_with_normalized(path: &Path, root: &Path) -> bool {
+    let root_comps = normalized_path_components(root);
+    if root_comps.is_empty() {
+        return false;
+    }
+    let path_comps = normalized_path_components(path);
+    path_comps.len() >= root_comps.len() && path_comps[..root_comps.len()] == root_comps[..]
 }
 
 pub(crate) fn file_mtime_and_size(path: &Path) -> Option<(i64, i64)> {

@@ -12,7 +12,7 @@ use crate::text::{estimate_tokens, now_iso_and_epoch, truncate_chars};
 use crate::tokenizer::tokenize_for_fts;
 
 /// Anti-anchoring notice attached to recalled memory context for coding agents.
-pub const MEMORY_GUARDRAIL_NOTICE: &str = "以下记忆为历史工作参考，可能随代码演进过期；如与当前仓库代码或 git 状态冲突，请以当前代码为准，并顺手调用 memory_invalidate / memory_propose 修正。";
+pub const MEMORY_GUARDRAIL_NOTICE: &str = "以下记忆为历史工作参考，可能随代码演进过期；如与当前仓库代码或 git 状态冲突，请以当前代码为准，并调用 memory_l1_write(status=\"stale\") / memory_l0_invalidate / propose_project_memory（或 mrecall memory invalidate <id>）修正。";
 
 /// Upsert a memory record directly (without overlap conflict gating).
 pub fn upsert_memory(db: &MemoryDb, input: &MemoryInput) -> Result<MemoryRecord> {

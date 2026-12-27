@@ -1668,6 +1668,13 @@ impl MemoryDb {
         Ok(id)
     }
 
+    pub fn latest_event_id(&self) -> Result<i64> {
+        let id: i64 = self
+            .conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |r| r.get(0))?;
+        Ok(id)
+    }
+
     pub fn latest_session_for_project(&self, project: &str) -> Result<Option<(String, String)>> {
         let trimmed = project.trim();
         if trimmed.is_empty() {
@@ -1869,6 +1876,12 @@ impl MemoryDb {
                     total_writes_all += 1;
                     if in_7d {
                         total_writes_7d += 1;
+                    }
+                    if let Some(dt) = chrono::DateTime::from_timestamp(created_epoch, 0) {
+                        let day_key = dt.format("%m-%d").to_string();
+                        if let Some(&idx) = daily_idx.get(&day_key) {
+                            daily_7d[idx].writes += 1;
+                        }
                     }
                 }
                 continue;

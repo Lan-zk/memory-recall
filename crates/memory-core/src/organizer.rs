@@ -3,6 +3,7 @@
 //! isolated headless mode with progress/cancel/timeout control, parses strict JSON output,
 //! and applies brief/card/obsolete updates safely.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -20,8 +21,9 @@ use crate::ai_provider::{
 };
 use crate::auto_organize::{
     capture_project_l1_snapshot, count_project_brief_updates, epoch_to_iso_rfc3339,
-    get_organize_watermark, insert_organize_run, is_quota_or_auth_error, upsert_organize_watermark,
-    OrganizeRunRecord, OrganizeWatermarkRecord,
+    get_organize_watermark, insert_organize_run, is_quota_or_auth_error,
+    last_successful_run_had_obsolete, upsert_organize_watermark, OrganizeRunRecord,
+    OrganizeWatermarkRecord,
 };
 use crate::config::{configure_background_command, resolve_user_home_dir, AppConfig, OrganizeEngine};
 use crate::db::MemoryDb;
@@ -763,11 +765,7 @@ fn preview_organize_scope_inner(
         sessions.truncate(max_sessions);
 
         'outer: for sess in &sessions {
-            let Some(detail) = db.get_session_detail(&sess.session_id, MAX_EVENTS_PER_SESSION)?
-            else {
-                continue;
-            };
-            let events = detail.events;
+            let events = db.get_session_tail_turns(&sess.session_id, MAX_EVENTS_PER_SESSION)?;
             if events.is_empty() {
                 continue;
             }
@@ -1074,6 +1072,9 @@ pub fn build_organize_prompt(
         out.push_str("- 本次为增量整理：若新增内容没有值得长期保留的架构决策、规则、避坑点或简报更新，请直接返回 `\"brief\": null` 与 `\"cards\": []`（no-op），不要硬凑填充内容。\n");
     }
     out.push_str("- 若新决策明确替代某条现有 L1 记忆，请在卡片中设置 `\"supersedes_memory_id\"` 为旧记忆 ID。\n");
+    out.push_str("- 架构演进与冲突审计：较新对话中的架构重构、决策反转或更新约束**永远覆盖旧卡片**。\n");
+    out.push_str("- 逐条审计下方每一条 [HOT] 与 active L1 卡片摘要：凡其前提或决策已被新摘要推翻或替代，**必须**在替代新卡中填写 `supersedes_memory_id` 或将该旧卡 ID 列入 `obsolete_memory_ids`。\n");
+    out.push_str("- 更新 `brief` 时，**必须**删除或重写任何与新决策或已标记 `obsolete_memory_ids` 卡片矛盾的条款。\n");
     if req.include_native_memories {
         out.push_str("- 若摘要包含 `## 各 Agent 原生记忆（跨 Agent 去重整合）`，请融合不同 Agent 的原生记忆与近期会话：去重合并相同规则/偏好、识别并消解冲突（以最新有证据的结论为准）。\n");
     }
@@ -1087,28 +1088,38 @@ pub fn build_organize_prompt(
         }
     }
 
-    if (req.check_obsolete || req.extract_memories) && !existing_memories.is_empty() {
-        let mut sorted_mems: Vec<&MemoryRecord> = existing_memories.iter().collect();
-        sorted_mems.sort_by_key(|m| {
-            if m.tier == "l1" && m.status == "active" {
-                0
-            } else if m.status == "active" {
-                1
-            } else {
-                2
+    if req.check_obsolete || req.extract_memories {
+        let mut sorted_mems: Vec<&MemoryRecord> = existing_memories
+            .iter()
+            .filter(|m| m.tier == "l1" && m.status == "active")
+            .collect();
+        if !sorted_mems.is_empty() {
+            sorted_mems.sort_by_key(|m| {
+                (
+                    !m.auto_load,
+                    Reverse(m.updated_at.as_str()),
+                    Reverse(m.created_at.as_str()),
+                )
+            });
+            out.push_str("## 现有 active L1 记忆（按热缓存与更新时间排序；避免重复，并逐条审计是否已过时或被替代）\n");
+            for m in sorted_mems.into_iter().take(40) {
+                let slot = if m.auto_load { "[HOT]" } else { "[COLD]" };
+                let date: String = m.updated_at.chars().take(10).collect();
+                let title = truncate_chars(&redact_secrets(&m.title), 60);
+                let excerpt_src = if m.summary.trim().is_empty() {
+                    m.body.as_str()
+                } else {
+                    m.summary.as_str()
+                };
+                let excerpt =
+                    truncate_chars(&compact_whitespace(&redact_secrets(excerpt_src)), 140);
+                out.push_str(&format!(
+                    "- `{}` | {} | {} | {} | {} — {}\n",
+                    m.id, slot, m.kind, date, title, excerpt
+                ));
             }
-        });
-        out.push_str("## 现有项目记忆（避免重复；仅将明确过时的 ID 放入 obsolete_memory_ids）\n");
-        for m in sorted_mems.into_iter().take(40) {
-            out.push_str(&format!(
-                "- `{}` | {} | {} | {}\n",
-                m.id,
-                m.kind,
-                m.status,
-                truncate_chars(&redact_secrets(&m.title), 60)
-            ));
+            out.push('\n');
         }
-        out.push('\n');
     }
 
     out.push_str("## 脱敏历史对话摘要\n");
@@ -1926,12 +1937,14 @@ where
         .collect::<Vec<_>>();
     let valid_obsolete_ids = valid_obsolete_l1_ids(&existing_memories);
     let prior_brief_updates = count_project_brief_updates(db, &preview.project_key)?;
-    let prompt_existing_brief =
-        if prior_brief_updates > 0 && prior_brief_updates % L0_REGROUND_INTERVAL == 0 {
-            None
-        } else {
-            existing_brief.as_deref()
-        };
+    let prompt_existing_brief = if (prior_brief_updates > 0
+        && prior_brief_updates % L0_REGROUND_INTERVAL == 0)
+        || last_successful_run_had_obsolete(db, &preview.project_key)?
+    {
+        None
+    } else {
+        existing_brief.as_deref()
+    };
 
     let prompt = build_organize_prompt(req, &preview, prompt_existing_brief, &existing_memories);
     let tmp_out_path = if agent.id == "codex" {
@@ -2222,6 +2235,7 @@ where
                     .filter(|m| m.tier == "l1" && m.status == "active")
                     .cloned()
                     .collect();
+                let mut created_this_run: HashSet<String> = HashSet::new();
                 let mut auto_load_count = active_l1.iter().filter(|m| m.auto_load).count();
                 let mut auto_load_tokens: usize = active_l1
                     .iter()
@@ -2330,10 +2344,40 @@ where
                         }
                     }
 
-                    // Auto-load budget cap (< 12 auto-loaded L1 cards AND < 2800 tokens).
+                    // Auto-load budget cap (< 12 auto-loaded L1 cards AND < 2800 tokens),
+                    // with LRU/recency eviction of older hot cards from prior runs.
                     let summary = truncate_chars(&compact_whitespace(&card.content), 110);
                     let est_tok =
                         estimate_tokens(&format!("{}\n{}\n{}", card.title, summary, card.content));
+                    if tier_wants_hot && est_tok < AUTO_LOAD_MAX_TOKENS {
+                        while auto_load_count >= AUTO_LOAD_MAX_CARDS
+                            || auto_load_tokens + est_tok >= AUTO_LOAD_MAX_TOKENS
+                        {
+                            let victim_id = active_l1
+                                .iter()
+                                .filter(|m| m.auto_load && !created_this_run.contains(&m.id))
+                                .min_by(|a, b| {
+                                    (a.updated_at.as_str(), a.created_at.as_str(), a.id.as_str())
+                                        .cmp(&(
+                                            b.updated_at.as_str(),
+                                            b.created_at.as_str(),
+                                            b.id.as_str(),
+                                        ))
+                                })
+                                .map(|m| m.id.clone());
+                            let Some(victim_id) = victim_id else {
+                                break;
+                            };
+                            demote_memory_to_cold(db, &victim_id, &now_iso)?;
+                            demoted_count += 1;
+                            if let Some(victim) = active_l1.iter_mut().find(|m| m.id == victim_id) {
+                                victim.auto_load = false;
+                                auto_load_count = auto_load_count.saturating_sub(1);
+                                auto_load_tokens = auto_load_tokens
+                                    .saturating_sub(victim.token_estimate.max(1) as usize);
+                            }
+                        }
+                    }
                     let auto_load = tier_wants_hot
                         && auto_load_count < AUTO_LOAD_MAX_CARDS
                         && auto_load_tokens + est_tok < AUTO_LOAD_MAX_TOKENS;
@@ -2358,6 +2402,7 @@ where
                         },
                     )?;
                     l1_snapshot.created_ids.push(rec.id.clone());
+                    created_this_run.insert(rec.id.clone());
                     l1_mutated = true;
                     cards_applied += 1;
                     if rec.auto_load {
@@ -2429,7 +2474,7 @@ where
     if demoted_count > 0 {
         append_warning(
             &mut raw_warning,
-            &format!("demoted {demoted_count} overlapping active L1 card(s) to cold"),
+            &format!("demoted {demoted_count} active L1 card(s) to cold"),
         );
     }
 
@@ -2441,7 +2486,7 @@ where
         .actual_input_tokens
         .unwrap_or(preview.estimated_input_tokens as u64) as i64;
     let recorded_output_tokens = parsed.actual_output_tokens.unwrap_or(0) as i64;
-    let l1_snapshot_json = if l1_mutated {
+    let l1_snapshot_json = if l1_mutated || demoted_count > 0 || obsolete_marked_count > 0 {
         serde_json::to_string(&l1_snapshot).unwrap_or_default()
     } else {
         String::new()
@@ -2497,7 +2542,11 @@ where
                 .max(preview.max_native_mtime),
             last_run_at: now_iso,
             last_run_epoch: now_epoch,
-            last_status: "ok".to_string(),
+            last_status: if preview.next_event_id.is_some() {
+                "partial".to_string()
+            } else {
+                "ok".to_string()
+            },
             consecutive_failures: 0,
             next_retry_epoch: 0,
         };
@@ -2734,12 +2783,14 @@ where
             .collect::<Vec<_>>();
     let valid_obsolete_ids = valid_obsolete_l1_ids(&existing_memories);
     let prior_brief_updates = count_project_brief_updates(db, &preview.project_key)?;
-    let prompt_existing_brief =
-        if prior_brief_updates > 0 && prior_brief_updates % L0_REGROUND_INTERVAL == 0 {
-            None
-        } else {
-            existing_brief.as_deref()
-        };
+    let prompt_existing_brief = if (prior_brief_updates > 0
+        && prior_brief_updates % L0_REGROUND_INTERVAL == 0)
+        || last_successful_run_had_obsolete(db, &preview.project_key)?
+    {
+        None
+    } else {
+        existing_brief.as_deref()
+    };
 
     let prompt = build_organize_prompt(
         req,

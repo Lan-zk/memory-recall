@@ -718,6 +718,7 @@ fn cli_hooks_trae_single_stdin_stop_fail_closed_session_start_and_recall_snr() {
     let empty_ss_json: Value = serde_json::from_slice(&empty_ss_out.stdout).unwrap();
     assert_eq!(empty_ss_json["summary"], "");
     assert_eq!(empty_ss_json["tokens"], 0);
+    assert!(empty_ss_json.get("hookSpecificOutput").is_none());
     let db = memory_core::MemoryDb::open_home(&home_obj).unwrap();
     let empty_stats = db.cache_telemetry_summary(Some("empty-proj"), 20).unwrap();
     let empty_l1_hits = empty_stats
@@ -732,7 +733,7 @@ fn cli_hooks_trae_single_stdin_stop_fail_closed_session_start_and_recall_snr() {
     // emits L1 compact titles, and records accurate L1 hit telemetry.
     let worktree_arg = "/Users/dev/orca/workspaces/myrepo/feat-hardening";
     memory_core::write_l0(&db, "myrepo", "Canonical brief for myrepo.", Some("claude")).unwrap();
-    memory_core::upsert_memory(
+    let l1_card = memory_core::upsert_memory(
         &db,
         &memory_core::MemoryInput {
             id: None,
@@ -765,8 +766,17 @@ fn cli_hooks_trae_single_stdin_stop_fail_closed_session_start_and_recall_snr() {
     let ss_json: Value = serde_json::from_slice(&ss_out.stdout).unwrap();
     assert_eq!(ss_json["project"], "myrepo");
     let summary = ss_json["summary"].as_str().unwrap();
+    let expected_date = &l1_card.updated_at[..10];
+    let expected_l1_line = format!(
+        "Key memories: [decision {expected_date} id:{}] Use WAL SQLite backups: Use online backup API",
+        l1_card.id
+    );
     assert!(summary.starts_with(memory_core::MEMORY_GUARDRAIL_NOTICE));
-    assert!(summary.contains("Use WAL SQLite backups"));
+    assert!(summary.contains(expected_date));
+    assert!(summary.contains(&format!("id:{}", l1_card.id)));
+    assert!(summary.contains("Use WAL SQLite backups: Use online backup API"));
+    assert_eq!(ss_json["hookSpecificOutput"]["hookEventName"], "SessionStart");
+    assert_eq!(ss_json["hookSpecificOutput"]["additionalContext"], summary);
     assert_eq!(
         ss_json["tokens"].as_u64().unwrap() as usize,
         memory_core::estimate_tokens(summary)
@@ -781,7 +791,7 @@ fn cli_hooks_trae_single_stdin_stop_fail_closed_session_start_and_recall_snr() {
     assert_eq!(l1_tier.hits_7d, 1);
     assert_eq!(
         l1_tier.tokens_served_7d as usize,
-        memory_core::estimate_tokens("Key memories: [decision] Use WAL SQLite backups")
+        memory_core::estimate_tokens(&expected_l1_line)
     );
 
     // 5. user-prompt-submit recall SNR: filters subagent & tool-only sessions, deduplicates
@@ -865,8 +875,16 @@ fn cli_hooks_trae_single_stdin_stop_fail_closed_session_start_and_recall_snr() {
     assert!(reminder.contains("verify against current code"));
     assert!(!reminder.contains("sk-rawdbsecret9876543210"));
     assert!(!reminder.contains("sk-titlesecret9876543210"));
+    assert_eq!(
+        recall_json["hookSpecificOutput"]["hookEventName"],
+        "UserPromptSubmit"
+    );
+    assert_eq!(
+        recall_json["hookSpecificOutput"]["additionalContext"],
+        reminder
+    );
 
-    // Weak match older than 180 days returns 0 hits cleanly
+    // Weak match older than 180 days returns 0 hits cleanly and omits hookSpecificOutput
     let mut old_child = mrecall_cmd(&fake_home, &mem_home)
         .args(["--project", "myrepo", "hook", "user-prompt-submit"])
         .stdin(Stdio::piped())
@@ -883,4 +901,6 @@ fn cli_hooks_trae_single_stdin_stop_fail_closed_session_start_and_recall_snr() {
     assert!(old_out.status.success());
     let old_json: Value = serde_json::from_slice(&old_out.stdout).unwrap();
     assert_eq!(old_json["hits"].as_array().unwrap().len(), 0);
+    assert_eq!(old_json["reminder"], "");
+    assert!(old_json.get("hookSpecificOutput").is_none());
 }
