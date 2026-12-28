@@ -2,6 +2,23 @@
 
 All notable changes to Memory Recall are documented in this file.
 
+## [0.2.8] - 2026-12-28
+
+### 💬 会话查看器重构（按轮次折叠 + 分页加载）
+- **按轮次折叠**：会话按「用户提问 → 中间步骤（工具调用、系统记录、中间回答）折叠为 N 步 → 最终助手回答直接展示」组织，支持逐轮展开；会话内搜索命中时自动展开所在轮次。
+- **系统提醒降噪**：系统注入的提醒、环境块与时间变更显示为「系统提醒」而非用户消息，不提供「记住」操作、不计入用户轮次。
+- **从头分页加载**：会话历史从第一条开始展示，每页 100 条事件，底部「加载更多消息」按页追加；`get_session_detail` 上限提升至 50,000 条事件。
+- **双语文案**：新增 `role_system_note`、`steps_count`、`load_more` 等中英文文案，并将隐藏项统一为「工具/系统记录」。
+
+### 🧭 会话解析与子 Agent 识别
+- **系统注入过滤**：新增 `is_synthetic_user_text` 统一识别 ZCode 英文提醒/环境块/日期变更与 Claude XML 包装等系统消息；ZCode 解析优先按 `semantics.origin` 判定真实用户，跳过 synthetic/ignored part；distill 噪音判定接入同一分类器。
+- **子 Agent 标记**：新增 `is_subagent_session_id` 识别 `sess_subagent_*` / `agent-*`，ZCode 读取 `task_type` / `parent_id` 写入元数据；启动时自动为历史会话补标，会话列表默认按元数据与 ID 双重过滤，支持 `overview --include-subagents`。
+- **测试与修复**：修复 `overview --include-subagents` 未传递子 Agent 过滤条件的问题，补充分类器与子 Agent 回归测试。
+
+### 🔍 搜索按会话限流
+- **per_session 截断**：`search_events` 使用窗口函数按 `session_id` 限制单会话命中数，避免单个长会话刷屏并保留其他会话结果。
+- **CLI / MCP / GUI 统一**：`mrecall search --per-session` 默认 2（0 表示不限），MCP `memory_search` 暴露 `per_session` 参数，GUI 会话搜索默认每会话 2 条；新增长会话刷屏回归测试。
+
 ## [0.2.7] - 2026-12-28
 
 ### 🔌 连接 Agent 页面重构（方案 4 · 中枢总线扩展坞）
