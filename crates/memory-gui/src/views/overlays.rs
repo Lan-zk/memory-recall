@@ -18,9 +18,10 @@ use memory_core::{is_noise_project_path, UninstallPlan, CURRENT_APP_VERSION};
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    build_batch_connect_plan, build_palette_items, count_curated_projects, count_hidden_projects,
-    filter_projects_for_tab, format_bytes, is_hidden_project, is_pinned_project,
-    merge_projects_with_custom, PaletteAction, ProjectPickerTab, ToastTone, UpdateUiState,
+    build_batch_connect_plan_filtered, build_palette_items, count_curated_projects,
+    count_hidden_projects, filter_projects_for_tab, format_bytes, is_hidden_project,
+    is_pinned_project, merge_projects_with_custom, PaletteAction, ProjectPickerTab, ToastTone,
+    UpdateUiState,
 };
 use crate::theme::{
     action_btn, code_well, ease_out_expo, modal_shadow, notice_banner, pal, pill,
@@ -1767,7 +1768,10 @@ pub fn render_batch_connect_modal(
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let p = pal();
-    let plan = build_batch_connect_plan(&app.snapshot.connect_agents);
+    let plan = build_batch_connect_plan_filtered(
+        &app.snapshot.connect_agents,
+        &app.connect_batch_selected,
+    );
     let running = app.connect_batch_running;
     let count = plan.items.len();
 

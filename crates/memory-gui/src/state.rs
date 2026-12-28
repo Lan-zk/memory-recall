@@ -82,7 +82,6 @@ pub struct TransferAiSummaryState {
 pub enum ProjectTab {
     Context,
     Handoff,
-    #[allow(dead_code)]
     Review,
 }
 
@@ -96,7 +95,6 @@ pub enum ProjectPickerTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewScope {
     CurrentProject,
-    #[allow(dead_code)]
     AllProjects,
 }
 
@@ -152,6 +150,16 @@ pub struct AllProjectsL0Summary {
     pub max_project_tokens: usize,
     pub max_project_name: Option<String>,
     pub rows: Vec<ProjectL0Footprint>,
+}
+
+/// Filter chip on the Connect Agent bus rail.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConnectFilter {
+    #[default]
+    All,
+    Online,
+    Pending,
+    NotInstalled,
 }
 
 /// Top-level category tabs of the Settings page.
@@ -1473,6 +1481,33 @@ pub fn organize_run_can_rollback(run: &OrganizeRunRecord) -> bool {
     run.brief_updated && run.previous_brief.is_some()
 }
 
+/// Counts of organized cards by persisted status: `(active, pending, conflict)`.
+pub fn organize_card_counts(cards: &[memory_core::OrganizedCardPreview]) -> (usize, usize, usize) {
+    let mut active = 0usize;
+    let mut pending = 0usize;
+    let mut conflict = 0usize;
+    for card in cards {
+        match card.status.as_str() {
+            "active" => active += 1,
+            "conflict" => conflict += 1,
+            _ => pending += 1,
+        }
+    }
+    (active, pending, conflict)
+}
+
+/// True when an organize result still carries review work that has not taken effect:
+/// pending/conflict cards, or a brief suggestion the user has not adopted yet.
+pub fn organize_result_awaits_review(
+    res: &memory_core::OrganizeResult,
+    brief_rolled_back: bool,
+) -> bool {
+    let (_, pending, conflict) = organize_card_counts(&res.cards);
+    pending > 0
+        || conflict > 0
+        || (res.proposed_brief.is_some() && !res.brief_applied && !brief_rolled_back)
+}
+
 /// Ambient auto-run strip summary.
 pub fn auto_run_strip_text(run: &OrganizeRunRecord) -> String {
     let mut parts = Vec::new();
@@ -1787,6 +1822,23 @@ pub fn build_batch_connect_plan(agents: &[AgentConnectStatus]) -> BatchConnectPl
     plan
 }
 
+/// Build the batch connect plan restricted to a checked selection from the bus rail.
+/// Falls back to the full detected plan when the selection is empty.
+pub fn build_batch_connect_plan_filtered(
+    agents: &[AgentConnectStatus],
+    selected: &BTreeSet<String>,
+) -> BatchConnectPlan {
+    if selected.is_empty() {
+        return build_batch_connect_plan(agents);
+    }
+    let picked: Vec<AgentConnectStatus> = agents
+        .iter()
+        .filter(|a| selected.contains(&a.agent))
+        .cloned()
+        .collect();
+    build_batch_connect_plan(&picked)
+}
+
 /// Map a session's computed `handoff_state` to a compact badge label and semantic pill tone.
 pub fn handoff_state_badge(state: &str) -> Option<(String, crate::theme::PillTone)> {
     use crate::theme::PillTone;
@@ -2072,6 +2124,57 @@ mod tests {
     }
 
     #[test]
+    fn organize_result_card_counts_and_review_state() {
+        let card = |status: &str| memory_core::OrganizedCardPreview {
+            memory_id: None,
+            kind: "decision".into(),
+            title: "T".into(),
+            content: "C".into(),
+            confidence: 0.9,
+            status: status.into(),
+            evidence_event_ids: vec![],
+        };
+        assert_eq!(
+            organize_card_counts(&[
+                card("active"),
+                card("active"),
+                card("pending"),
+                card("conflict"),
+            ]),
+            (2, 1, 1)
+        );
+
+        let mut res = memory_core::OrganizeResult {
+            agent_id: "builtin:openai".into(),
+            model_used: None,
+            effort_used: None,
+            elapsed_ms: 0,
+            estimated_input_tokens: 0,
+            actual_input_tokens: None,
+            actual_output_tokens: None,
+            proposed_brief: Some("brief".into()),
+            brief_applied: false,
+            cards: vec![card("pending")],
+            obsolete_memory_ids: vec![],
+            obsolete_marked_count: 0,
+            raw_warning: None,
+            run_id: None,
+        };
+        assert!(organize_result_awaits_review(&res, false));
+        assert!(organize_result_awaits_review(&res, true));
+        res.cards.clear();
+        assert!(organize_result_awaits_review(&res, false));
+        assert!(!organize_result_awaits_review(&res, true));
+        res.brief_applied = true;
+        assert!(!organize_result_awaits_review(&res, false));
+        res.proposed_brief = None;
+        res.brief_applied = false;
+        assert!(!organize_result_awaits_review(&res, false));
+        res.cards = vec![card("conflict")];
+        assert!(organize_result_awaits_review(&res, false));
+    }
+
+    #[test]
     fn auto_organize_helpers_format_and_pick() {
         let _guard = crate::i18n::TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev = memory_core::current_app_locale();
@@ -2109,7 +2212,6 @@ mod tests {
         crate::i18n::apply_locale(prev);
         assert!(organize_run_can_rollback(&run));
         assert!(!organize_run_can_rollback(&mk_run("auto", "ok", false, 1, 1)));
-
         let runs = vec![run.clone()];
         let mut dismissed = BTreeSet::new();
         assert!(pick_ambient_auto_run(&runs, "memory-recall", &dismissed, 1_000_000 + 3_600).is_some());
