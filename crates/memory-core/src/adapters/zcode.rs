@@ -13,7 +13,9 @@ use crate::adapters::{
 use crate::db::MemoryDb;
 use crate::error::Result;
 use crate::models::{AdapterSyncStats, NewEvent};
-use crate::text::{normalize_timestamp, truncate_chars};
+use crate::text::{
+    is_subagent_session_id, is_synthetic_user_text, normalize_timestamp, truncate_chars,
+};
 
 const ZCODE_SQLITE_BATCH: i64 = 4000;
 
@@ -98,18 +100,39 @@ fn sync_zcode_sqlite(db: &MemoryDb, db_path: &Path, stats: &mut AdapterSyncStats
     }
 
     let origin = db_path.to_string_lossy().into_owned();
-    let mut stmt = conn.prepare(
+    let mut sess_cols: Vec<String> = Vec::new();
+    if let Ok(mut cstmt) = conn.prepare("PRAGMA table_info(session)") {
+        if let Ok(crows) = cstmt.query_map([], |row| row.get::<_, String>(1)) {
+            for c in crows.flatten() {
+                sess_cols.push(c);
+            }
+        }
+    }
+    let parent_expr = if sess_cols.iter().any(|c| c == "parent_id") {
+        "COALESCE(s.parent_id, '')"
+    } else {
+        "''"
+    };
+    let task_expr = if sess_cols.iter().any(|c| c == "task_type") {
+        "COALESCE(s.task_type, '')"
+    } else {
+        "''"
+    };
+    let sql = format!(
         "SELECT p.rowid, p.id, p.session_id, p.time_created, p.data,
                 m.time_created, m.data,
                 COALESCE(NULLIF(s.directory, ''), COALESCE(s.path, '')),
-                COALESCE(s.title, '')
+                COALESCE(s.title, ''),
+                json_extract(m.data, '$.semantics.origin'),
+                {parent_expr}, {task_expr}
          FROM part p
          JOIN message m ON m.id = p.message_id
          JOIN session s ON s.id = m.session_id
          WHERE p.rowid > ?1 AND s.time_deleted IS NULL
          ORDER BY p.rowid ASC
-         LIMIT ?2",
-    )?;
+         LIMIT ?2"
+    );
+    let mut stmt = conn.prepare(&sql)?;
 
     loop {
         let mut batch = Vec::new();
@@ -131,18 +154,48 @@ fn sync_zcode_sqlite(db: &MemoryDb, db_path: &Path, stats: &mut AdapterSyncStats
             let msg_data_str: String = row.get(6)?;
             let directory: String = row.get(7)?;
             let title: String = row.get(8)?;
+            let semantics_origin: Option<String> = row.get(9).ok();
+            let parent_session_id: String = row.get(10).unwrap_or_default();
+            let task_type: String = row.get(11).unwrap_or_default();
+            let is_subagent = task_type.trim().eq_ignore_ascii_case("subagent_child")
+                || is_subagent_session_id(&session_id);
+            let meta_json = if is_subagent {
+                serde_json::json!({
+                    "is_subagent": true,
+                    "parent_session_id": parent_session_id.trim(),
+                })
+                .to_string()
+            } else {
+                "{}".to_string()
+            };
 
-            let msg_role = serde_json::from_str::<Value>(&msg_data_str)
-                .ok()
+            let msg_doc = serde_json::from_str::<Value>(&msg_data_str).ok();
+            let msg_role = msg_doc
+                .as_ref()
                 .and_then(|v| v.get("role").and_then(Value::as_str).map(str::to_ascii_lowercase))
                 .unwrap_or_default();
             if !matches!(msg_role.as_str(), "user" | "assistant") {
                 continue;
             }
+            let real_user_row = match semantics_origin
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+            {
+                Some("real_user") => true,
+                Some("agent_runtime") | Some("system") => false,
+                _ => true,
+            };
 
             let Ok(pdata) = serde_json::from_str::<Value>(&part_data_str) else {
                 continue;
             };
+            if pdata.get("synthetic").and_then(Value::as_bool).unwrap_or(false)
+                || pdata.get("ignored").and_then(Value::as_bool).unwrap_or(false)
+            {
+                continue;
+            }
             let ptype = pdata.get("type").and_then(Value::as_str).unwrap_or("");
             let (role, content, tools) = match ptype {
                 "text" => {
@@ -152,6 +205,11 @@ fn sync_zcode_sqlite(db: &MemoryDb, db_path: &Path, stats: &mut AdapterSyncStats
                         .unwrap_or("")
                         .trim();
                     if text.is_empty() {
+                        continue;
+                    }
+                    if msg_role == "user"
+                        && (!real_user_row || is_synthetic_user_text(text))
+                    {
                         continue;
                     }
                     (msg_role, truncate_chars(text, 16_000), String::new())
@@ -197,7 +255,7 @@ fn sync_zcode_sqlite(db: &MemoryDb, db_path: &Path, stats: &mut AdapterSyncStats
                 ts,
                 ts_epoch,
                 origin_path: origin.clone(),
-                meta_json: "{}".to_string(),
+                meta_json,
             });
         }
         drop(rows);
@@ -536,6 +594,9 @@ fn parse_zcode_file(path: &Path) -> Result<Vec<NewEvent>> {
         };
         let (content, tools) = extract_content_and_tools(cv);
         if content.trim().is_empty() && tools.trim().is_empty() {
+            continue;
+        }
+        if raw_role == "user" && is_synthetic_user_text(&content) {
             continue;
         }
         let (role, final_content) = if content.trim().is_empty() {

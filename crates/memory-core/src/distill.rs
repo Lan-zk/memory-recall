@@ -8,7 +8,7 @@ use crate::error::Result;
 use crate::memory_mgr::{list_memories, propose_memory, write_l0};
 use crate::models::{DistillReport, MemoryInput, SessionFilter};
 use crate::redact::redact_secrets;
-use crate::text::{compact_whitespace, estimate_tokens, truncate_chars};
+use crate::text::{compact_whitespace, estimate_tokens, is_synthetic_user_text, truncate_chars};
 
 const MAX_SESSIONS_SCAN: usize = 30;
 const MAX_EVENTS_PER_SESSION: usize = 40;
@@ -235,6 +235,7 @@ pub(crate) fn is_xml_noise(s: &str) -> bool {
         || t.starts_with("<permissions instructions>")
         || t.starts_with("<task-notification>")
         || t.starts_with("# AGENTS.md instructions")
+        || is_synthetic_user_text(t)
 }
 
 /// Return true when a candidate memory card title or body matches known skill-header,

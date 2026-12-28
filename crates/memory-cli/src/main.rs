@@ -642,6 +642,7 @@ fn cmd_overview(
         since_epoch,
         until_epoch,
         include_private: false,
+        include_subagents,
         limit: Some(fetch_limit),
         ..Default::default()
     })?;

@@ -7250,6 +7250,14 @@ fn load_snapshot_blocking(
         limit: Some(500),
         ..Default::default()
     })?;
+    let all_sessions = if include_subagents {
+        all_sessions
+    } else {
+        all_sessions
+            .into_iter()
+            .filter(|s| !s.is_subagent && !memory_core::is_subagent_session_id(&s.session_id))
+            .collect()
+    };
     // The list above is capped at 500 rows for snapshot memory; the sidebar badge and
     // starred filter label need the true archive totals, so count independently.
     let all_sessions_count = db.count_sessions(&SessionFilter {

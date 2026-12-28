@@ -4482,3 +4482,42 @@ fn search_per_session_cap_breaks_long_session_flooding() {
     assert!(!unlimited.iter().any(|h| h.session_id == "short-session"));
 }
 
+#[test]
+fn synthetic_user_text_classifier_covers_zcode_and_claude_reminders() {
+    let synthetic = [
+        "The user hasn't heard from you in a while. As you continue, keep them updated...",
+        "The TodoWrite tool hasn't been used recently. If you're working on tasks...",
+        "Here are the existing contents of your todo list:\n1. [completed] ...",
+        "Available agent types for the Agent tool:\n- Explore: ...",
+        "You are powered by the model named magpie/group/ds.",
+        "# Environment You have been invoked in the following environment:\n- Primary working directory...",
+        "The following skills are available for use with the Skill tool:\n- ...",
+        "<system-reminder>Some reminder</system-reminder>",
+        "<local-command-caveat>Caveat: ...</local-command-caveat>",
+        "Today's date is 2026-12-28.",
+        "# Environment update\n- Primary working directory: D:\\work (was D:\\work-old)",
+        "The date has changed. Today's date is now 2026-12-24.",
+        "Called the Read tool with the following input: {\"file_path\":\"D:\\\\work\\\\a.java\"}",
+        "Result of calling the Read tool: hello",
+        "<total_tokens>15000000 tokens left</total_tokens>",
+        "As you answer the user's questions, you can use the following context:",
+    ];
+    for text in synthetic {
+        assert!(
+            memory_core::is_synthetic_user_text(text),
+            "expected synthetic: {text}"
+        );
+    }
+    let real = [
+        "请帮我查一下上次事件追踪的报错怎么修的",
+        "The TodoWrite tool 的用法可以再解释一下吗？",
+        "修改 LIS 的 FTP 账号密码",
+        "<div>这不是系统提醒，只是我贴的 HTML</div>",
+    ];
+    for text in real {
+        assert!(
+            !memory_core::is_synthetic_user_text(text),
+            "expected real user text: {text}"
+        );
+    }
+}

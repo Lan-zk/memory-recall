@@ -17,7 +17,8 @@ use crate::models::{
     SessionRecord, SourceKind, SourceStats, TierHitStats, WatermarkRecord,
 };
 use crate::text::{
-    canonical_project_from_path, now_iso_and_epoch, snippet_around, truncate_chars,
+    canonical_project_from_path, is_subagent_session_id, now_iso_and_epoch, snippet_around,
+    truncate_chars,
     ORCA_BOTS_GROUP_FILTER,
 };
 use crate::tokenizer::{build_fts_query, tokenize_for_fts};
@@ -398,6 +399,18 @@ impl MemoryDb {
              ON sessions(is_subagent, has_human_turns, is_starred DESC, last_ts_epoch DESC)",
             [],
         )?;
+
+        // Repair existing rows synced before subagent ID detection existed.
+        let _ = self.conn.execute(
+            "UPDATE sessions SET is_subagent = 1
+             WHERE is_subagent = 0 AND (
+                session_id LIKE 'sess_subagent_%'
+                OR session_id LIKE 'agent-%'
+                OR session_id LIKE '%:sess_subagent_%'
+                OR session_id LIKE '%:agent-%'
+             )",
+            [],
+        );
 
         // Idempotent migration for organize_runs snapshot rollback column.
         let mut org_col_stmt = self.conn.prepare("PRAGMA table_info(organize_runs)")?;
@@ -2327,7 +2340,7 @@ fn compute_session_signals(
         ))
     })?;
 
-    let mut is_subagent = false;
+    let mut is_subagent = is_subagent_session_id(session_id);
     let mut parent_session_id = String::new();
     let mut latest_agy_running: Option<bool> = None;
     let mut has_human_turns = false;
