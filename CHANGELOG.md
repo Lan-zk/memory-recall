@@ -2,6 +2,26 @@
 
 All notable changes to Memory Recall are documented in this file.
 
+## [0.2.6] - 2026-12-28
+
+### ✨ Orca Bot 原生支持与官方图标
+- **独立身份与防碰撞分组**：支持通过 `ORCA_BOT_TOOLS_TOKEN` / `/.orca/bots/` 归因识别 `orca_bot`（CLI / Hook / MCP），会话项目键统一使用 `orca/<slug>` 与同名业务仓库隔离（如 `C:\Users\lzk\.orca\bots\home-repo` 与 `D:\home-repo`）。
+- **子层级折叠与品牌图标**：记忆缓存与会话侧栏新增可折叠的 `Orca Bots` 子分组（修复选中筛选时无法收起的问题），替换为官方 Orca 矢量图标并统一品牌蓝点色与芯片色；实时流转画布独立展示 `Orca Bot` 节点。
+- **真实会话总数统计**：新增 `MemoryDb::count_sessions` 与 `list_sessions` 共用筛选条件，侧栏会话计数不再受 500 条快照分页上限截断。
+
+### ⚡ 实时事件驱动刷新与棱镜光韵写入动效
+- **OS 事件驱动监听**：新增 `.live-signal`、`MemoryWatcher::start_db_signal` 与纯 `std` `AsyncNotify` 唤醒（保留 30s 兜底），新事件落库即时触发 GUI 刷新。
+- **无痕光场写入动效（方案 C · 棱镜光韵）**：移除旧版实心棕色水珠 `paint_archive_gravity_drop`，改为严格遵循三层色相规则（L0 冰川蓝 / L1 海青 / L2 砂岩金）的三拍光学耦合（源 Agent 声波玻璃环 → M 双环刻度表圈偏振扫光与极淡定向柔光晕 → 目标层涟漪/果冻共振/阻尼液面波 + `+N` 语义微浮标）；召回双螺旋丝带动效保持不变。
+- **交互增强**：新增 Agent 悬停毛玻璃浮窗、L2 16 分区磁吸悬停波纹与点击定向写入、右上角状态胶囊重播与历史事件芯片即时回放。
+
+### 🧪 双轨开发/正式隔离测试模式
+- **沙盒与 Agent 接管守卫**：新增 `--dev` / `--dev-home` / `--clone-prod` / `--route-agents` 启动参数、PID 守卫的 `.dev-home-override`、RAII `DevAgentRoutingGuard`、`mrecall dev status|clone|restore` 命令、Windows 锁定 EXE 安全替换与 GUI `[DEV · 沙盒]` / `[DEV · 接管 Agent]` 标识。
+- **一键开发脚本与统一 PATH**：新增 `scripts/dev-win.ps1`、`scripts/dev-run.sh`，并将 Windows 安装器 `PATH` 中 `%USERPROFILE%\.memory-recall\bin` 置于 `$INSTDIR` 之前。
+
+### 🧠 整理 Prompt 升级与反馈修复（MR-F1 ~ MR-F7）
+- **单项目 L0 隔离与 Bitter Lesson Prompt**：重构整理提示词，避免全局原生记忆污染单项目 L0 简报，补强 L0 引用清洗与 Codex Windows 路径解析。
+- **ZT 团队反馈全量修复**：收紧标点/CJK 边界脱敏、合并 L1+L2 `search`（`--tier all|l1|l2`）、`context` 增加冷卡索引与 `--include-cold`、支持 `--body-file` 与连字符 `--body`、`sql` 截断告警、写入返回非阻塞 `similar_cards` 提示，以及 `memory prune-noise`（默认 dry-run / `--apply`），并同步更新 `SKILL.md`。
+
 ## [0.2.5] - 2026-12-27
 
 ### ✨ 实时记忆流转重构（极光星港穹顶 × 相变蒸馏）
