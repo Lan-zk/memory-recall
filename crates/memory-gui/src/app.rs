@@ -82,6 +82,9 @@ pub const AI_CARD_SCROLL_IX: usize = 0;
 /// Child index of the `自动整理记忆` card inside `SettingsTab::AiAndAuto`.
 pub const AUTO_CARD_SCROLL_IX: usize = 1;
 
+/// Number of session events loaded per page in the conversation reader.
+pub const CONV_EVENT_PAGE: usize = 100;
+
 pub struct MemoryRecallApp {
     pub home: MemoryHome,
     pub adapter_roots: AdapterRoots,
@@ -126,6 +129,10 @@ pub struct MemoryRecallApp {
     pub highlight_event_id: Option<i64>,
     pub in_thread_query: String,
     pub show_tool_calls: bool,
+    /// Turn folds opened by the reader; key is `<session_id>#<turn_index>`.
+    pub open_turns: BTreeSet<String>,
+    /// Loaded event window for the active session (first N events, chronological).
+    pub conv_event_limit: usize,
 
     // Transfer state
     pub transfer_mode: TransferMode,
@@ -378,6 +385,7 @@ impl MemoryRecallApp {
             None,
             None,
             None,
+            CONV_EVENT_PAGE,
         )
         .unwrap_or_else(|_| empty_snapshot());
         // The uninstall plan may spawn `powershell.exe` on Windows: load it lazily, only when
@@ -792,6 +800,8 @@ impl MemoryRecallApp {
             highlight_event_id: None,
             in_thread_query: String::new(),
             show_tool_calls: init_cfg.show_tool_calls,
+            open_turns: BTreeSet::new(),
+            conv_event_limit: CONV_EVENT_PAGE,
             transfer_mode: init_cfg.transfer_mode.unwrap_or(TransferMode::Native),
             transfer_draft_mode: init_cfg.transfer_draft_mode.unwrap_or_default(),
             transfer_target_agent: "codex".to_string(),
@@ -1702,6 +1712,7 @@ impl MemoryRecallApp {
         let proj_filter = self.conv_project_filter.clone();
         let sid = self.active_session_id.clone();
         let proj = Some(self.active_project.clone());
+        let event_limit = self.conv_event_limit;
 
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -1718,6 +1729,7 @@ impl MemoryRecallApp {
                         proj_filter,
                         sid,
                         proj,
+                        event_limit,
                     )
                 })
                 .await;
@@ -1825,9 +1837,23 @@ impl MemoryRecallApp {
         self.transfer_ai_generating = false;
     }
 
+    pub fn load_more_events(&mut self, cx: &mut Context<Self>) {
+        let next = self
+            .conv_event_limit
+            .saturating_add(CONV_EVENT_PAGE)
+            .min(50_000);
+        if next == self.conv_event_limit {
+            return;
+        }
+        self.conv_event_limit = next;
+        self.reload_snapshot(cx);
+        cx.notify();
+    }
+
     pub fn select_session(&mut self, sid: String, highlight: Option<i64>, cx: &mut Context<Self>) {
         self.active_session_id = Some(sid);
         self.highlight_event_id = highlight;
+        self.conv_event_limit = CONV_EVENT_PAGE;
         self.reset_transfer_state_for_session_change();
         self.reload_snapshot(cx);
     }
@@ -1871,6 +1897,7 @@ impl MemoryRecallApp {
         let proj_filter = self.conv_project_filter.clone();
         let sid = self.active_session_id.clone();
         let proj = Some(self.active_project.clone());
+        let event_limit = self.conv_event_limit;
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -1886,6 +1913,7 @@ impl MemoryRecallApp {
                         proj_filter,
                         sid,
                         proj,
+                        event_limit,
                     )
                 })
                 .await;
@@ -4540,6 +4568,7 @@ impl MemoryRecallApp {
         if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
             self.active_session_id = Some(sid);
             self.highlight_event_id = None;
+            self.conv_event_limit = CONV_EVENT_PAGE;
             self.reset_transfer_state_for_session_change();
         }
         self.set_view(ActiveView::Conversations);
@@ -7236,6 +7265,7 @@ fn load_snapshot_blocking(
     project_filter: Option<String>,
     active_session_id: Option<String>,
     active_project: Option<String>,
+    active_event_limit: usize,
 ) -> anyhow::Result<Snapshot> {
     let config = home.load_config().unwrap_or_default();
     let db = MemoryDb::open_home(home)?;
@@ -7335,7 +7365,7 @@ fn load_snapshot_blocking(
         })
         .or_else(|| sessions.first().map(|s| s.session_id.clone()));
     let active_detail = match target_sid {
-        Some(ref id) => db.get_session_detail(id, 500)?,
+        Some(ref id) => db.get_session_detail(id, active_event_limit)?,
         None => None,
     };
 

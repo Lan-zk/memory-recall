@@ -6,6 +6,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable};
 use gpui_kit::*;
+use memory_core::{is_synthetic_user_text, EventRecord, SessionRecord};
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
@@ -18,6 +19,184 @@ use crate::theme::{
     FONT_SECTION_TITLE, FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_CARD,
     SPACE_GROUP, SPACE_INLINE, SPACE_PAGE, SPACE_PAGE_COMPACT, SPACE_SECTION, SPACE_WELL,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TurnCardTone {
+    User,
+    Assistant,
+    Tool,
+    Notice,
+}
+
+struct ReaderTurn<'a> {
+    head: Vec<&'a EventRecord>,
+    steps: Vec<&'a EventRecord>,
+    final_msg: Option<&'a EventRecord>,
+}
+
+fn event_is_synthetic(ev: &EventRecord) -> bool {
+    !is_tool_or_empty_event(ev) && ev.role == "user" && is_synthetic_user_text(&ev.content)
+}
+
+fn group_reader_turns(events: &[EventRecord]) -> Vec<ReaderTurn<'_>> {
+    let mut turns: Vec<ReaderTurn> = Vec::new();
+    for ev in events {
+        let is_tool = is_tool_or_empty_event(ev);
+        let is_synth = !is_tool && event_is_synthetic(ev);
+        let asks = !is_tool && !is_synth && ev.role == "user";
+        if asks {
+            let needs_new = turns.last().map(|t| !t.steps.is_empty()).unwrap_or(true);
+            if needs_new {
+                turns.push(ReaderTurn { head: Vec::new(), steps: Vec::new(), final_msg: None });
+            }
+            if let Some(t) = turns.last_mut() {
+                t.head.push(ev);
+            }
+        } else {
+            if turns.is_empty() {
+                turns.push(ReaderTurn { head: Vec::new(), steps: Vec::new(), final_msg: None });
+            }
+            if let Some(t) = turns.last_mut() {
+                t.steps.push(ev);
+            }
+        }
+    }
+    // The last assistant text of a turn is its reply; everything else is a folded step.
+    for turn in &mut turns {
+        if let Some(idx) = turn
+            .steps
+            .iter()
+            .rposition(|e| e.role == "assistant" && !is_tool_or_empty_event(e))
+        {
+            turn.final_msg = Some(turn.steps.remove(idx));
+        }
+    }
+    turns
+}
+
+fn grouped_event_card(
+    app: &MemoryRecallApp,
+    sess: &SessionRecord,
+    ev: &EventRecord,
+    display_text: String,
+    meta_label: String,
+    tone: TurnCardTone,
+    allow_remember: bool,
+    cx: &mut Context<MemoryRecallApp>,
+) -> AnyElement {
+    let is_hl = app.highlight_event_id == Some(ev.id);
+    let (card_bg, card_brd, meta_color) = if is_hl {
+        (pal().ochre_soft, pal().ochre_border, pal().ochre_meta)
+    } else {
+        match tone {
+            TurnCardTone::User => (pal().indigo_wash, pal().indigo_border, pal().indigo_meta),
+            TurnCardTone::Assistant => (pal().bg_card, pal().border_soft, pal().ink_muted),
+            TurnCardTone::Tool | TurnCardTone::Notice => {
+                (pal().bg_well, pal().border_soft, pal().ink_muted)
+            }
+        }
+    };
+    let linked_mem = app
+        .snapshot
+        .all_memories
+        .iter()
+        .find(|m| m.status == "active" && m.source_event_id == Some(ev.id));
+    let right_action: AnyElement = if let Some(mem) = linked_mem {
+        let proj = if mem.project.is_empty() {
+            sess.project.clone()
+        } else {
+            mem.project.clone()
+        };
+        let kind_lbl = crate::theme::memory_kind_label(&mem.kind);
+        action_btn(
+            SharedString::from(format!("msg-jump-{}", ev.id)),
+            t!("conversations.remembered_kind", kind = kind_lbl.as_str()).into_owned(),
+            BtnKind::Teal,
+            Some(IconName::ArrowUpRight),
+            true,
+            false,
+            cx.listener(move |this, _, _, cx| {
+                this.open_project(proj.clone(), ProjectTab::Context, cx);
+            }),
+        )
+        .into_any_element()
+    } else if allow_remember {
+        let ev_id = ev.id;
+        let quote = display_text.clone();
+        let proj = sess.project.clone();
+        let agent = sess.source.clone();
+        let sid = sess.session_id.clone();
+        action_btn(
+            SharedString::from(format!("msg-group-remember-{}", ev.id)),
+            t!("conversations.remember_btn").into_owned(),
+            BtnKind::Ghost,
+            Some(IconName::BookmarkCheck),
+            true,
+            false,
+            cx.listener(move |this, _, window, cx| {
+                this.open_remember_dialog(
+                    sid.clone(),
+                    ev_id,
+                    agent.clone(),
+                    proj.clone(),
+                    quote.clone(),
+                    window,
+                    cx,
+                );
+            }),
+        )
+        .into_any_element()
+    } else {
+        div().into_any_element()
+    };
+    let muted_body = matches!(tone, TurnCardTone::Tool | TurnCardTone::Notice);
+    let mut body_el = div()
+        .min_w_0()
+        .text_color(rgb(if muted_body { pal().ink_2 } else { pal().ink }))
+        .child(display_text);
+    if tone == TurnCardTone::Tool {
+        body_el = body_el
+            .font_family(MONO_FONT)
+            .text_size(px(FONT_UI_SM))
+            .line_height(px(17.));
+    } else if tone == TurnCardTone::Notice {
+        body_el = body_el.text_size(px(FONT_UI_SM)).line_height(px(18.));
+    } else {
+        body_el = body_el.text_size(px(FONT_BODY)).line_height(px(21.));
+    }
+    v_flex()
+        .id(SharedString::from(format!("msg-card-{}", ev.id)))
+        .w_full()
+        .px(px(if muted_body { SPACE_WELL } else { SPACE_CARD }))
+        .py(px(if muted_body { SPACE_2 } else { SPACE_CARD }))
+        .rounded(px(if muted_body { 8. } else { 10. }))
+        .bg(rgb(card_bg))
+        .border_1()
+        .border_color(rgb(card_brd))
+        .gap(px(if muted_body { SPACE_1 } else { SPACE_GROUP }))
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .flex_wrap()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(meta_color))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(meta_label),
+                        ),
+                )
+                .child(right_action),
+        )
+        .child(body_el)
+        .into_any_element()
+}
 
 pub fn render_conversations_view(
     app: &MemoryRecallApp,
@@ -675,6 +854,16 @@ fn render_reader_col(
         .iter()
         .filter(|ev| is_tool_or_empty_event(ev) && event_tool_display_text(ev).is_some())
         .count();
+    let hidden_synth_cnt = detail
+        .events
+        .iter()
+        .filter(|ev| {
+            !is_tool_or_empty_event(ev)
+                && ev.role == "user"
+                && is_synthetic_user_text(&ev.content)
+        })
+        .count();
+    let hidden_noise_cnt = hidden_tool_cnt + hidden_synth_cnt;
 
     let mut toolbar = h_flex()
         .w_full()
@@ -696,12 +885,12 @@ fn render_reader_col(
             ),
         );
 
-    if hidden_tool_cnt > 0 {
+    if hidden_noise_cnt > 0 {
         let showing = app.show_tool_calls;
         let toggle_label = if showing {
-            t!("conversations.hide_tools", count = hidden_tool_cnt).into_owned()
+            t!("conversations.hide_tools", count = hidden_noise_cnt).into_owned()
         } else {
-            t!("conversations.hidden_tools", count = hidden_tool_cnt).into_owned()
+            t!("conversations.hidden_tools", count = hidden_noise_cnt).into_owned()
         };
         toolbar = toolbar.child(
             div()
@@ -741,8 +930,136 @@ fn render_reader_col(
     let mut visible_count = 0usize;
     let mut turn_num = 0usize;
 
+    let total_events = detail.session.event_count.max(0) as usize;
+    let loaded_events = detail.events.len();
+    let has_more_events = total_events > loaded_events;
+
+    if in_q.is_empty() {
+        let turns = group_reader_turns(&detail.events);
+        for (turn_idx, turn) in turns.iter().enumerate() {
+            for ev in &turn.head {
+                let who = t!("conversations.role_me").into_owned();
+                let meta = t!(
+                    "conversations.turn_meta",
+                    who = who.as_str(),
+                    num = turn_idx + 1
+                )
+                .into_owned();
+                feed = feed.child(grouped_event_card(
+                    app,
+                    sess,
+                    ev,
+                    ev.content.clone(),
+                    meta,
+                    TurnCardTone::User,
+                    true,
+                    cx,
+                ));
+                visible_count += 1;
+            }
+            let key = format!("{}#{}", sess.session_id, turn_idx);
+            let focus_in_steps = app
+                .highlight_event_id
+                .map(|id| turn.steps.iter().any(|e| e.id == id))
+                .unwrap_or(false);
+            let open = app.show_tool_calls || app.open_turns.contains(&key) || focus_in_steps;
+            if !turn.steps.is_empty() {
+                let key_click = key.clone();
+                let label = format!(
+                    "{} {}",
+                    if open { "▾" } else { "▸" },
+                    t!("conversations.steps_count", count = turn.steps.len())
+                );
+                feed = feed.child(
+                    div()
+                        .id(SharedString::from(format!("turn-fold-{}", turn_idx)))
+                        .cursor_pointer()
+                        .px(px(SPACE_2))
+                        .py(px(SPACE_1))
+                        .text_size(px(FONT_UI_SM))
+                        .text_color(rgb(pal().ink_muted))
+                        .hover(move |s| s.text_color(rgb(pal().ink)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.open_turns.contains(&key_click) {
+                                this.open_turns.remove(&key_click);
+                            } else {
+                                this.open_turns.insert(key_click.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .child(label),
+                );
+                if open {
+                    for ev in &turn.steps {
+                        if is_tool_or_empty_event(ev) {
+                            if let Some(txt) = event_tool_display_text(ev) {
+                                let meta = t!("conversations.role_tool").into_owned();
+                                feed = feed.child(grouped_event_card(
+                                    app,
+                                    sess,
+                                    ev,
+                                    txt,
+                                    meta,
+                                    TurnCardTone::Tool,
+                                    false,
+                                    cx,
+                                ));
+                                visible_count += 1;
+                            }
+                        } else if event_is_synthetic(ev) {
+                            let meta = t!("conversations.role_system_note").into_owned();
+                            feed = feed.child(grouped_event_card(
+                                app,
+                                sess,
+                                ev,
+                                ev.content.clone(),
+                                meta,
+                                TurnCardTone::Notice,
+                                false,
+                                cx,
+                            ));
+                            visible_count += 1;
+                        } else {
+                            let who = agent_short_name(&sess.source);
+                            feed = feed.child(grouped_event_card(
+                                app,
+                                sess,
+                                ev,
+                                ev.content.clone(),
+                                who.to_string(),
+                                TurnCardTone::Assistant,
+                                false,
+                                cx,
+                            ));
+                            visible_count += 1;
+                        }
+                    }
+                }
+            }
+            if let Some(ev) = turn.final_msg {
+                let who = agent_short_name(&sess.source);
+                feed = feed.child(grouped_event_card(
+                    app,
+                    sess,
+                    ev,
+                    ev.content.clone(),
+                    who.to_string(),
+                    TurnCardTone::Assistant,
+                    true,
+                    cx,
+                ));
+                visible_count += 1;
+            }
+        }
+    } else {
     for ev in &detail.events {
         let is_tool_or_empty = is_tool_or_empty_event(ev);
+        let is_synth = !is_tool_or_empty
+            && ev.role == "user"
+            && is_synthetic_user_text(&ev.content);
+        if is_synth && !app.show_tool_calls {
+            continue;
+        }
         let display_text = if is_tool_or_empty {
             if !app.show_tool_calls {
                 continue;
@@ -758,17 +1075,17 @@ fn render_reader_col(
             continue;
         }
         visible_count += 1;
-        if !is_tool_or_empty {
+        if !is_tool_or_empty && !is_synth {
             turn_num += 1;
         }
 
-        let is_user = !is_tool_or_empty && ev.role == "user";
+        let is_user = !is_tool_or_empty && !is_synth && ev.role == "user";
         let is_hl = app.highlight_event_id == Some(ev.id);
         let (card_bg, card_brd, meta_color) = if is_hl {
             (pal().ochre_soft, pal().ochre_border, pal().ochre_meta)
         } else if is_user {
             (pal().indigo_wash, pal().indigo_border, pal().indigo_meta)
-        } else if is_tool_or_empty {
+        } else if is_tool_or_empty || is_synth {
             (pal().bg_well, pal().border_soft, pal().ink_muted)
         } else {
             (pal().bg_card, pal().border_soft, pal().ink_muted)
@@ -778,6 +1095,8 @@ fn render_reader_col(
             t!("conversations.role_me").into_owned()
         } else if is_tool_or_empty {
             t!("conversations.role_tool").into_owned()
+        } else if is_synth {
+            t!("conversations.role_system_note").into_owned()
         } else {
             agent_short_name(&sess.source)
         };
@@ -805,7 +1124,7 @@ fn render_reader_col(
                 }),
             )
             .into_any_element()
-        } else if !is_tool_or_empty {
+        } else if !is_tool_or_empty && !is_synth {
             let ev_id = ev.id;
             let quote = display_text.clone();
             let proj = sess.project.clone();
@@ -837,6 +1156,8 @@ fn render_reader_col(
 
         let meta_label = if is_tool_or_empty {
             t!("conversations.role_tool").into_owned()
+        } else if is_synth {
+            t!("conversations.role_system_note").into_owned()
         } else {
             t!(
                 "conversations.turn_meta",
@@ -869,13 +1190,15 @@ fn render_reader_col(
 
         let mut body_el = div()
             .min_w_0()
-            .text_color(rgb(if is_tool_or_empty { pal().ink_2 } else { pal().ink }))
+            .text_color(rgb(if is_tool_or_empty || is_synth { pal().ink_2 } else { pal().ink }))
             .child(display_text);
         if is_tool_or_empty {
             body_el = body_el
                 .font_family(MONO_FONT)
                 .text_size(px(FONT_UI_SM))
                 .line_height(px(17.));
+        } else if is_synth {
+            body_el = body_el.text_size(px(FONT_UI_SM)).line_height(px(18.));
         } else {
             body_el = body_el.text_size(px(FONT_BODY)).line_height(px(21.));
         }
@@ -901,6 +1224,33 @@ fn render_reader_col(
                         .child(right_action),
                 )
                 .child(body_el),
+        );
+    }
+    }
+
+    if has_more_events {
+        let label = t!(
+            "conversations.load_more",
+            shown = loaded_events,
+            total = total_events
+        )
+        .into_owned();
+        feed = feed.child(
+            div()
+                .id("load-more-events")
+                .w_full()
+                .flex()
+                .justify_center()
+                .cursor_pointer()
+                .px(px(SPACE_2))
+                .py(px(SPACE_2))
+                .text_size(px(FONT_UI_SM))
+                .text_color(rgb(pal().indigo_active))
+                .hover(move |s| s.text_color(rgb(pal().ink)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.load_more_events(cx);
+                }))
+                .child(label),
         );
     }
 

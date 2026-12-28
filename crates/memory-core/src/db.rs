@@ -1043,7 +1043,7 @@ impl MemoryDb {
             return Ok(None);
         };
 
-        let limit = max_events.clamp(1, 5000) as i64;
+        let limit = max_events.clamp(1, 50_000) as i64;
         let mut stmt = self.conn.prepare(
             "SELECT id, event_uid, source, session_id, project, project_path, title, role,
                     content, raw_tool_summary, ts, ts_epoch, meta_json
