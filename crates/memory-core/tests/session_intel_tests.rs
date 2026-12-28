@@ -1021,3 +1021,60 @@ fn reconcile_session_projects_repairs_stale_interrupted_rows_idempotently() {
     // Strict idempotency
     assert_eq!(db.reconcile_session_projects().unwrap(), 0);
 }
+
+#[test]
+fn count_sessions_reports_true_total_beyond_list_page_cap() {
+    let db = MemoryDb::open_in_memory().unwrap();
+    let events: Vec<NewEvent> = (0..505)
+        .map(|i| NewEvent {
+            event_uid: format!("cnt-ev-{i}"),
+            source: "codex".into(),
+            session_id: format!("cnt-s-{i:04}"),
+            project: "demo".into(),
+            project_path: "/tmp/demo".into(),
+            title: format!("Session {i}"),
+            role: "user".into(),
+            content: format!("hello {i}"),
+            raw_tool_summary: String::new(),
+            ts: "2026-01-01T00:00:00Z".into(),
+            ts_epoch: 1_767_225_600 + i,
+            origin_path: "test".into(),
+            meta_json: "{}".into(),
+        })
+        .collect();
+    db.insert_events_batch(&events).unwrap();
+
+    let capped = SessionFilter {
+        limit: Some(500),
+        ..Default::default()
+    };
+    assert_eq!(db.list_sessions(&capped).unwrap().len(), 500);
+    assert_eq!(db.count_sessions(&capped).unwrap(), 505);
+
+    // count_sessions honours the same WHERE filters as list_sessions.
+    assert_eq!(
+        db.count_sessions(&SessionFilter {
+            source: Some("claude".into()),
+            ..Default::default()
+        })
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.count_sessions(&SessionFilter {
+            project: Some("demo".into()),
+            starred_only: true,
+            ..Default::default()
+        })
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.count_sessions(&SessionFilter {
+            project: Some("demo".into()),
+            ..Default::default()
+        })
+        .unwrap(),
+        505
+    );
+}

@@ -843,54 +843,47 @@ impl MemoryDb {
         Ok(hits)
     }
 
-    pub fn list_sessions(&self, filter: &SessionFilter) -> Result<Vec<SessionRecord>> {
-        let limit = filter.limit.unwrap_or(100).clamp(1, 1000) as i64;
-        let offset = filter.offset.unwrap_or(0) as i64;
+    /// Build the shared `WHERE` clause (and bound params) for session queries so
+    /// `list_sessions` and `count_sessions` always agree on filter semantics.
+    fn session_filter_where(filter: &SessionFilter) -> (String, Vec<rusqlite::types::Value>) {
         let mut param_values: Vec<rusqlite::types::Value> = Vec::new();
-
-        let mut sql = String::from(
-            "SELECT session_id, source, project, project_path, title, summary,
-                    first_ts, last_ts, last_ts_epoch, turn_count, event_count,
-                    is_starred, is_private, origin_path, tags_json,
-                    is_subagent, parent_session_id, handoff_state, has_human_turns
-             FROM sessions WHERE 1=1",
-        );
+        let mut clause = String::from(" WHERE 1=1");
 
         if !filter.include_private {
-            sql.push_str(" AND is_private = 0");
+            clause.push_str(" AND is_private = 0");
         }
         if !filter.include_subagents {
-            sql.push_str(" AND is_subagent = 0 AND has_human_turns = 1");
+            clause.push_str(" AND is_subagent = 0 AND has_human_turns = 1");
         }
         if filter.starred_only {
-            sql.push_str(" AND is_starred = 1");
+            clause.push_str(" AND is_starred = 1");
         }
         if let Some(ref src) = filter.source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             param_values.push(rusqlite::types::Value::Text(src.to_ascii_lowercase()));
-            sql.push_str(&format!(" AND source = ?{}", param_values.len()));
+            clause.push_str(&format!(" AND source = ?{}", param_values.len()));
         }
         if let Some(ref proj) = filter.project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             if *proj == ORCA_BOTS_GROUP_FILTER {
-                sql.push_str(
+                clause.push_str(
                     " AND (project LIKE 'orca/%' OR LOWER(REPLACE(project_path, '\\', '/')) LIKE '%/.orca/bots/%')",
                 );
             } else {
                 param_values.push(rusqlite::types::Value::Text((*proj).to_string()));
-                sql.push_str(&format!(" AND project = ?{}", param_values.len()));
+                clause.push_str(&format!(" AND project = ?{}", param_values.len()));
             }
         }
         if let Some(since) = filter.since_epoch {
             param_values.push(rusqlite::types::Value::Integer(since));
-            sql.push_str(&format!(" AND last_ts_epoch >= ?{}", param_values.len()));
+            clause.push_str(&format!(" AND last_ts_epoch >= ?{}", param_values.len()));
         }
         if let Some(until) = filter.until_epoch {
             param_values.push(rusqlite::types::Value::Integer(until));
-            sql.push_str(&format!(" AND last_ts_epoch <= ?{}", param_values.len()));
+            clause.push_str(&format!(" AND last_ts_epoch <= ?{}", param_values.len()));
         }
         if let Some(q) = filter.query.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             if let Some(fts) = build_fts_query(q) {
                 param_values.push(rusqlite::types::Value::Text(fts));
-                sql.push_str(&format!(
+                clause.push_str(&format!(
                     " AND session_id IN (
                         SELECT DISTINCT e.session_id FROM events_fts
                         JOIN events e ON e.id = events_fts.rowid
@@ -900,6 +893,31 @@ impl MemoryDb {
                 ));
             }
         }
+        (clause, param_values)
+    }
+
+    /// Count sessions matching `filter` (ignoring `limit` / `offset`) without materializing rows.
+    pub fn count_sessions(&self, filter: &SessionFilter) -> Result<i64> {
+        let (clause, param_values) = Self::session_filter_where(filter);
+        let sql = format!("SELECT COUNT(*) FROM sessions{clause}");
+        let count: i64 = self
+            .conn
+            .query_row(&sql, rusqlite::params_from_iter(param_values), |row| row.get(0))?;
+        Ok(count)
+    }
+
+    pub fn list_sessions(&self, filter: &SessionFilter) -> Result<Vec<SessionRecord>> {
+        let limit = filter.limit.unwrap_or(100).clamp(1, 1000) as i64;
+        let offset = filter.offset.unwrap_or(0) as i64;
+        let (clause, mut param_values) = Self::session_filter_where(filter);
+
+        let mut sql = format!(
+            "SELECT session_id, source, project, project_path, title, summary,
+                    first_ts, last_ts, last_ts_epoch, turn_count, event_count,
+                    is_starred, is_private, origin_path, tags_json,
+                    is_subagent, parent_session_id, handoff_state, has_human_turns
+             FROM sessions{clause}"
+        );
 
         param_values.push(rusqlite::types::Value::Integer(limit));
         let limit_idx = param_values.len();

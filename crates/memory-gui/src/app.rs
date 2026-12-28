@@ -6713,8 +6713,21 @@ fn load_snapshot_blocking(
         limit: Some(500),
         ..Default::default()
     })?;
-    let all_sessions_count = all_sessions.len();
-    let starred_count = all_sessions.iter().filter(|s| s.is_starred).count();
+    // The list above is capped at 500 rows for snapshot memory; the sidebar badge and
+    // starred filter label need the true archive totals, so count independently.
+    let all_sessions_count = db.count_sessions(&SessionFilter {
+        include_private: true,
+        include_subagents,
+        handoff_first,
+        ..Default::default()
+    })? as usize;
+    let starred_count = db.count_sessions(&SessionFilter {
+        include_private: true,
+        include_subagents,
+        handoff_first,
+        starred_only: true,
+        ..Default::default()
+    })? as usize;
     let active_session_projects: BTreeSet<String> = all_sessions
         .iter()
         .filter(|s| s.handoff_state == "active")
