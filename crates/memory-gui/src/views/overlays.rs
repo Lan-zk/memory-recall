@@ -14,7 +14,7 @@ use gpui_kit::component::{h_flex, v_flex, Icon, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use memory_core::{is_noise_project_path, UninstallPlan, CURRENT_APP_VERSION};
+use memory_core::{is_noise_project_path, ConnectScope, UninstallPlan, CURRENT_APP_VERSION};
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
@@ -26,8 +26,8 @@ use crate::state::{
 use crate::theme::{
     action_btn, code_well, ease_out_expo, modal_shadow, notice_banner, pal, pill,
     spinner_action_btn, status_dot, toast_shadow, tonal_well, BtnKind, PillTone, FONT_CAPTION,
-    FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
-    SPACE_6, SPACE_GROUP, SPACE_INLINE, SPACE_SECTION, SPACE_WELL,
+    FONT_CARD_TITLE, FONT_MONO_BODY, FONT_MONO_META, FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2,
+    SPACE_3, SPACE_4, SPACE_6, SPACE_GROUP, SPACE_INLINE, SPACE_SECTION, SPACE_WELL,
 };
 
 pub fn render_command_palette(
@@ -1694,6 +1694,7 @@ pub fn render_update_modal(
                     h_flex()
                         .px(px(SPACE_6))
                         .py(px(SPACE_4))
+                        .rounded_t(px(11.))
                         .border_b_1()
                         .border_color(rgb(p.border_soft))
                         .items_center()
@@ -1771,6 +1772,7 @@ pub fn render_batch_connect_modal(
     let plan = build_batch_connect_plan_filtered(
         &app.snapshot.connect_agents,
         &app.connect_batch_selected,
+        app.connect_batch_scope,
     );
     let running = app.connect_batch_running;
     let count = plan.items.len();
@@ -1788,6 +1790,11 @@ pub fn render_batch_connect_modal(
         if item.do_mcp {
             let (lbl, tone) = if item.repair_mcp {
                 (t!("connect.batch_cap_mcp_repair").into_owned(), PillTone::Ochre)
+            } else if item.target_scope == ConnectScope::ProjectScoped {
+                (
+                    t!("connect.batch_cap_mcp_project").into_owned(),
+                    PillTone::Accent,
+                )
             } else {
                 (t!("connect.batch_cap_mcp_all").into_owned(), PillTone::Accent)
             };
@@ -1955,6 +1962,7 @@ pub fn render_batch_connect_modal(
                     h_flex()
                         .px(px(SPACE_6))
                         .py(px(SPACE_4))
+                        .rounded_t(px(11.))
                         .border_b_1()
                         .border_color(rgb(p.border_soft))
                         .items_center()
@@ -2005,6 +2013,7 @@ pub fn render_batch_connect_modal(
                     h_flex()
                         .px(px(SPACE_6))
                         .py(px(SPACE_3))
+                        .rounded_b(px(11.))
                         .bg(rgb(p.bg_soft))
                         .border_t_1()
                         .border_color(rgb(p.border_soft))
@@ -2042,6 +2051,457 @@ pub fn render_batch_connect_modal(
                 )
                 .with_animation(
                     SharedString::from(format!("batch-cn-enter-{}", app.connect_batch_gen)),
+                    Animation::new(Duration::from_millis(130)).with_easing(ease_out_expo),
+                    |el, delta| el.opacity(0.35 + 0.65 * delta),
+                ),
+        )
+}
+
+fn render_diff_modal_lines(diff: &str) -> AnyElement {
+    let p = pal();
+    let mut lines = v_flex().w_full().gap(px(1.));
+    let mut seen_header = false;
+    for raw in diff.lines() {
+        let line = raw.trim_end_matches('\r');
+        if line.starts_with("### ") {
+            let mut hdr = div()
+                .w_full()
+                .px(px(SPACE_2))
+                .py(px(SPACE_1))
+                .font_family(MONO_FONT)
+                .text_size(px(FONT_MONO_META))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.ink_focal))
+                .whitespace_nowrap()
+                .child(line.trim_start_matches("### ").to_string());
+            if seen_header {
+                hdr = hdr
+                    .mt(px(SPACE_2))
+                    .pt(px(SPACE_2))
+                    .border_t_1()
+                    .border_color(rgb(p.border_soft));
+            }
+            seen_header = true;
+            lines = lines.child(hdr);
+            continue;
+        }
+        let (bg, fg) = if line.starts_with('+') && !line.starts_with("+++") {
+            (Some(p.diff_add_bg), p.diff_add_fg)
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            (Some(p.diff_rem_bg), p.diff_rem_fg)
+        } else {
+            (None, p.ink_2)
+        };
+        let mut row = div()
+            .w_full()
+            .px(px(SPACE_2))
+            .py(px(1.))
+            .rounded(px(3.))
+            .font_family(MONO_FONT)
+            .text_size(px(FONT_MONO_BODY))
+            .text_color(rgb(fg))
+            .whitespace_nowrap()
+            .child(line.to_string());
+        if let Some(bg) = bg {
+            row = row.bg(rgb(bg));
+        }
+        lines = lines.child(row);
+    }
+    div()
+        .id("connect-diff-lines-scroll")
+        .w_full()
+        .max_h(px(360.))
+        .overflow_y_scrollbar()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .p(px(SPACE_WELL))
+        .rounded(px(8.))
+        .bg(rgb(p.bg_well))
+        .border_1()
+        .border_color(rgb(p.border_soft))
+        .child(div().w_full().overflow_x_scrollbar().child(lines))
+        .into_any_element()
+}
+
+fn render_diff_modal_skeleton() -> AnyElement {
+    use gpui_kit::component::skeleton::Skeleton;
+    let p = pal();
+    v_flex()
+        .id("connect-diff-skeleton")
+        .w_full()
+        .gap(px(SPACE_2))
+        .p(px(SPACE_WELL))
+        .rounded(px(8.))
+        .bg(rgb(p.bg_well))
+        .border_1()
+        .border_color(rgb(p.border_soft))
+        .child(Skeleton::new().h(px(12.)).w(relative(0.45)).rounded(px(4.)))
+        .child(Skeleton::new().h(px(12.)).w(relative(0.76)).rounded(px(4.)))
+        .child(Skeleton::new().h(px(12.)).w(relative(0.38)).rounded(px(4.)))
+        .child(Skeleton::new().h(px(12.)).w(relative(0.64)).rounded(px(4.)))
+        .child(Skeleton::new().h(px(12.)).w(relative(0.52)).rounded(px(4.)))
+        .into_any_element()
+}
+
+/// Centered Config Diff modal supporting both single-agent preview and batch merged diff.
+pub fn render_connect_diff_modal(
+    app: &MemoryRecallApp,
+    cx: &mut Context<MemoryRecallApp>,
+) -> impl IntoElement {
+    let p = pal();
+    let is_batch = app.connect_diff_batch;
+    let busy = app.connect_applying || app.connect_batch_running;
+
+    let selected_mcp: Vec<&memory_core::AgentConnectStatus> = app
+        .snapshot
+        .connect_agents
+        .iter()
+        .filter(|a| {
+            a.detected && a.mcp_supported && app.connect_batch_selected.contains(&a.agent)
+        })
+        .collect();
+    let single_agent = app
+        .snapshot
+        .connect_agents
+        .iter()
+        .find(|a| a.agent == app.connect_agent_id);
+
+    let effective_scope = if is_batch {
+        app.connect_batch_scope.unwrap_or(ConnectScope::FullArchive)
+    } else {
+        app.connect_scope
+    };
+    let scope_label = if effective_scope == ConnectScope::ProjectScoped {
+        t!("connect.scope_project").into_owned()
+    } else {
+        t!("connect.scope_all").into_owned()
+    };
+
+    let (title, subtitle, copy_path_opt): (String, String, Option<String>) = if is_batch {
+        let names = selected_mcp
+            .iter()
+            .map(|a| a.display_name.clone())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        (
+            t!("connect.diff_modal_batch_title", count = selected_mcp.len()).into_owned(),
+            names,
+            None,
+        )
+    } else if let Some(ag) = single_agent {
+        (
+            t!("connect.diff_modal_single_title", name = ag.display_name.as_str()).into_owned(),
+            ag.config_path.clone(),
+            Some(ag.config_path.clone()),
+        )
+    } else {
+        (t!("connect.deck_single_diff").into_owned(), String::new(), None)
+    };
+
+    let body: AnyElement = if is_batch {
+        if app.connect_batch_diff_loading {
+            render_diff_modal_skeleton()
+        } else if let Some(res) = &app.connect_batch_diff {
+            match res {
+                Ok(text) if text.trim().is_empty() => v_flex()
+                    .w_full()
+                    .p(px(SPACE_WELL))
+                    .rounded(px(8.))
+                    .bg(rgb(p.bg_well))
+                    .border_1()
+                    .border_color(rgb(p.border_soft))
+                    .text_size(px(FONT_UI_SM))
+                    .text_color(rgb(p.ink_muted))
+                    .child(t!("connect.diff_none").into_owned())
+                    .into_any_element(),
+                Ok(text) => render_diff_modal_lines(text),
+                Err(err) => notice_banner(
+                    IconName::CircleX,
+                    PillTone::Rose,
+                    t!("connect.preview_failed", error = err.as_str()).into_owned(),
+                )
+                .into_any_element(),
+            }
+        } else {
+            render_diff_modal_skeleton()
+        }
+    } else if let Some(ag) = single_agent {
+        let preview_opt = app
+            .connect_preview
+            .as_ref()
+            .filter(|pv| pv.agent == ag.agent && pv.scope == app.connect_scope);
+        match preview_opt {
+            None => render_diff_modal_skeleton(),
+            Some(pv) => match &pv.preview {
+                Ok(cfg) if cfg.unified_diff.trim().is_empty() => v_flex()
+                    .w_full()
+                    .p(px(SPACE_WELL))
+                    .rounded(px(8.))
+                    .bg(rgb(p.bg_well))
+                    .border_1()
+                    .border_color(rgb(p.border_soft))
+                    .text_size(px(FONT_UI_SM))
+                    .text_color(rgb(p.ink_muted))
+                    .child(t!("connect.diff_none").into_owned())
+                    .into_any_element(),
+                Ok(cfg) => render_diff_modal_lines(&cfg.unified_diff),
+                Err(err) => notice_banner(
+                    IconName::CircleX,
+                    PillTone::Rose,
+                    t!("connect.preview_failed", error = err.as_str()).into_owned(),
+                )
+                .into_any_element(),
+            },
+        }
+    } else {
+        notice_banner(
+            IconName::Info,
+            PillTone::Neutral,
+            t!("connect.deck_diff_empty").into_owned(),
+        )
+        .into_any_element()
+    };
+
+    let apply_btn: AnyElement = if is_batch {
+        let batch_cnt = selected_mcp.len();
+        spinner_action_btn(
+            "connect-diff-apply-batch",
+            t!("connect.diff_apply_batch_btn", count = batch_cnt).into_owned(),
+            BtnKind::Primary,
+            Some(IconName::ShieldCheck),
+            false,
+            app.connect_batch_running,
+            busy || batch_cnt == 0,
+            cx.listener(|this, _, _, cx| {
+                this.connect_diff_open = false;
+                this.connect_diff_batch = false;
+                this.open_batch_connect_modal(cx);
+            }),
+        )
+        .into_any_element()
+    } else {
+        let aid = single_agent.map(|a| a.agent.clone()).unwrap_or_default();
+        let can_apply = single_agent.is_some_and(|a| a.detected && a.mcp_supported);
+        spinner_action_btn(
+            "connect-diff-apply-single",
+            if app.connect_applying {
+                t!("connect.writing").into_owned()
+            } else {
+                t!("connect.diff_apply_btn").into_owned()
+            },
+            BtnKind::Primary,
+            Some(IconName::ShieldCheck),
+            false,
+            app.connect_applying,
+            busy || !can_apply,
+            cx.listener(move |this, _, _, cx| {
+                if !aid.is_empty() {
+                    this.apply_mcp_config(aid.clone(), cx);
+                }
+            }),
+        )
+        .into_any_element()
+    };
+
+    let subtitle_el: AnyElement = if let Some(path) = copy_path_opt {
+        div()
+            .id("connect-diff-path-copy")
+            .cursor_pointer()
+            .min_w_0()
+            .truncate()
+            .font_family(MONO_FONT)
+            .text_size(px(FONT_MONO_META))
+            .text_color(rgb(p.ink_muted))
+            .hover(|s| s.text_color(rgb(pal().indigo_active)))
+            .child(subtitle)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                this.show_toast(t!("connect.copied_path").into_owned(), cx);
+            }))
+            .into_any_element()
+    } else {
+        div()
+            .min_w_0()
+            .truncate()
+            .font_family(MONO_FONT)
+            .text_size(px(FONT_MONO_META))
+            .text_color(rgb(p.ink_muted))
+            .child(subtitle)
+            .into_any_element()
+    };
+
+    div()
+        .id("connect-diff-backdrop")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
+        .bg(rgba(p.bg_backdrop))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(SPACE_6))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if !busy {
+                this.connect_diff_open = false;
+                this.connect_diff_batch = false;
+                cx.notify();
+            }
+        }))
+        .child(
+            v_flex()
+                .id("connect-diff-panel")
+                .occlude()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .w(px(640.))
+                .max_w_full()
+                .bg(rgb(p.bg_card))
+                .border_1()
+                .border_color(rgb(p.border))
+                .rounded(px(12.))
+                .shadow(modal_shadow())
+                .overflow_hidden()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    h_flex()
+                        .px(px(SPACE_6))
+                        .py(px(SPACE_4))
+                        .rounded_t(px(11.))
+                        .bg(rgb(p.bg_soft))
+                        .border_b_1()
+                        .border_color(rgb(p.border_soft))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(SPACE_3))
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .flex_1()
+                                .gap(px(SPACE_INLINE))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(SPACE_2))
+                                        .flex_wrap()
+                                        .child(
+                                            Icon::new(IconName::GitCompare)
+                                                .small()
+                                                .text_color(rgb(p.indigo_active)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(FONT_CARD_TITLE))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(p.ink_focal))
+                                                .child(title),
+                                        )
+                                        .child(pill(scope_label, PillTone::Accent)),
+                                )
+                                .child(subtitle_el),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(SPACE_1))
+                                .flex_shrink_0()
+                                .child(
+                                    div()
+                                        .id("connect-diff-refresh")
+                                        .aria_label(
+                                            t!("connect.deck_batch_diff_refresh").into_owned(),
+                                        )
+                                        .size(px(26.))
+                                        .rounded(px(6.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(rgb(p.bg_hover)))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if is_batch {
+                                                this.refresh_batch_diff(cx);
+                                            } else {
+                                                this.refresh_connect_preview(cx);
+                                            }
+                                        }))
+                                        .child(
+                                            Icon::new(IconName::RefreshCw)
+                                                .small()
+                                                .text_color(rgb(p.ink_muted)),
+                                        ),
+                                )
+                                .when(!busy, |el| {
+                                    el.child(
+                                        div()
+                                            .id("connect-diff-x")
+                                            .size(px(26.))
+                                            .rounded(px(6.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(rgb(p.bg_hover)))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.connect_diff_open = false;
+                                                this.connect_diff_batch = false;
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                Icon::new(IconName::X)
+                                                    .small()
+                                                    .text_color(rgb(p.ink_muted)),
+                                            ),
+                                    )
+                                }),
+                        ),
+                )
+                .child(div().px(px(SPACE_6)).py(px(SPACE_4)).child(body))
+                .child(
+                    h_flex()
+                        .px(px(SPACE_6))
+                        .py(px(SPACE_3))
+                        .rounded_b(px(11.))
+                        .bg(rgb(p.bg_soft))
+                        .border_t_1()
+                        .border_color(rgb(p.border_soft))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(SPACE_3))
+                        .flex_wrap()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(SPACE_INLINE))
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(p.ink_muted))
+                                .child(
+                                    Icon::new(IconName::ShieldCheck)
+                                        .xsmall()
+                                        .text_color(rgb(p.ok_dot)),
+                                )
+                                .child(t!("connect.deck_backup_note").into_owned()),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(SPACE_2))
+                                .child(action_btn(
+                                    "connect-diff-close",
+                                    t!("common.close").into_owned(),
+                                    BtnKind::Secondary,
+                                    None,
+                                    false,
+                                    busy,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.connect_diff_open = false;
+                                        this.connect_diff_batch = false;
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(apply_btn),
+                        ),
+                )
+                .with_animation(
+                    SharedString::from(format!("connect-diff-enter-{}", app.connect_diff_gen)),
                     Animation::new(Duration::from_millis(130)).with_easing(ease_out_expo),
                     |el, delta| el.opacity(0.35 + 0.65 * delta),
                 ),

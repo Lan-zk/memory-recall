@@ -56,11 +56,12 @@ use crate::state::{
     build_batch_connect_plan_filtered, build_palette_items,
     filter_projects_for_tab, humanize_auto_skip_reason, is_text_turn,
     merge_projects_with_custom, organize_run_detail_summary, organize_run_summary,
-    parse_initial_view, summarize_native_memories, ActiveView, CacheDrillLevel, CacheL0Filter,
-    CacheScope, ConnectFilter, ConnectPreviewData, OrganizeModalPhase, OverviewContentScope,
-    OverviewStatsWindow, PaletteAction, ProjectPickerTab, ProjectTab, ReviewScope,
-    RouteCanvasTarget, RoutePulseBurst, SettingsTab, Snapshot, ToastState, ToastTone,
-    TransferAiSummaryState, TransferDraftMode, TransferMode, TransferReceipt, UpdateUiState,
+    parse_initial_view, scope_from_agent_status, summarize_native_memories, ActiveView,
+    CacheDrillLevel, CacheL0Filter, CacheScope, ConnectFilter, ConnectPreviewData,
+    OrganizeModalPhase, OverviewContentScope, OverviewStatsWindow, PaletteAction,
+    ProjectPickerTab, ProjectTab, ReviewScope, RouteCanvasTarget, RoutePulseBurst, SettingsTab,
+    Snapshot, ToastState, ToastTone, TransferAiSummaryState, TransferDraftMode, TransferMode,
+    TransferReceipt, UpdateUiState,
 };
 use crate::theme::{
     apply_mica_quiet_theme, brand_mark, ease_out_expo, pal, parse_theme_preference,
@@ -209,6 +210,8 @@ pub struct MemoryRecallApp {
     pub connect_applying: bool,
     pub connect_pinging: bool,
     pub connect_diff_open: bool,
+    pub connect_diff_batch: bool,
+    pub connect_diff_gen: u64,
     pub connect_batch_open: bool,
     pub connect_batch_gen: u64,
     pub connect_batch_running: bool,
@@ -218,6 +221,8 @@ pub struct MemoryRecallApp {
     pub connect_rail_expanded: bool,
     pub connect_rail_scroll_handle: ScrollHandle,
     pub connect_latency_ms: BTreeMap<String, u64>,
+    pub connect_pinging_agents: BTreeSet<String>,
+    pub connect_writing_agents: BTreeSet<String>,
     pub connect_batch_pinging: bool,
     pub connect_batch_diff: Option<Result<String, String>>,
     pub connect_batch_diff_loading: bool,
@@ -435,6 +440,12 @@ impl MemoryRecallApp {
             .or_else(|| initial_snapshot.connect_agents.iter().find(|a| a.detected))
             .map(|a| a.agent.clone())
             .unwrap_or_else(|| "codex".to_string());
+        let initial_connect_scope = initial_snapshot
+            .connect_agents
+            .iter()
+            .find(|a| a.agent == initial_connect_agent)
+            .map(scope_from_agent_status)
+            .unwrap_or(ConnectScope::FullArchive);
 
         let conv_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("app.ph_conv_search"))
@@ -859,12 +870,14 @@ impl MemoryRecallApp {
             project_picker_selected: 0,
             project_picker_gen: if init_cfg.project_picker_open { 1 } else { 0 },
             connect_agent_id: initial_connect_agent,
-            connect_scope: ConnectScope::ProjectScoped,
+            connect_scope: initial_connect_scope,
             connect_preview: None,
             connect_ping: None,
             connect_applying: false,
             connect_pinging: false,
             connect_diff_open: init_cfg.connect_diff_open,
+            connect_diff_batch: false,
+            connect_diff_gen: if init_cfg.connect_diff_open { 1 } else { 0 },
             connect_batch_open: init_cfg.connect_batch_open,
             connect_batch_gen: if init_cfg.connect_batch_open { 1 } else { 0 },
             connect_batch_running: false,
@@ -874,6 +887,8 @@ impl MemoryRecallApp {
             connect_rail_expanded: false,
             connect_rail_scroll_handle: ScrollHandle::new(),
             connect_latency_ms: BTreeMap::new(),
+            connect_pinging_agents: BTreeSet::new(),
+            connect_writing_agents: BTreeSet::new(),
             connect_batch_pinging: false,
             connect_batch_diff: None,
             connect_batch_diff_loading: false,
@@ -3069,6 +3084,43 @@ impl MemoryRecallApp {
     // -----------------------------------------------------------------------
     // Connect Center actions
     // -----------------------------------------------------------------------
+    pub fn select_connect_agent(&mut self, agent_id: String, cx: &mut Context<Self>) {
+        self.connect_agent_id = agent_id.clone();
+        self.connect_scope = self
+            .snapshot
+            .connect_agents
+            .iter()
+            .find(|a| a.agent == agent_id)
+            .map(scope_from_agent_status)
+            .unwrap_or(ConnectScope::FullArchive);
+        self.connect_ping = None;
+        self.connect_diff_open = false;
+        self.connect_diff_batch = false;
+        self.refresh_connect_preview(cx);
+        cx.notify();
+    }
+
+    pub fn open_single_diff_modal(&mut self, cx: &mut Context<Self>) {
+        self.connect_diff_batch = false;
+        self.connect_diff_open = true;
+        self.connect_diff_gen = self.connect_diff_gen.wrapping_add(1);
+        let matches = self
+            .connect_preview
+            .as_ref()
+            .is_some_and(|pv| pv.agent == self.connect_agent_id && pv.scope == self.connect_scope);
+        if !matches {
+            self.refresh_connect_preview(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn open_batch_diff_modal(&mut self, cx: &mut Context<Self>) {
+        self.connect_diff_batch = true;
+        self.connect_diff_open = true;
+        self.connect_diff_gen = self.connect_diff_gen.wrapping_add(1);
+        self.refresh_batch_diff(cx);
+    }
+
     pub fn refresh_connect_preview(&mut self, cx: &mut Context<Self>) {
         let supports_mcp = self
             .snapshot
@@ -3084,6 +3136,7 @@ impl MemoryRecallApp {
         }
         let hp = self.home_paths.clone();
         let agent = self.connect_agent_id.clone();
+        let agent_key = agent.clone();
         let scope = self.connect_scope;
         let project_dir = self
             .snapshot
@@ -3104,9 +3157,9 @@ impl MemoryRecallApp {
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if app.connect_scope == scope {
+                if app.connect_agent_id == agent_key && app.connect_scope == scope {
                     app.connect_preview = Some(ConnectPreviewData {
-                        agent: app.connect_agent_id.clone(),
+                        agent: agent_key,
                         scope,
                         preview,
                     });
@@ -3121,17 +3174,23 @@ impl MemoryRecallApp {
         if self.connect_applying {
             return;
         }
-        let Some(preview) = self
+        let scope = self.connect_scope;
+        let cached_preview = self
             .connect_preview
             .as_ref()
-            .filter(|p| p.agent == agent)
+            .filter(|p| p.agent == agent && p.scope == scope)
             .and_then(|p| p.preview.as_ref().ok())
-            .cloned()
-        else {
-            self.show_toast_tone(t!("app.connect_preview_not_ready"), ToastTone::Warn, cx);
-            return;
-        };
+            .cloned();
+        let project_dir = self
+            .snapshot
+            .projects
+            .iter()
+            .find(|p| p.project == self.active_project)
+            .map(|p| p.project_path.clone())
+            .filter(|s| !s.is_empty())
+            .or_else(|| Some(".".into()));
         self.connect_applying = true;
+        self.connect_writing_agents.insert(agent.clone());
         cx.notify();
         let backups = self.home.backups_dir();
         let hp = self.home_paths.clone();
@@ -3146,6 +3205,16 @@ impl MemoryRecallApp {
             let res = cx
                 .background_executor()
                 .spawn(async move {
+                    let preview = match cached_preview {
+                        Some(p) => p,
+                        None => preview_mcp_patch(
+                            &hp,
+                            &agent_bg,
+                            scope,
+                            project_dir.as_deref(),
+                            &mrecall_bin,
+                        )?,
+                    };
                     let applied = apply_mcp_patch(&backups, &preview)?;
                     let hook_err = if has_hook {
                         refresh_agent_hook_binary(&hp, &backups, &agent_bg, &mrecall_bin)
@@ -3159,8 +3228,11 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.connect_applying = false;
+                app.connect_writing_agents.remove(&agent);
                 match res {
                     Ok((r, hook_err)) => {
+                        app.connect_diff_open = false;
+                        app.connect_diff_batch = false;
                         if let Some(err) = hook_err {
                             app.show_toast_tone(
                                 t!("app.repair_hook_warn", err = err),
@@ -3191,11 +3263,12 @@ impl MemoryRecallApp {
         if self.connect_pinging {
             return;
         }
-        self.connect_pinging = true;
-        cx.notify();
-        let hp = self.home_paths.clone();
         let agent = self.connect_agent_id.clone();
         let agent_key = agent.clone();
+        self.connect_pinging = true;
+        self.connect_pinging_agents.insert(agent_key.clone());
+        cx.notify();
+        let hp = self.home_paths.clone();
         let mrecall_bin = resolve_connect_mrecall(&self.home, self.is_demo_mode);
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -3206,6 +3279,7 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.connect_pinging = false;
+                app.connect_pinging_agents.remove(&agent_key);
                 match res {
                     Ok(p) => {
                         if p.ok {
@@ -3239,11 +3313,7 @@ impl MemoryRecallApp {
         else {
             return;
         };
-        let scope = if status.configured_scope.as_deref() == Some("project_scoped") {
-            ConnectScope::ProjectScoped
-        } else {
-            ConnectScope::FullArchive
-        };
+        let scope = scope_from_agent_status(&status);
         let project_dir = self
             .snapshot
             .projects
@@ -3260,6 +3330,7 @@ impl MemoryRecallApp {
         let agent_bg = agent.clone();
 
         self.connect_applying = true;
+        self.connect_writing_agents.insert(agent.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -3283,6 +3354,7 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.connect_applying = false;
+                app.connect_writing_agents.remove(&agent);
                 match res {
                     Ok(()) => {
                         app.show_toast_tone(
@@ -3316,18 +3388,29 @@ impl MemoryRecallApp {
         let backups = self.home.backups_dir();
         let skill_src =
             resolve_bundled_skill_path().unwrap_or_else(|| ensure_demo_skill_source(&self.home));
+        let agent_key = agent.clone();
+        self.connect_writing_agents.insert(agent_key.clone());
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
                 .spawn(async move { install_skill(&hp, &skill_src, &agent, &backups) })
                 .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(_) => {
-                    app.show_toast_tone(t!("app.skill_installed"), ToastTone::Ok, cx);
-                    app.reload_snapshot(cx);
-                    app.refresh_uninstall_plan(cx);
+            let _ = this.update(cx, |app, cx| {
+                app.connect_writing_agents.remove(&agent_key);
+                match res {
+                    Ok(_) => {
+                        app.show_toast_tone(t!("app.skill_installed"), ToastTone::Ok, cx);
+                        app.reload_snapshot(cx);
+                        app.refresh_uninstall_plan(cx);
+                    }
+                    Err(e) => app.show_toast_tone(
+                        t!("app.skill_install_failed", err = e),
+                        ToastTone::Error,
+                        cx,
+                    ),
                 }
-                Err(e) => app.show_toast_tone(t!("app.skill_install_failed", err = e), ToastTone::Error, cx),
+                cx.notify();
             });
         })
         .detach();
@@ -3337,6 +3420,7 @@ impl MemoryRecallApp {
         let plan = build_batch_connect_plan_filtered(
             &self.snapshot.connect_agents,
             &self.connect_batch_selected,
+            self.connect_batch_scope,
         );
         if plan.items.is_empty() {
             self.show_toast_tone(t!("app.batch_connect_empty"), ToastTone::Info, cx);
@@ -3354,11 +3438,16 @@ impl MemoryRecallApp {
         let plan = build_batch_connect_plan_filtered(
             &self.snapshot.connect_agents,
             &self.connect_batch_selected,
+            self.connect_batch_scope,
         );
         if plan.items.is_empty() {
             self.connect_batch_open = false;
             cx.notify();
             return;
+        }
+        let writing_ids: Vec<String> = plan.items.iter().map(|i| i.agent.clone()).collect();
+        for id in &writing_ids {
+            self.connect_writing_agents.insert(id.clone());
         }
         self.connect_batch_running = true;
         self.connect_applying = true;
@@ -3377,7 +3466,6 @@ impl MemoryRecallApp {
             .map(|p| p.project_path.clone())
             .filter(|s| !s.is_empty())
             .or_else(|| Some(".".into()));
-        let forced_scope = self.connect_batch_scope;
 
         cx.spawn(async move |this, cx| {
             let (ok_count, failures) = cx
@@ -3388,14 +3476,8 @@ impl MemoryRecallApp {
                     for item in plan.items {
                         let mut item_err: Option<String> = None;
                         if item.do_mcp {
-                            let project_scoped = forced_scope == Some(ConnectScope::ProjectScoped)
-                                || item.preserve_project_scope;
-                            let scope = if project_scoped {
-                                ConnectScope::ProjectScoped
-                            } else {
-                                ConnectScope::FullArchive
-                            };
-                            let pd = if project_scoped {
+                            let scope = item.target_scope;
+                            let pd = if scope == ConnectScope::ProjectScoped {
                                 project_dir.as_deref()
                             } else {
                                 None
@@ -3446,8 +3528,13 @@ impl MemoryRecallApp {
                 app.connect_batch_running = false;
                 app.connect_applying = false;
                 app.connect_batch_open = false;
+                app.connect_diff_open = false;
+                app.connect_diff_batch = false;
                 app.connect_batch_diff = None;
                 app.connect_batch_diff_loading = false;
+                for id in &writing_ids {
+                    app.connect_writing_agents.remove(id);
+                }
                 if failures.is_empty() {
                     app.show_toast_tone(
                         t!("app.batch_connect_done", count = ok_count),
@@ -3490,6 +3577,9 @@ impl MemoryRecallApp {
         let hp = self.home_paths.clone();
         let backups = self.home.backups_dir();
         let mrecall_bin = resolve_connect_mrecall(&self.home, self.is_demo_mode);
+        let agent_key = agent.clone();
+        self.connect_writing_agents.insert(agent_key.clone());
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -3497,21 +3587,29 @@ impl MemoryRecallApp {
                     set_hook_enabled_with_bin(&hp, &backups, &agent, enabled, &mrecall_bin)
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(_) => {
-                    app.show_toast_tone(
-                        if enabled {
-                            t!("app.hooks_enabled")
-                        } else {
-                            t!("app.hooks_disabled")
-                        },
-                        ToastTone::Ok,
+            let _ = this.update(cx, |app, cx| {
+                app.connect_writing_agents.remove(&agent_key);
+                match res {
+                    Ok(_) => {
+                        app.show_toast_tone(
+                            if enabled {
+                                t!("app.hooks_enabled")
+                            } else {
+                                t!("app.hooks_disabled")
+                            },
+                            ToastTone::Ok,
+                            cx,
+                        );
+                        app.reload_snapshot(cx);
+                        app.refresh_uninstall_plan(cx);
+                    }
+                    Err(e) => app.show_toast_tone(
+                        t!("app.hooks_toggle_failed", err = e),
+                        ToastTone::Error,
                         cx,
-                    );
-                    app.reload_snapshot(cx);
-                    app.refresh_uninstall_plan(cx);
+                    ),
                 }
-                Err(e) => app.show_toast_tone(t!("app.hooks_toggle_failed", err = e), ToastTone::Error, cx),
+                cx.notify();
             });
         })
         .detach();
@@ -3537,6 +3635,9 @@ impl MemoryRecallApp {
         }
         let total = targets.len();
         self.connect_batch_pinging = true;
+        for id in &targets {
+            self.connect_pinging_agents.insert(id.clone());
+        }
         cx.notify();
         let hp = self.home_paths.clone();
         let mrecall_bin = resolve_connect_mrecall(&self.home, self.is_demo_mode);
@@ -3544,27 +3645,33 @@ impl MemoryRecallApp {
             let results = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut latencies: Vec<(String, u64)> = Vec::new();
+                    let mut latencies: Vec<(String, Option<u64>)> = Vec::new();
                     for agent in targets {
-                        if let Ok(p) = test_agent_mcp_connection(
+                        let ms = test_agent_mcp_connection(
                             &hp,
                             &agent,
                             &mrecall_bin,
                             Duration::from_secs(3),
-                        ) {
-                            if p.ok {
-                                latencies.push((agent, p.latency_ms));
-                            }
-                        }
+                        )
+                        .ok()
+                        .filter(|p| p.ok)
+                        .map(|p| p.latency_ms);
+                        latencies.push((agent, ms));
                     }
                     latencies
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.connect_batch_pinging = false;
-                let ok = results.len();
-                for (agent, ms) in &results {
-                    app.connect_latency_ms.insert(agent.clone(), *ms);
+                let mut ok = 0usize;
+                for (agent, ms_opt) in &results {
+                    app.connect_pinging_agents.remove(agent);
+                    if let Some(ms) = ms_opt {
+                        app.connect_latency_ms.insert(agent.clone(), *ms);
+                        ok += 1;
+                    } else {
+                        app.connect_latency_ms.remove(agent);
+                    }
                 }
                 if ok == 0 {
                     app.show_toast_tone(
@@ -3669,6 +3776,10 @@ impl MemoryRecallApp {
         if targets.is_empty() {
             return;
         }
+        let writing_ids = targets.clone();
+        for id in &writing_ids {
+            self.connect_writing_agents.insert(id.clone());
+        }
         self.connect_batch_running = true;
         cx.notify();
         let hp = self.home_paths.clone();
@@ -3694,6 +3805,9 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.connect_batch_running = false;
+                for id in &writing_ids {
+                    app.connect_writing_agents.remove(id);
+                }
                 match first_err {
                     Some(err) => app.show_toast_tone(
                         t!("app.batch_skill_failed", ok = ok, err = err).to_string(),
@@ -3742,6 +3856,10 @@ impl MemoryRecallApp {
             );
             return;
         }
+        let writing_ids = targets.clone();
+        for id in &writing_ids {
+            self.connect_writing_agents.insert(id.clone());
+        }
         self.connect_batch_running = true;
         cx.notify();
         let hp = self.home_paths.clone();
@@ -3767,6 +3885,9 @@ impl MemoryRecallApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.connect_batch_running = false;
+                for id in &writing_ids {
+                    app.connect_writing_agents.remove(id);
+                }
                 match first_err {
                     Some(err) => app.show_toast_tone(
                         t!("app.batch_hooks_failed", ok = ok, err = err).to_string(),
@@ -6770,6 +6891,13 @@ impl Render for MemoryRecallApp {
                 {
                     this.update_modal_open = false;
                     cx.notify();
+                } else if this.connect_diff_open
+                    && !this.connect_applying
+                    && !this.connect_batch_running
+                {
+                    this.connect_diff_open = false;
+                    this.connect_diff_batch = false;
+                    cx.notify();
                 } else if this.connect_batch_open && !this.connect_batch_running {
                     this.connect_batch_open = false;
                     cx.notify();
@@ -6834,6 +6962,10 @@ impl Render for MemoryRecallApp {
 
         if self.organize_open {
             root = root.child(organize::render_organize_modal(self, vp_h, cx));
+        }
+
+        if self.connect_diff_open {
+            root = root.child(overlays::render_connect_diff_modal(self, cx));
         }
 
         if self.connect_batch_open {

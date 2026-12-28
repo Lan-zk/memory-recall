@@ -219,6 +219,8 @@ pub struct BatchConnectPlanItem {
     pub repair_hooks: bool,
     pub is_trae_capture_hook: bool,
     pub preserve_project_scope: bool,
+    pub target_scope: ConnectScope,
+    pub scope_changed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1777,13 +1779,97 @@ pub fn count_wired_agents(agents: &[AgentConnectStatus]) -> (usize, usize) {
     (wired, connectable_detected)
 }
 
+/// Derive the configured `ConnectScope` for an agent status record.
+pub fn scope_from_agent_status(ag: &AgentConnectStatus) -> ConnectScope {
+    if ag.configured_scope.as_deref() == Some("project_scoped") {
+        ConnectScope::ProjectScoped
+    } else {
+        ConnectScope::FullArchive
+    }
+}
+
+/// Normalize agent identifiers and aliases to the canonical key used in `connect_agents`.
+fn normalize_agent_alias(agent: &str) -> String {
+    match agent.trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" | "claude_code" => "claude".to_string(),
+        "codex" | "codex-cli" | "codex_cli" => "codex".to_string(),
+        "antigravity" | "agy" | "orca" => "antigravity".to_string(),
+        "gemini_cli" | "gemini-cli" | "geminicli" | "gemini" => "gemini_cli".to_string(),
+        "pi" | "pi-cli" | "pi_cli" => "pi".to_string(),
+        "omp" | "oh-my-pi" | "oh_my_pi" => "omp".to_string(),
+        "opencode" | "open-code" | "open_code" => "opencode".to_string(),
+        "trae_cn" | "trae-cn" | "trae" | "traecn" => "trae_cn".to_string(),
+        "workbuddy" | "work-buddy" | "work_buddy" => "workbuddy".to_string(),
+        "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => "qwen_work".to_string(),
+        "grok_bot" | "grok-bot" | "grokbot" => "grok_bot".to_string(),
+        "dsh" | "deepseek_harness" | "deepseek-harness" => "dsh".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Look up real per-agent cache telemetry matching `agent_id` (alias-tolerant).
+pub fn find_agent_telemetry<'a>(
+    by_agent: &'a [memory_core::AgentCacheUsage],
+    agent_id: &str,
+) -> Option<&'a memory_core::AgentCacheUsage> {
+    let target = normalize_agent_alias(agent_id);
+    by_agent
+        .iter()
+        .find(|u| normalize_agent_alias(&u.agent) == target)
+}
+
+/// Clamp a horizontal `ScrollHandle` offset where GPUI stores `max_offset.x` as a positive value
+/// and scrolling right moves `offset.x` negative (`-max_offset.x ..= 0.0`).
+pub fn clamp_horizontal_scroll(cur_x: f32, delta_x: f32, max_offset_x: f32) -> f32 {
+    let min_x = -(max_offset_x.max(0.0));
+    (cur_x + delta_x).clamp(min_x, 0.0)
+}
+
+/// Sort agents for the Connect bus in Operate priority order while preserving
+/// canonical relative order within each group:
+/// 0 = detected with broken wiring (needs repair)
+/// 1 = detected & connectable (MCP / Skill / Hook), pending setup
+/// 2 = detected & connectable, wired/healthy
+/// 3 = detected passive capture-only
+/// 4 = not installed
+pub fn sort_connect_agents_for_bus(agents: &[AgentConnectStatus]) -> Vec<&AgentConnectStatus> {
+    let mut ranked: Vec<(u8, usize, &AgentConnectStatus)> = agents
+        .iter()
+        .enumerate()
+        .map(|(idx, ag)| {
+            let rank = if !ag.detected {
+                4
+            } else if agent_has_broken_wiring(ag) {
+                0
+            } else if !ag.mcp_supported && !ag.skill_supported && !ag.hook_supported {
+                3
+            } else if !is_agent_wired(ag) {
+                1
+            } else {
+                2
+            };
+            (rank, idx, ag)
+        })
+        .collect();
+    ranked.sort_by_key(|(rank, idx, _)| (*rank, *idx));
+    ranked.into_iter().map(|(_, _, ag)| ag).collect()
+}
+
 /// Build the one-click batch connect plan for all detected agents.
 /// - Enables full integration (MCP in FullArchive mode, CLI Skill, Session/Capture Hooks).
 /// - Repairs broken MCP/Hook binary paths or missing prerequisites (preserving existing
 ///   `project_scoped` MCP scope when only repairing).
 /// - Leaves already healthy capabilities untouched.
 /// - Skips purely passive capture-only agents (no MCP, Skill, or Hook support).
+#[cfg(test)]
 pub fn build_batch_connect_plan(agents: &[AgentConnectStatus]) -> BatchConnectPlan {
+    build_batch_connect_plan_with_scope(agents, None)
+}
+
+fn build_batch_connect_plan_with_scope(
+    agents: &[AgentConnectStatus],
+    forced_scope: Option<ConnectScope>,
+) -> BatchConnectPlan {
     let mut plan = BatchConnectPlan::default();
     for a in agents {
         if !a.detected {
@@ -1793,15 +1879,30 @@ pub fn build_batch_connect_plan(agents: &[AgentConnectStatus]) -> BatchConnectPl
             plan.skipped_capture_only.push(a.display_name.clone());
             continue;
         }
+        let current_is_project = a.configured_scope.as_deref() == Some("project_scoped");
         let repair_mcp = a.mcp_supported && a.mcp_configured && !a.mcp_binary_valid;
-        let do_mcp = a.mcp_supported && (!a.mcp_configured || repair_mcp);
+        let target_scope = match forced_scope {
+            Some(s) => s,
+            None => {
+                if repair_mcp && current_is_project {
+                    ConnectScope::ProjectScoped
+                } else {
+                    ConnectScope::FullArchive
+                }
+            }
+        };
+        let scope_changed = forced_scope.is_some_and(|fs| {
+            a.mcp_supported
+                && a.mcp_configured
+                && ((fs == ConnectScope::ProjectScoped) != current_is_project)
+        });
+        let do_mcp = a.mcp_supported && (!a.mcp_configured || repair_mcp || scope_changed);
         let do_skill = a.skill_supported && !a.skill_installed;
         let repair_hooks = a.hook_supported
             && a.hook_enabled
             && (!a.hook_binary_valid || a.hook_prereq_warning.is_some());
         let do_hooks = a.hook_supported && (!a.hook_enabled || repair_hooks);
-        let preserve_project_scope =
-            repair_mcp && a.configured_scope.as_deref() == Some("project_scoped");
+        let preserve_project_scope = target_scope == ConnectScope::ProjectScoped;
 
         if do_mcp || do_skill || do_hooks {
             plan.items.push(BatchConnectPlanItem {
@@ -1814,6 +1915,8 @@ pub fn build_batch_connect_plan(agents: &[AgentConnectStatus]) -> BatchConnectPl
                 repair_hooks,
                 is_trae_capture_hook: a.agent == "trae_cn",
                 preserve_project_scope,
+                target_scope,
+                scope_changed,
             });
         } else {
             plan.already_ready.push(a.display_name.clone());
@@ -1827,16 +1930,17 @@ pub fn build_batch_connect_plan(agents: &[AgentConnectStatus]) -> BatchConnectPl
 pub fn build_batch_connect_plan_filtered(
     agents: &[AgentConnectStatus],
     selected: &BTreeSet<String>,
+    forced_scope: Option<ConnectScope>,
 ) -> BatchConnectPlan {
     if selected.is_empty() {
-        return build_batch_connect_plan(agents);
+        return build_batch_connect_plan_with_scope(agents, forced_scope);
     }
     let picked: Vec<AgentConnectStatus> = agents
         .iter()
         .filter(|a| selected.contains(&a.agent))
         .cloned()
         .collect();
-    build_batch_connect_plan(&picked)
+    build_batch_connect_plan_with_scope(&picked, forced_scope)
 }
 
 /// Map a session's computed `handoff_state` to a compact badge label and semantic pill tone.
@@ -2624,6 +2728,168 @@ mod tests {
 
         assert_eq!(plan.already_ready, vec!["ZCode"]);
         assert_eq!(plan.skipped_capture_only, vec!["Pi CLI"]);
+
+        // Forced ProjectScoped must include a healthy full_archive agent with scope_changed = true.
+        let healthy_full = AgentConnectStatus {
+            mcp_configured: true,
+            configured_scope: Some("full_archive".into()),
+            mcp_binary_valid: true,
+            skill_installed: true,
+            hook_enabled: true,
+            hook_binary_valid: true,
+            ..mk("zcode", "ZCode")
+        };
+        let healthy_project = AgentConnectStatus {
+            mcp_configured: true,
+            configured_scope: Some("project_scoped".into()),
+            mcp_binary_valid: true,
+            skill_installed: true,
+            hook_enabled: true,
+            hook_binary_valid: true,
+            ..mk("claude", "Claude Code")
+        };
+        let sel: BTreeSet<String> = ["zcode", "claude"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let proj_plan = build_batch_connect_plan_filtered(
+            &[healthy_full.clone(), healthy_project.clone()],
+            &sel,
+            Some(ConnectScope::ProjectScoped),
+        );
+        assert_eq!(proj_plan.items.len(), 1);
+        assert_eq!(proj_plan.items[0].agent, "zcode");
+        assert!(proj_plan.items[0].do_mcp);
+        assert!(proj_plan.items[0].scope_changed);
+        assert_eq!(proj_plan.items[0].target_scope, ConnectScope::ProjectScoped);
+        assert_eq!(proj_plan.already_ready, vec!["Claude Code"]);
+
+        // Forced FullArchive must override a healthy project_scoped agent instead of preserving it.
+        let global_plan = build_batch_connect_plan_filtered(
+            &[healthy_full, healthy_project],
+            &sel,
+            Some(ConnectScope::FullArchive),
+        );
+        assert_eq!(global_plan.items.len(), 1);
+        assert_eq!(global_plan.items[0].agent, "claude");
+        assert!(global_plan.items[0].do_mcp);
+        assert!(global_plan.items[0].scope_changed);
+        assert!(!global_plan.items[0].preserve_project_scope);
+        assert_eq!(global_plan.items[0].target_scope, ConnectScope::FullArchive);
+        assert_eq!(global_plan.already_ready, vec!["ZCode"]);
+    }
+
+    #[test]
+    fn connect_scope_telemetry_and_scroll_helpers() {
+        let mk_status = |scope: Option<&str>| AgentConnectStatus {
+            agent: "claude".into(),
+            display_name: "Claude Code".into(),
+            detected: true,
+            config_path: String::new(),
+            config_exists: true,
+            mcp_supported: true,
+            mcp_configured: scope.is_some(),
+            configured_scope: scope.map(String::from),
+            mcp_binary_path: None,
+            mcp_binary_valid: true,
+            skill_supported: true,
+            hook_supported: true,
+            hook_enabled: true,
+            hook_binary_path: None,
+            hook_binary_valid: true,
+            hook_prereq_warning: None,
+            prompt_recall_enabled: false,
+            skill_installed: true,
+        };
+        assert_eq!(
+            scope_from_agent_status(&mk_status(Some("project_scoped"))),
+            ConnectScope::ProjectScoped
+        );
+        assert_eq!(
+            scope_from_agent_status(&mk_status(Some("full_archive"))),
+            ConnectScope::FullArchive
+        );
+        assert_eq!(scope_from_agent_status(&mk_status(None)), ConnectScope::FullArchive);
+
+        let usage = vec![memory_core::AgentCacheUsage {
+            agent: "claude-code".into(),
+            calls_7d: 25,
+            hits_7d: 19,
+            last_active_epoch: 1234,
+            ..Default::default()
+        }];
+        assert_eq!(
+            find_agent_telemetry(&usage, "claude").map(|u| u.hits_7d),
+            Some(19)
+        );
+        assert!(find_agent_telemetry(&usage, "codex").is_none());
+
+        assert_eq!(clamp_horizontal_scroll(0.0, -260.0, 600.0), -260.0);
+        assert_eq!(clamp_horizontal_scroll(-260.0, -500.0, 600.0), -600.0);
+        assert_eq!(clamp_horizontal_scroll(-260.0, 400.0, 600.0), 0.0);
+        assert_eq!(clamp_horizontal_scroll(0.0, -260.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn sort_connect_agents_for_bus_orders_by_operate_priority_stably() {
+        let mk = |id: &str,
+                  detected: bool,
+                  mcp_sup: bool,
+                  mcp_cfg: bool,
+                  mcp_ok: bool,
+                  skill_sup: bool,
+                  skill_ok: bool,
+                  hook_sup: bool| AgentConnectStatus {
+            agent: id.into(),
+            display_name: id.into(),
+            detected,
+            config_path: String::new(),
+            config_exists: detected,
+            mcp_supported: mcp_sup,
+            mcp_configured: mcp_cfg,
+            configured_scope: None,
+            mcp_binary_path: None,
+            mcp_binary_valid: mcp_ok,
+            skill_supported: skill_sup,
+            hook_supported: hook_sup,
+            hook_enabled: false,
+            hook_binary_path: None,
+            hook_binary_valid: true,
+            hook_prereq_warning: None,
+            prompt_recall_enabled: false,
+            skill_installed: skill_ok,
+        };
+        let input = [
+            mk("missing_a", false, true, false, true, true, false, true),
+            mk("capture_a", true, false, false, true, false, false, false),
+            mk("wired_a", true, true, true, true, true, true, true),
+            mk("pending_a", true, true, false, true, true, false, false),
+            mk("broken_a", true, true, true, false, true, true, true),
+            mk("wired_b", true, true, true, true, true, false, false),
+            mk("pending_b", true, true, false, true, true, false, true),
+            mk("broken_b", true, true, true, false, true, false, false),
+            mk("capture_b", true, false, false, true, false, false, false),
+            mk("missing_b", false, true, false, true, true, false, false),
+        ];
+        let ordered: Vec<&str> = sort_connect_agents_for_bus(&input)
+            .into_iter()
+            .map(|a| a.agent.as_str())
+            .collect();
+        assert_eq!(
+            ordered,
+            vec![
+                "broken_a",
+                "broken_b",
+                "pending_a",
+                "pending_b",
+                "wired_a",
+                "wired_b",
+                "capture_a",
+                "capture_b",
+                "missing_a",
+                "missing_b",
+            ]
+        );
     }
 
     #[test]
