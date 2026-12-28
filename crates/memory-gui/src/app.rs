@@ -1517,7 +1517,7 @@ impl MemoryRecallApp {
                     let latest = cx
                         .background_executor()
                         .spawn(async move {
-                            let db = MemoryDb::open_home(&h).ok()?;
+                            let db = MemoryDb::open(h.db_path()).ok()?;
                             Some((db.latest_cache_event_id().ok(), db.latest_event_id().ok()))
                         })
                         .await;

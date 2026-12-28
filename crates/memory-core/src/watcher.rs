@@ -10,15 +10,15 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use crate::db::LIVE_SIGNAL_FILE_NAME;
 use crate::error::{MemoryError, Result};
 
-/// Returns `true` when `path` is a live DB signal file inside `MemoryHome`
-/// (`.live-signal`, `memory.db-wal`, or `memory.db`), ignoring `memory.db-shm`,
-/// `config.json`, `organize.lock`, and temporary files to prevent read-induced self-trigger loops.
+/// Returns `true` when `path` is the explicit live-signal doorbell file inside `MemoryHome`
+/// (`.live-signal`, case-insensitive). Deliberately ignores `memory.db`, `memory.db-wal`,
+/// `memory.db-shm`, `config.json`, `organize.lock`, and temporary files so Windows NTFS
+/// `ReadDirectoryChangesW` never self-triggers on read-only DB opens or WAL metadata churn.
 pub fn is_db_signal_path(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    let lower = name.to_ascii_lowercase();
-    lower == LIVE_SIGNAL_FILE_NAME || lower == "memory.db-wal" || lower == "memory.db"
+    name.eq_ignore_ascii_case(LIVE_SIGNAL_FILE_NAME)
 }
 
 /// Debounced filesystem watcher over existing agent session roots or a `MemoryHome` DB directory.
@@ -97,8 +97,7 @@ impl MemoryWatcher {
     }
 
     /// Start a non-recursive filesystem watcher over `home_dir` that fires `on_signal`
-    /// (debounced by `debounce`) whenever `.live-signal`, `memory.db-wal`, or `memory.db`
-    /// receives a non-access filesystem event.
+    /// (debounced by `debounce`) whenever `.live-signal` receives a non-access filesystem event.
     pub fn start_db_signal<F>(
         home_dir: PathBuf,
         debounce: Duration,

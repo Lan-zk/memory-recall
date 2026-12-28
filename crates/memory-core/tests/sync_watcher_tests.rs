@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use memory_core::sync::sync_changed_paths;
 use memory_core::{
-    is_db_signal_path, AdapterRoots, AppConfig, CustomSourceConfig, MemoryDb, MemoryWatcher,
-    NewCacheEvent, NewEvent, SessionFilter, SourceKind, LIVE_SIGNAL_FILE_NAME,
+    is_db_signal_path, upsert_memory, AdapterRoots, AppConfig, CustomSourceConfig, MemoryDb,
+    MemoryInput, MemoryWatcher, NewCacheEvent, NewEvent, SessionFilter, SourceKind,
+    LIVE_SIGNAL_FILE_NAME,
 };
 use rusqlite::{params, Connection};
 use tempfile::TempDir;
@@ -311,12 +312,7 @@ fn sync_changed_paths_unmatched_falls_back_and_custom_file_parent_matches() {
 
 #[test]
 fn is_db_signal_path_filters_to_live_db_files_only() {
-    for positive in [
-        "/tmp/mem/.live-signal",
-        "/tmp/mem/memory.db-wal",
-        "/tmp/mem/memory.db",
-        "/tmp/mem/MEMORY.DB-WAL",
-    ] {
+    for positive in ["/tmp/mem/.live-signal", "/tmp/mem/.LIVE-SIGNAL"] {
         assert!(
             is_db_signal_path(Path::new(positive)),
             "expected positive match for {positive}"
@@ -324,7 +320,10 @@ fn is_db_signal_path_filters_to_live_db_files_only() {
     }
 
     for negative in [
+        "/tmp/mem/memory.db",
+        "/tmp/mem/memory.db-wal",
         "/tmp/mem/memory.db-shm",
+        "/tmp/mem/MEMORY.DB-WAL",
         "/tmp/mem/config.json",
         "/tmp/mem/organize.lock",
         "/tmp/mem/.live-signal.tmp",
@@ -424,5 +423,32 @@ fn db_signal_watcher_fires_on_writes_and_ignores_unrelated_files() {
     assert_eq!(
         before_dup, after_dup,
         "duplicate insert_events_batch must not rewrite .live-signal"
+    );
+
+    thread::sleep(Duration::from_millis(100));
+    while rx.try_recv().is_ok() {}
+
+    upsert_memory(
+        &db,
+        &MemoryInput {
+            id: None,
+            scope: "project".to_string(),
+            project: "demo".to_string(),
+            tier: "l1".to_string(),
+            kind: "decision".to_string(),
+            title: "Signal on upsert".to_string(),
+            summary: "verify doorbell".to_string(),
+            body: "verify upsert_memory rings .live-signal".to_string(),
+            status: Some("active".to_string()),
+            auto_load: false,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: Some("claude".to_string()),
+        },
+    )
+    .unwrap();
+    assert!(
+        rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "upsert_memory should trigger db signal watcher"
     );
 }

@@ -68,7 +68,7 @@ impl MemoryDb {
         &self.conn
     }
 
-    fn touch_live_signal(&self, token: i64) {
+    pub(crate) fn touch_live_signal(&self, token: i64) {
         let Some(parent) = self.path.as_deref().and_then(|p| p.parent()) else {
             return;
         };
@@ -446,6 +446,9 @@ impl MemoryDb {
                 ev.meta_json,
             ],
         )?;
+        if rows > 0 {
+            self.touch_live_signal(rows as i64);
+        }
         Ok(rows > 0)
     }
 

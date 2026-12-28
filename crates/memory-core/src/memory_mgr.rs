@@ -107,6 +107,7 @@ pub fn upsert_memory(db: &MemoryDb, input: &MemoryInput) -> Result<MemoryRecord>
         ],
     )?;
 
+    db.touch_live_signal(1);
     get_memory(db, &id)?.ok_or_else(|| MemoryError::NotFound(format!("memory {id}")))
 }
 
@@ -186,6 +187,7 @@ pub fn propose_memory(db: &MemoryDb, input: &MemoryInput) -> Result<MemoryRecord
         ],
     )?;
 
+    db.touch_live_signal(1);
     get_memory(db, &id)?.ok_or_else(|| MemoryError::NotFound(format!("memory {id}")))
 }
 
@@ -207,6 +209,7 @@ pub fn resolve_conflict(
                 "UPDATE memories SET status = 'archived', invalidated_at = ?2, updated_at = ?2 WHERE id = ?1",
                 params![memory_id, now],
             )?;
+            db.touch_live_signal(1);
             if let Some(eid) = existing_id {
                 if let Some(card) = get_memory(db, &eid)? {
                     return Ok(card);
@@ -225,6 +228,7 @@ pub fn resolve_conflict(
                 "UPDATE memories SET status = 'active', conflict_with_id = NULL, updated_at = ?2, invalidated_at = NULL WHERE id = ?1",
                 params![memory_id, now],
             )?;
+            db.touch_live_signal(1);
             get_memory(db, memory_id)?.ok_or_else(|| MemoryError::NotFound(memory_id.to_string()))
         }
         ConflictResolution::Merge => {
@@ -256,6 +260,7 @@ pub fn resolve_conflict(
                     params![incoming.id, now],
                 )?;
             }
+            db.touch_live_signal(1);
             get_memory(db, &target_id)?.ok_or_else(|| MemoryError::NotFound(target_id))
         }
     }
@@ -270,6 +275,7 @@ pub fn approve_memory(db: &MemoryDb, memory_id: &str) -> Result<MemoryRecord> {
     if rows == 0 {
         return Err(MemoryError::NotFound(format!("memory {memory_id}")));
     }
+    db.touch_live_signal(1);
     get_memory(db, memory_id)?.ok_or_else(|| MemoryError::NotFound(memory_id.to_string()))
 }
 
@@ -282,6 +288,7 @@ pub fn invalidate_memory(db: &MemoryDb, memory_id: &str) -> Result<MemoryRecord>
     if rows == 0 {
         return Err(MemoryError::NotFound(format!("memory {memory_id}")));
     }
+    db.touch_live_signal(1);
     get_memory(db, memory_id)?.ok_or_else(|| MemoryError::NotFound(memory_id.to_string()))
 }
 
@@ -294,6 +301,7 @@ pub fn archive_memory(db: &MemoryDb, memory_id: &str) -> Result<MemoryRecord> {
     if rows == 0 {
         return Err(MemoryError::NotFound(format!("memory {memory_id}")));
     }
+    db.touch_live_signal(1);
     get_memory(db, memory_id)?.ok_or_else(|| MemoryError::NotFound(memory_id.to_string()))
 }
 
@@ -301,6 +309,9 @@ pub fn delete_memory(db: &MemoryDb, memory_id: &str) -> Result<bool> {
     let rows = db
         .conn()
         .execute("DELETE FROM memories WHERE id = ?1", params![memory_id])?;
+    if rows > 0 {
+        db.touch_live_signal(1);
+    }
     Ok(rows > 0)
 }
 
@@ -689,6 +700,7 @@ pub fn prune_noise_memories(
                 params![card.id, now],
             )?;
         }
+        db.touch_live_signal(matched.len() as i64);
     }
     Ok(matched)
 }
@@ -772,6 +784,9 @@ pub fn bulk_resolve_legacy_pending(
             )?;
         }
         count += 1;
+    }
+    if count > 0 {
+        db.touch_live_signal(count as i64);
     }
     Ok(count)
 }
