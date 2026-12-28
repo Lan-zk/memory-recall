@@ -410,6 +410,22 @@ pub struct SaveHandoffRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ColdCardIndexItem {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub token_estimate: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimilarMemoryHint {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectContext {
     pub project: String,
     pub global_preferences: Vec<MemoryRecord>,
@@ -421,6 +437,14 @@ pub struct ProjectContext {
     pub budget_tokens: usize,
     pub total_tokens: usize,
     pub truncated_cards: usize,
+    #[serde(default)]
+    pub cold_cards_count: usize,
+    #[serde(default)]
+    pub budget_truncated_cards: usize,
+    #[serde(default)]
+    pub cold_card_titles: Vec<ColdCardIndexItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -507,7 +531,10 @@ pub struct SqlQueryResult {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,
     pub row_count: usize,
+    pub row_limit: usize,
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     pub elapsed_ms: u64,
 }
 

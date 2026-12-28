@@ -287,6 +287,32 @@ cargo build --release --bin memory-recall-app
 cargo test --workspace
 ```
 
+### 本地开发与正式版双轨验证（免打 tag / 免重新打包）
+
+- **沙盒模式**（默认隔离到 `~/.memory-recall-dev`，支持一键快照拷贝正式库并自动关闭 `auto_organize`，标题栏带 `[DEV]` 标识且不占系统托盘）：
+  ```powershell
+  # Windows（兼容 PowerShell 5.1+ / 7+）
+  .\scripts\dev-win.ps1 sandbox -CloneProd
+  ```
+  ```bash
+  # macOS / Linux
+  ./scripts/dev-run.sh sandbox --clone-prod
+  ```
+- **真实 Agent 接管模式**（通过带 PID 存活校验的 `.dev-home-override` 与自动备份/还原 `~/.memory-recall/bin/mrecall(.exe)`，让外部 Agent 的 Skill / Hook / 新启 MCP 临时读写开发库、测完关窗或 `Ctrl+C` 自动还原，正式 `memory.db` 零污染）：
+  ```powershell
+  # Windows：会自动将 %USERPROFILE%\.memory-recall\bin 置于安装目录之前
+  .\scripts\dev-win.ps1 route -CloneProd -SyncSkills
+  .\scripts\dev-win.ps1 status
+  .\scripts\dev-win.ps1 restore   # 异常退出后的手动兜底还原
+  ```
+  ```bash
+  # macOS / Linux
+  ./scripts/dev-run.sh route --clone-prod --sync-skills
+  ./scripts/dev-run.sh status
+  ./scripts/dev-run.sh restore
+  ```
+  *（Windows NSIS 安装器也会同步写入 `%USERPROFILE%\.memory-recall\bin\mrecall.exe` 并将其排在用户 `PATH` 的安装目录之前，确保 Skill / MCP / Hook 统一走同一入口。）*
+
 ### 打包双平台发行版
 
 - **macOS（`.app` + `.dmg`）**：
@@ -312,7 +338,7 @@ memory-recall/
 │   ├── memory-core/   # SQLite WAL + 中英 FTS5 Bigram 检索引擎、密钥脱敏、15 家 Agent 适配器、
 │   │                  # 原生会话迁移与终端续跑、纯 Rust AI HTTP 引擎、cc-switch/Magpie 导入、
 │   │                  # 零 LLM 蒸馏、无头 CLI 整理器、MCP/Hooks 接入与干净卸载
-│   ├── memory-cli/    # `mrecall` 命令行二进制（25 个子命令，封装 memory-core 与 memory-mcp）
+│   ├── memory-cli/    # `mrecall` 命令行二进制（26 个子命令，封装 memory-core 与 memory-mcp）
 │   ├── memory-mcp/    # Stdio JSON-RPC 2.0 MCP Server（17 个工具、4 个资源、mcp_traces 审计日志）
 │   └── memory-gui/    # `memory-recall-app` 原生桌面端（Rust + GPUI / gpui-kit，含系统托盘微胶囊）
 ├── skills/

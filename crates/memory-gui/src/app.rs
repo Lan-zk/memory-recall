@@ -40,12 +40,13 @@ use memory_core::{
 };
 
 use memory_core::{
-    apply_staged_update_and_relaunch, check_for_update_with_source, download_and_verify_update,
+    apply_staged_update_and_relaunch, check_for_update_with_source,
+    cleanup_stale_prod_mrecall_backup, download_and_verify_update,
     evaluate_auto_organize_candidates, get_daily_organize_usage, list_organize_runs,
-    now_iso_and_epoch, open_url_in_browser, retry_auto_organize_project,
-    rollback_organize_run_brief, run_auto_organize_tick, sync_native_memories,
-    AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeTickReport, DailyOrganizeUsage,
-    StagedUpdate, UninstallPlan, UpdateInfo, UpdateSource,
+    now_iso_and_epoch, open_url_in_browser, read_active_dev_home_override,
+    retry_auto_organize_project, rollback_organize_run_brief, run_auto_organize_tick,
+    sync_native_memories, AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeTickReport,
+    DailyOrganizeUsage, StagedUpdate, UninstallPlan, UpdateInfo, UpdateSource,
 };
 
 use crate::demo::{ensure_demo_skill_source, fake_home_if_seeded};
@@ -84,6 +85,8 @@ pub struct MemoryRecallApp {
     pub adapter_roots: AdapterRoots,
     pub target_roots: TargetRoots,
     pub home_paths: HomePaths,
+    pub is_dev_mode: bool,
+    pub dev_route_agents: bool,
 
     pub snapshot: Snapshot,
     pub active_view: ActiveView,
@@ -100,10 +103,13 @@ pub struct MemoryRecallApp {
     pub route_anim_epoch: Instant,
     pub route_pulse_burst: Option<RoutePulseBurst>,
     pub route_pulse_gen: u64,
+    pub route_live_event_pulse: Option<(i64, Instant)>,
     pub expanded_memory_ids: BTreeSet<String>,
     last_seen_cache_event_id: i64,
     last_seen_event_id: i64,
     pending_watch_paths: Arc<Mutex<Vec<PathBuf>>>,
+    wake_signal: AsyncNotify,
+    db_signal_dirty: Arc<AtomicBool>,
     bg_sync_in_flight: Arc<AtomicBool>,
 
     // Conversations state
@@ -184,6 +190,7 @@ pub struct MemoryRecallApp {
     pub sidebar_sources_expanded: bool,
     pub settings_missing_sources_open: bool,
     pub sidebar_projects_open: bool,
+    pub sidebar_orca_bots_open: bool,
     pub sidebar_project_query: String,
     pub project_picker_open: bool,
     pub project_picker_tab: ProjectPickerTab,
@@ -298,15 +305,19 @@ pub struct MemoryRecallApp {
     uninstall_plan_stale: bool,
     _subscriptions: Vec<Subscription>,
     _watcher: Option<MemoryWatcher>,
+    _db_signal_watcher: Option<MemoryWatcher>,
     brief_synced_project: String,
     pending_brief_text: Option<String>,
 }
 
 impl MemoryRecallApp {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         home: MemoryHome,
         initial_view_arg: Option<String>,
         is_demo_mode: bool,
+        is_dev_mode: bool,
+        dev_route_agents: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -314,6 +325,9 @@ impl MemoryRecallApp {
         if !is_demo_mode {
             // Auto-heal `<home>/bin/mrecall` after app moves or upgrades.
             let _ = resolve_connect_mrecall(&home, is_demo_mode);
+            if !is_dev_mode && read_active_dev_home_override(&home).is_none() {
+                cleanup_stale_prod_mrecall_backup(&home);
+            }
         }
         let (adapter_roots, target_roots, home_paths) = if let Some(ref fh) = fake_home {
             (
@@ -639,8 +653,16 @@ impl MemoryRecallApp {
             }
         }));
         let pending_watch_paths = Arc::new(Mutex::new(Vec::new()));
+        let wake_signal = AsyncNotify::new();
+        let db_signal_dirty = Arc::new(AtomicBool::new(false));
         let bg_sync_in_flight = Arc::new(AtomicBool::new(false));
-        let watcher = if initial_snapshot.config.watch_enabled
+        let db_signal_watcher = if !is_demo_mode {
+            start_db_signal_watcher_safe(&home, db_signal_dirty.clone(), wake_signal.clone())
+        } else {
+            None
+        };
+        let watcher = if !is_demo_mode
+            && initial_snapshot.config.watch_enabled
             && !initial_snapshot.config.privacy_paused
         {
             start_watcher_safe(
@@ -648,6 +670,7 @@ impl MemoryRecallApp {
                 &initial_snapshot.config,
                 &initial_snapshot.registered_sources,
                 pending_watch_paths.clone(),
+                wake_signal.clone(),
             )
         } else {
             None
@@ -709,6 +732,8 @@ impl MemoryRecallApp {
             adapter_roots,
             target_roots,
             home_paths,
+            is_dev_mode,
+            dev_route_agents,
             snapshot: initial_snapshot,
             active_view: init_cfg.view,
             overview_content_scope: init_cfg.overview_content_scope,
@@ -724,10 +749,13 @@ impl MemoryRecallApp {
             route_anim_epoch: Instant::now(),
             route_pulse_burst: None,
             route_pulse_gen: 0,
+            route_live_event_pulse: None,
             expanded_memory_ids: BTreeSet::new(),
             last_seen_cache_event_id: initial_last_cache_event_id,
             last_seen_event_id: initial_last_event_id,
             pending_watch_paths,
+            wake_signal,
+            db_signal_dirty,
             bg_sync_in_flight,
             conv_search_query: String::new(),
             conv_starred_only: false,
@@ -807,6 +835,7 @@ impl MemoryRecallApp {
             sidebar_sources_expanded: false,
             settings_missing_sources_open: false,
             sidebar_projects_open: init_cfg.sidebar_projects_open,
+            sidebar_orca_bots_open: memory_core::is_orca_bot_project(&initial_project, ""),
             sidebar_project_query: String::new(),
             project_picker_open: init_cfg.project_picker_open,
             project_picker_tab: init_cfg.project_picker_tab,
@@ -919,6 +948,7 @@ impl MemoryRecallApp {
             uninstall_plan_stale: false,
             _subscriptions: subs,
             _watcher: watcher,
+            _db_signal_watcher: db_signal_watcher,
             brief_synced_project: initial_project,
             pending_brief_text: None,
         };
@@ -934,7 +964,7 @@ impl MemoryRecallApp {
         }
         app.refresh_connect_preview(cx);
         app.start_auto_organize_heartbeat(cx);
-        app.start_live_sync_and_db_poller(cx);
+        app.start_live_sync_and_db_listener(cx);
         app.sync_sessions_on_startup(cx);
         app.sync_native_memories_on_startup(cx);
         app.start_background_update_checker(cx);
@@ -964,7 +994,7 @@ impl MemoryRecallApp {
 
     /// Silent update check 4s after launch, then every 6 hours while running.
     fn start_background_update_checker(&mut self, cx: &mut Context<Self>) {
-        if self.is_demo_mode {
+        if self.is_demo_mode || self.is_dev_mode {
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -1393,20 +1423,24 @@ impl MemoryRecallApp {
         .detach();
     }
 
-    fn start_live_sync_and_db_poller(&self, cx: &mut Context<Self>) {
+    fn start_live_sync_and_db_listener(&self, cx: &mut Context<Self>) {
         if self.is_demo_mode {
             return;
         }
         let home = self.home.clone();
         let roots = self.adapter_roots.clone();
         let queue = self.pending_watch_paths.clone();
+        let wake_signal = self.wake_signal.clone();
+        let db_dirty = self.db_signal_dirty.clone();
         let bg_flag = self.bg_sync_in_flight.clone();
         cx.spawn(async move |this, cx| {
             let mut last_fallback_sync = Instant::now();
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(2000))
-                    .await;
+                let wake_reason = wait_signal_or_timeout(
+                    &wake_signal,
+                    cx.background_executor().timer(Duration::from_secs(30)),
+                )
+                .await;
                 let poll_state = match this.update(cx, |app, _| {
                     if app.snapshot.config.privacy_paused {
                         None
@@ -1422,6 +1456,7 @@ impl MemoryRecallApp {
                     Err(_) => break,
                 };
                 let Some((watch_enabled, is_syncing, cfg)) = poll_state else {
+                    db_dirty.store(false, Ordering::Release);
                     continue;
                 };
 
@@ -1445,16 +1480,21 @@ impl MemoryRecallApp {
                                 .spawn(async move {
                                     let _reset = ResetBoolGuard(flag_sync);
                                     let db = MemoryDb::open_home(&h_sync)?;
-                                    if drained.is_empty() {
-                                        sync_all(&db, &r_sync, &cfg)
+                                    let rep = if drained.is_empty() {
+                                        sync_all(&db, &r_sync, &cfg)?
                                     } else {
-                                        sync_changed_paths(&db, &r_sync, &cfg, &drained)
-                                    }
+                                        sync_changed_paths(&db, &r_sync, &cfg, &drained)?
+                                    };
+                                    let latest_ev_id = db.latest_event_id().ok();
+                                    Ok::<_, memory_core::MemoryError>((rep, latest_ev_id))
                                 })
                                 .await;
-                            if let Ok(rep) = res {
+                            if let Ok((rep, latest_ev_id)) = res {
                                 if rep.total_inserted > 0 {
                                     let _ = this_sync.update(cx, |app, cx| {
+                                        if let Some(eid) = latest_ev_id {
+                                            app.last_seen_event_id = app.last_seen_event_id.max(eid);
+                                        }
                                         app.reload_snapshot(cx);
                                         app.schedule_auto_organize_check(20, cx);
                                     });
@@ -1467,37 +1507,45 @@ impl MemoryRecallApp {
                     }
                 }
 
-                // 2) Poll DB watermarks across ALL views so CLI/Hook/MCP writes refresh live.
-                let h = home.clone();
-                let latest = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let db = MemoryDb::open_home(&h).ok()?;
-                        Some((db.latest_cache_event_id().ok(), db.latest_event_id().ok()))
-                    })
-                    .await;
-                if let Some((latest_cache_id, latest_ev_id)) = latest {
-                    let _ = this.update(cx, |app, cx| {
-                        let mut changed = false;
-                        if let Some(cid) = latest_cache_id {
-                            if cid > app.last_seen_cache_event_id {
-                                app.last_seen_cache_event_id = cid;
-                                if app.route_scrub_hour.is_none() {
-                                    app.route_focus_event_id = None;
+                // 2) Check DB watermarks only on DB filesystem signals or the 30s fallback timer.
+                let check_db = db_dirty.swap(false, Ordering::AcqRel)
+                    || matches!(wake_reason, WakeReason::Timer);
+                if check_db {
+                    let h = home.clone();
+                    let latest = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let db = MemoryDb::open_home(&h).ok()?;
+                            Some((db.latest_cache_event_id().ok(), db.latest_event_id().ok()))
+                        })
+                        .await;
+                    if let Some((latest_cache_id, latest_ev_id)) = latest {
+                        let _ = this.update(cx, |app, cx| {
+                            let mut changed = false;
+                            if let Some(cid) = latest_cache_id {
+                                if cid > app.last_seen_cache_event_id {
+                                    app.last_seen_cache_event_id = cid;
+                                    if app.route_scrub_hour.is_none() {
+                                        app.route_focus_event_id = None;
+                                        if app.route_replay_enabled {
+                                            app.route_live_event_pulse =
+                                                Some((cid, Instant::now()));
+                                        }
+                                    }
+                                    changed = true;
                                 }
-                                changed = true;
                             }
-                        }
-                        if let Some(eid) = latest_ev_id {
-                            if eid > app.last_seen_event_id {
-                                app.last_seen_event_id = eid;
-                                changed = true;
+                            if let Some(eid) = latest_ev_id {
+                                if eid > app.last_seen_event_id {
+                                    app.last_seen_event_id = eid;
+                                    changed = true;
+                                }
                             }
-                        }
-                        if changed {
-                            app.reload_snapshot(cx);
-                        }
-                    });
+                            if changed {
+                                app.reload_snapshot(cx);
+                            }
+                        });
+                    }
                 }
             }
         })
@@ -1523,12 +1571,17 @@ impl MemoryRecallApp {
                 .spawn(async move {
                     let _reset = ResetBoolGuard(flag);
                     let db = MemoryDb::open_home(&home)?;
-                    sync_all(&db, &roots, &cfg)
+                    let rep = sync_all(&db, &roots, &cfg)?;
+                    let latest_ev_id = db.latest_event_id().ok();
+                    Ok::<_, memory_core::MemoryError>((rep, latest_ev_id))
                 })
                 .await;
-            if let Ok(rep) = res {
+            if let Ok((rep, latest_ev_id)) = res {
                 if rep.total_inserted > 0 {
                     let _ = this.update(cx, |app, cx| {
+                        if let Some(eid) = latest_ev_id {
+                            app.last_seen_event_id = app.last_seen_event_id.max(eid);
+                        }
                         app.reload_snapshot(cx);
                         app.schedule_auto_organize_check(20, cx);
                     });
@@ -3614,12 +3667,16 @@ impl MemoryRecallApp {
     }
 
     fn refresh_watcher(&mut self) {
-        self._watcher = if self.snapshot.config.watch_enabled && !self.snapshot.config.privacy_paused {
+        self._watcher = if !self.is_demo_mode
+            && self.snapshot.config.watch_enabled
+            && !self.snapshot.config.privacy_paused
+        {
             start_watcher_safe(
                 &self.adapter_roots,
                 &self.snapshot.config,
                 &self.snapshot.registered_sources,
                 self.pending_watch_paths.clone(),
+                self.wake_signal.clone(),
             )
         } else {
             None
@@ -3656,6 +3713,10 @@ impl MemoryRecallApp {
         }
         self.snapshot.config = cfg;
         self.refresh_watcher();
+        if !paused {
+            self.db_signal_dirty.store(true, Ordering::Release);
+            self.wake_signal.notify();
+        }
         self.show_toast_tone(
             if paused {
                 t!("app.privacy_paused_on")
@@ -6135,6 +6196,37 @@ impl Render for MemoryRecallApp {
                             .flex_shrink_0()
                             .child("Memory Recall"),
                     )
+                    .when(self.is_dev_mode, |el| {
+                        let (bg, border, fg, label) = if self.dev_route_agents {
+                            (
+                                pal().rose_soft,
+                                pal().rose_border,
+                                pal().rose,
+                                t!("app.dev_badge_agents"),
+                            )
+                        } else {
+                            (
+                                pal().ochre_soft,
+                                pal().ochre_border,
+                                pal().ochre,
+                                t!("app.dev_badge_sandbox"),
+                            )
+                        };
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded_full()
+                                .border_1()
+                                .border_color(rgb(border))
+                                .bg(rgb(bg))
+                                .text_size(px(FONT_MONO_META))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(fg))
+                                .child(label),
+                        )
+                    })
                     .child(
                         div()
                             .text_size(px(FONT_CAPTION))
@@ -6477,6 +6569,90 @@ fn collect_watch_dirs(
     dirs
 }
 
+#[derive(Clone, Default)]
+struct AsyncNotify {
+    inner: Arc<Mutex<AsyncNotifyState>>,
+}
+
+#[derive(Default)]
+struct AsyncNotifyState {
+    notified: bool,
+    waker: Option<std::task::Waker>,
+}
+
+impl AsyncNotify {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn notify(&self) {
+        let waker = {
+            let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            state.notified = true;
+            state.waker.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+
+    fn notified(&self) -> impl std::future::Future<Output = ()> + '_ {
+        std::future::poll_fn(move |cx: &mut std::task::Context<'_>| {
+            let mut state = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if state.notified {
+                state.notified = false;
+                state.waker = None;
+                std::task::Poll::Ready(())
+            } else {
+                state.waker = Some(cx.waker().clone());
+                std::task::Poll::Pending
+            }
+        })
+    }
+}
+
+enum WakeReason {
+    Signal,
+    Timer,
+}
+
+async fn wait_signal_or_timeout<F>(notify: &AsyncNotify, timer: F) -> WakeReason
+where
+    F: std::future::Future<Output = ()>,
+{
+    use std::future::Future;
+
+    let mut sig = std::pin::pin!(notify.notified());
+    let mut tmr = std::pin::pin!(timer);
+    std::future::poll_fn(|cx: &mut std::task::Context<'_>| {
+        if sig.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(WakeReason::Signal);
+        }
+        if tmr.as_mut().poll(cx).is_ready() {
+            return std::task::Poll::Ready(WakeReason::Timer);
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+fn start_db_signal_watcher_safe(
+    home: &MemoryHome,
+    dirty: Arc<AtomicBool>,
+    wake: AsyncNotify,
+) -> Option<MemoryWatcher> {
+    let _ = home.ensure_dirs();
+    MemoryWatcher::start_db_signal(
+        home.root().to_path_buf(),
+        Duration::from_millis(60),
+        move || {
+            dirty.store(true, Ordering::Release);
+            wake.notify();
+        },
+    )
+    .ok()
+}
+
 fn drain_watch_queue(queue: &Arc<Mutex<Vec<PathBuf>>>) -> Vec<PathBuf> {
     let Ok(mut guard) = queue.lock() else {
         return Vec::new();
@@ -6493,6 +6669,7 @@ fn start_watcher_safe(
     config: &memory_core::AppConfig,
     db_sources: &[RegisteredSourceRecord],
     queue: Arc<Mutex<Vec<PathBuf>>>,
+    wake: AsyncNotify,
 ) -> Option<MemoryWatcher> {
     let dirs = collect_watch_dirs(roots, config, db_sources);
     if dirs.is_empty() {
@@ -6506,6 +6683,7 @@ fn start_watcher_safe(
                 q.drain(..overflow);
             }
         }
+        wake.notify();
     })
     .ok()
 }
@@ -6671,6 +6849,15 @@ fn load_snapshot_blocking(
         .cloned()
         .collect();
     let cli_agents = detect_cli_agents();
+    let mut orca_bot_names: BTreeMap<String, String> = BTreeMap::new();
+    for p in &projects {
+        if memory_core::is_orca_bot_project(&p.project, &p.project_path) {
+            orca_bot_names.insert(
+                p.project.clone(),
+                memory_core::read_orca_bot_display_name(&p.project, &p.project_path),
+            );
+        }
+    }
 
     Ok(Snapshot {
         config,
@@ -6703,6 +6890,7 @@ fn load_snapshot_blocking(
         daily_organize_usage,
         cache_telemetry,
         active_project_static_synced,
+        orca_bot_names,
     })
 }
 
@@ -6772,6 +6960,7 @@ fn empty_snapshot() -> Snapshot {
         daily_organize_usage: zero_usage(&AutoOrganizeConfig::default()),
         cache_telemetry: CacheTelemetrySummary::default(),
         active_project_static_synced: false,
+        orca_bot_names: BTreeMap::new(),
     }
 }
 
@@ -6794,4 +6983,95 @@ pub fn parse_view_arg(args: &[String]) -> Option<String> {
         }
     }
     std::env::var("MRECALL_INITIAL_VIEW").ok().filter(|s| !s.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{wait_signal_or_timeout, AsyncNotify, WakeReason};
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::task::{Poll, Wake, Waker};
+    use std::thread;
+    use std::time::Duration;
+
+    struct FlagWake {
+        pair: (Mutex<bool>, Condvar),
+    }
+
+    impl FlagWake {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                pair: (Mutex::new(false), Condvar::new()),
+            })
+        }
+
+        fn wait(&self) {
+            let (lock, cvar) = &self.pair;
+            let mut ready = lock.lock().unwrap();
+            while !*ready {
+                ready = cvar.wait(ready).unwrap();
+            }
+            *ready = false;
+        }
+    }
+
+    impl Wake for FlagWake {
+        fn wake(self: Arc<Self>) {
+            let (lock, cvar) = &self.pair;
+            let mut ready = lock.lock().unwrap();
+            *ready = true;
+            cvar.notify_one();
+        }
+    }
+
+    fn poll_once<F: Future + Unpin>(fut: &mut F) -> Poll<F::Output> {
+        let waker = Waker::from(FlagWake::new());
+        let mut cx = std::task::Context::from_waker(&waker);
+        Pin::new(fut).poll(&mut cx)
+    }
+
+    fn block_on<F: Future>(fut: F) -> F::Output {
+        let mut fut = std::pin::pin!(fut);
+        let flag = FlagWake::new();
+        let waker = Waker::from(flag.clone());
+        let mut cx = std::task::Context::from_waker(&waker);
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(out) => return out,
+                Poll::Pending => flag.wait(),
+            }
+        }
+    }
+
+    #[test]
+    fn async_notify_coalesces_pre_await_notifications() {
+        let notify = AsyncNotify::new();
+        notify.notify();
+        notify.notify();
+
+        let mut first = notify.notified();
+        assert_eq!(poll_once(&mut first), Poll::Ready(()));
+
+        let mut second = notify.notified();
+        assert_eq!(poll_once(&mut second), Poll::Pending);
+    }
+
+    #[test]
+    fn wait_signal_or_timeout_prefers_signal_and_falls_back_to_timer() {
+        let notify = AsyncNotify::new();
+        let sender = notify.clone();
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            sender.notify();
+        });
+
+        let got_signal = block_on(wait_signal_or_timeout(&notify, std::future::pending()));
+        handle.join().unwrap();
+        assert!(matches!(got_signal, WakeReason::Signal));
+
+        let fresh = AsyncNotify::new();
+        let got_timer = block_on(wait_signal_or_timeout(&fresh, std::future::ready(())));
+        assert!(matches!(got_timer, WakeReason::Timer));
+    }
 }

@@ -122,13 +122,16 @@ Function un.onInit
 FunctionEnd
 
 ; Safe User PATH add/remove helpers using built-in nsExec + PowerShell.
-; Passes $INSTDIR via environment variable MRECALL_INSTDIR to safely handle
-; spaces, apostrophes, and Unicode paths without shell-quoting bugs.
+; Passes $INSTDIR and $PROFILE\.memory-recall\bin via environment variables to safely
+; handle spaces, apostrophes, and Unicode paths without shell-quoting bugs.
+; Ensures %USERPROFILE%\.memory-recall\bin precedes $INSTDIR so Skill, MCP, and Hook
+; always share a single mrecall.exe entry point.
 Function AddToUserPath
   Push $0
   Push $1
   System::Call 'kernel32::SetEnvironmentVariable(t "MRECALL_INSTDIR", t "$INSTDIR")'
-  nsExec::ExecToStack `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$target = [Environment]::GetEnvironmentVariable('MRECALL_INSTDIR','Process').Trim().TrimEnd('\'); $$raw = [Environment]::GetEnvironmentVariable('Path','User'); if ($$null -eq $$raw) { $$raw = '' }; $$parts = @($$raw -split ';' | ForEach-Object { $$_.Trim() } | Where-Object { $$_ -ne '' }); $$exists = $$false; foreach ($$p in $$parts) { if ($$p.TrimEnd('\').Equals($$target, [StringComparison]::OrdinalIgnoreCase)) { $$exists = $$true; break } }; if (-not $$exists) { $$parts += $$target; [Environment]::SetEnvironmentVariable('Path', ($$parts -join ';'), 'User') }"`
+  System::Call 'kernel32::SetEnvironmentVariable(t "MRECALL_STABLE_BIN", t "$PROFILE\.memory-recall\bin")'
+  nsExec::ExecToStack `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$inst = [Environment]::GetEnvironmentVariable('MRECALL_INSTDIR','Process').Trim().TrimEnd('\'); $$stable = [Environment]::GetEnvironmentVariable('MRECALL_STABLE_BIN','Process').Trim().TrimEnd('\'); $$raw = [Environment]::GetEnvironmentVariable('Path','User'); if ($$null -eq $$raw) { $$raw = '' }; $$parts = @(); foreach ($$entry in ($$raw -split ';')) { $$t = $$entry.Trim(); if ($$t -ne '' -and -not $$t.TrimEnd('\').Equals($$stable, [StringComparison]::OrdinalIgnoreCase)) { $$parts += $$t } }; $$instIdx = -1; for ($$i = 0; $$i -lt $$parts.Count; $$i++) { if ($$parts[$$i].TrimEnd('\').Equals($$inst, [StringComparison]::OrdinalIgnoreCase)) { $$instIdx = $$i; break } }; $$out = @(); if ($$instIdx -ge 0) { for ($$i = 0; $$i -lt $$parts.Count; $$i++) { if ($$i -eq $$instIdx) { $$out += $$stable }; $$out += $$parts[$$i] } } else { $$out = @() + $$parts + $$stable + $$inst }; [Environment]::SetEnvironmentVariable('Path', ($$out -join ';'), 'User')"`
   Pop $0
   Pop $1
   ${If} $0 != 0
@@ -144,7 +147,8 @@ Function un.RemoveFromUserPath
   Push $0
   Push $1
   System::Call 'kernel32::SetEnvironmentVariable(t "MRECALL_INSTDIR", t "$INSTDIR")'
-  nsExec::ExecToStack `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$target = [Environment]::GetEnvironmentVariable('MRECALL_INSTDIR','Process').Trim().TrimEnd('\'); $$raw = [Environment]::GetEnvironmentVariable('Path','User'); if ($$null -eq $$raw) { exit 0 }; $$parts = @($$raw -split ';' | Where-Object { $$t = $$_.Trim(); $$t -ne '' -and -not $$t.TrimEnd('\').Equals($$target, [StringComparison]::OrdinalIgnoreCase) }); [Environment]::SetEnvironmentVariable('Path', ($$parts -join ';'), 'User')"`
+  System::Call 'kernel32::SetEnvironmentVariable(t "MRECALL_STABLE_BIN", t "$PROFILE\.memory-recall\bin")'
+  nsExec::ExecToStack `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$inst = [Environment]::GetEnvironmentVariable('MRECALL_INSTDIR','Process').Trim().TrimEnd('\'); $$stable = [Environment]::GetEnvironmentVariable('MRECALL_STABLE_BIN','Process').Trim().TrimEnd('\'); $$raw = [Environment]::GetEnvironmentVariable('Path','User'); if ($$null -eq $$raw) { exit 0 }; $$parts = @($$raw -split ';' | Where-Object { $$t = $$_.Trim(); $$t -ne '' -and -not $$t.TrimEnd('\').Equals($$inst, [StringComparison]::OrdinalIgnoreCase) -and -not $$t.TrimEnd('\').Equals($$stable, [StringComparison]::OrdinalIgnoreCase) }); [Environment]::SetEnvironmentVariable('Path', ($$parts -join ';'), 'User')"`
   Pop $0
   Pop $1
   ${If} $0 == 0
@@ -162,6 +166,10 @@ Section "$(SEC_CORE_NAME)" SecCore
   File "${SOURCE_DIR}\${APP_EXE}"
   File "${SOURCE_DIR}\${CLI_EXE}"
   File "${SOURCE_DIR}\AppIcon.ico"
+
+  ; Seed unified stable CLI entry so Skill, MCP, and Hook share %USERPROFILE%\.memory-recall\bin\mrecall.exe
+  CreateDirectory "$PROFILE\.memory-recall\bin"
+  CopyFiles /SILENT "$INSTDIR\${CLI_EXE}" "$PROFILE\.memory-recall\bin\${CLI_EXE}"
 
   SetOutPath "$INSTDIR\skills\memory-recall"
   File "${SOURCE_DIR}\skills\memory-recall\SKILL.md"

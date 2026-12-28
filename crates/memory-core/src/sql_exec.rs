@@ -92,11 +92,18 @@ pub fn execute_readonly_sql(
 
     let elapsed_ms = start.elapsed().as_millis() as u64;
     let row_count = rows_out.len();
+    let warning = truncated.then(|| {
+        format!(
+            "Result truncated at {limit} rows (default cap: {DEFAULT_ROW_LIMIT}, max: {MAX_ROW_LIMIT}). Pass --limit / limit (up to {MAX_ROW_LIMIT}) or paginate with SQL LIMIT/OFFSET before treating results as complete."
+        )
+    });
     Ok(SqlQueryResult {
         columns,
         rows: rows_out,
         row_count,
+        row_limit: limit,
         truncated,
+        warning,
         elapsed_ms,
     })
 }

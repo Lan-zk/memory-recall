@@ -4,15 +4,21 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use similar::TextDiff;
 
-use crate::config::{atomic_write, backup_file, resolve_user_home_dir, MemoryHome, MEMORY_RECALL_HOME_ENV};
+use crate::config::{
+    atomic_write, backup_file, clear_dev_home_override, paths_equal_normalized,
+    read_active_dev_home_override, resolve_user_home_dir, write_dev_home_override, DevHomeOverride,
+    MemoryHome, MEMORY_RECALL_HOME_ENV,
+};
 use crate::error::{MemoryError, Result};
 use crate::models::{
     AgentConnectStatus, ConfigApplyResult, ConfigPatchPreview, ConnectScope, HookStatus,
     McpPingResult,
 };
+use crate::text::now_iso_and_epoch;
 
 const HOOK_MARKER: &str = "memory-recall";
 const HOOK_EVENTS: &[&str] = &["SessionStart", "UserPromptSubmit", "Stop", "PreCompact"];
@@ -406,7 +412,7 @@ impl HomePaths {
     }
 }
 
-pub(crate) fn stable_mrecall_binary_path(home: &MemoryHome) -> PathBuf {
+pub fn stable_mrecall_binary_path(home: &MemoryHome) -> PathBuf {
     home.root()
         .join("bin")
         .join(if cfg!(windows) { "mrecall.exe" } else { "mrecall" })
@@ -508,9 +514,9 @@ pub fn ensure_stable_mrecall_link(home: &MemoryHome, source_binary: &Path) -> Re
             let parent = target.parent().unwrap_or_else(|| Path::new("."));
             let tmp_copy = parent.join(format!(".mrecall.{}.tmp", uuid::Uuid::new_v4()));
             fs::copy(source_binary, &tmp_copy)?;
-            if let Err(err) = fs::rename(&tmp_copy, &target) {
+            if let Err(err) = replace_windows_exe(&tmp_copy, &target) {
                 let _ = fs::remove_file(&tmp_copy);
-                return Err(err.into());
+                return Err(err);
             }
         }
     }
@@ -521,6 +527,308 @@ pub fn ensure_stable_mrecall_link(home: &MemoryHome, source_binary: &Path) -> Re
     }
 
     Ok(target)
+}
+
+#[cfg(windows)]
+fn replace_windows_exe(tmp_copy: &Path, target: &Path) -> Result<()> {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    if let Ok(entries) = fs::read_dir(parent) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.starts_with(".mrecall.old.") && name.ends_with(".exe") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    if fs::rename(tmp_copy, target).is_ok() {
+        return Ok(());
+    }
+    if target.exists() {
+        let displaced = parent.join(format!(".mrecall.old.{}.exe", uuid::Uuid::new_v4()));
+        fs::rename(target, &displaced)?;
+        if let Err(err) = fs::rename(tmp_copy, target) {
+            let _ = fs::rename(&displaced, target);
+            return Err(err.into());
+        }
+        let _ = fs::remove_file(&displaced);
+        return Ok(());
+    }
+    fs::rename(tmp_copy, target)?;
+    Ok(())
+}
+
+/// Result returned when releasing or restoring temporary dev Agent routing.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DevRoutingRestoreReport {
+    pub override_cleared: bool,
+    pub binary_restored: bool,
+}
+
+#[cfg(unix)]
+const UNIX_PROD_BACKUP_META_NAME: &str = ".mrecall.prod-backup.json";
+#[cfg(unix)]
+const UNIX_PROD_BACKUP_BIN_NAME: &str = "mrecall.prod-backup";
+#[cfg(windows)]
+const WIN_PROD_BACKUP_BIN_NAME: &str = "mrecall.prod-backup.exe";
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UnixBinBackup {
+    symlink_target: Option<String>,
+    backup_file: Option<String>,
+}
+
+/// Returns `true` when a saved production `mrecall` backup exists under `<prod_home>/bin/`.
+pub fn has_prod_mrecall_backup(prod_home: &MemoryHome) -> bool {
+    let bin_dir = prod_home.root().join("bin");
+    #[cfg(windows)]
+    {
+        bin_dir.join(WIN_PROD_BACKUP_BIN_NAME).is_file()
+    }
+    #[cfg(unix)]
+    {
+        bin_dir.join(UNIX_PROD_BACKUP_META_NAME).is_file()
+            || bin_dir.join(UNIX_PROD_BACKUP_BIN_NAME).is_file()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = bin_dir;
+        false
+    }
+}
+
+/// Remove any leftover production `mrecall` backup files after a formal GUI launch self-heals.
+pub fn cleanup_stale_prod_mrecall_backup(prod_home: &MemoryHome) {
+    let bin_dir = prod_home.root().join("bin");
+    #[cfg(windows)]
+    {
+        let _ = fs::remove_file(bin_dir.join(WIN_PROD_BACKUP_BIN_NAME));
+    }
+    #[cfg(unix)]
+    {
+        let _ = fs::remove_file(bin_dir.join(UNIX_PROD_BACKUP_META_NAME));
+        let _ = fs::remove_file(bin_dir.join(UNIX_PROD_BACKUP_BIN_NAME));
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = bin_dir;
+    }
+}
+
+fn backup_prod_mrecall_if_absent(prod_home: &MemoryHome) -> Result<()> {
+    let target = stable_mrecall_binary_path(prod_home);
+    let bin_dir = target.parent().unwrap_or_else(|| prod_home.root());
+    fs::create_dir_all(bin_dir)?;
+
+    #[cfg(windows)]
+    {
+        let backup = bin_dir.join(WIN_PROD_BACKUP_BIN_NAME);
+        if backup.exists() || !target.exists() {
+            return Ok(());
+        }
+        fs::copy(&target, &backup)?;
+    }
+
+    #[cfg(unix)]
+    {
+        let meta_path = bin_dir.join(UNIX_PROD_BACKUP_META_NAME);
+        if meta_path.exists() {
+            return Ok(());
+        }
+        let backup = match fs::symlink_metadata(&target) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                let link_target = fs::read_link(&target)?;
+                UnixBinBackup {
+                    symlink_target: Some(link_target.to_string_lossy().into_owned()),
+                    backup_file: None,
+                }
+            }
+            Ok(meta) if meta.is_file() => {
+                let backup_file = bin_dir.join(UNIX_PROD_BACKUP_BIN_NAME);
+                fs::copy(&target, &backup_file)?;
+                UnixBinBackup {
+                    symlink_target: None,
+                    backup_file: Some(UNIX_PROD_BACKUP_BIN_NAME.to_string()),
+                }
+            }
+            _ => UnixBinBackup {
+                symlink_target: None,
+                backup_file: None,
+            },
+        };
+        let json = serde_json::to_string_pretty(&backup)?;
+        atomic_write(&meta_path, json.as_bytes())?;
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = target;
+    }
+
+    Ok(())
+}
+
+fn restore_prod_mrecall_from_backup(prod_home: &MemoryHome) -> Result<bool> {
+    let target = stable_mrecall_binary_path(prod_home);
+    let bin_dir = target.parent().unwrap_or_else(|| prod_home.root());
+
+    #[cfg(windows)]
+    {
+        let backup = bin_dir.join(WIN_PROD_BACKUP_BIN_NAME);
+        if !backup.is_file() {
+            return Ok(false);
+        }
+        fs::create_dir_all(bin_dir)?;
+        let tmp_copy = bin_dir.join(format!(".mrecall.{}.tmp", uuid::Uuid::new_v4()));
+        fs::copy(&backup, &tmp_copy)?;
+        if let Err(err) = replace_windows_exe(&tmp_copy, &target) {
+            let _ = fs::remove_file(&tmp_copy);
+            return Err(err);
+        }
+        let _ = fs::remove_file(&backup);
+        return Ok(true);
+    }
+
+    #[cfg(unix)]
+    {
+        let meta_path = bin_dir.join(UNIX_PROD_BACKUP_META_NAME);
+        let fallback_bin = bin_dir.join(UNIX_PROD_BACKUP_BIN_NAME);
+        if meta_path.is_file() {
+            let raw = fs::read_to_string(&meta_path)?;
+            let meta: UnixBinBackup = serde_json::from_str(&raw)?;
+            let mut restored = false;
+            if let Some(ref sym_target) = meta.symlink_target {
+                fs::create_dir_all(bin_dir)?;
+                update_unix_symlink(&target, Path::new(sym_target))?;
+                restored = true;
+            } else if let Some(ref file_name) = meta.backup_file {
+                let src = bin_dir.join(file_name);
+                if src.is_file() {
+                    fs::create_dir_all(bin_dir)?;
+                    let tmp_copy = bin_dir.join(format!(".mrecall.{}.tmp", uuid::Uuid::new_v4()));
+                    fs::copy(&src, &tmp_copy)?;
+                    fs::rename(&tmp_copy, &target)?;
+                    let _ = fs::remove_file(&src);
+                    restored = true;
+                }
+            } else if fs::symlink_metadata(&target).is_ok() {
+                let _ = fs::remove_file(&target);
+                restored = true;
+            }
+            let _ = fs::remove_file(&meta_path);
+            return Ok(restored);
+        }
+        if fallback_bin.is_file() {
+            fs::create_dir_all(bin_dir)?;
+            let tmp_copy = bin_dir.join(format!(".mrecall.{}.tmp", uuid::Uuid::new_v4()));
+            fs::copy(&fallback_bin, &tmp_copy)?;
+            fs::rename(&tmp_copy, &target)?;
+            let _ = fs::remove_file(&fallback_bin);
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, bin_dir);
+        Ok(false)
+    }
+}
+
+/// Clear `.dev-home-override` and restore `<prod_home>/bin/mrecall(.exe)` from backup when safe.
+pub fn restore_dev_agent_routing(
+    prod_home: &MemoryHome,
+    only_if_owner_pid: Option<u32>,
+) -> Result<DevRoutingRestoreReport> {
+    let override_cleared = clear_dev_home_override(prod_home, only_if_owner_pid)?;
+    let should_restore_bin = only_if_owner_pid.is_none()
+        || override_cleared
+        || read_active_dev_home_override(prod_home).is_none();
+    let binary_restored = if should_restore_bin {
+        restore_prod_mrecall_from_backup(prod_home)?
+    } else {
+        false
+    };
+    Ok(DevRoutingRestoreReport {
+        override_cleared,
+        binary_restored,
+    })
+}
+
+/// RAII guard that temporarily redirects external Agent Skill/Hook/MCP traffic to `dev_home`
+/// via `<prod_home>/.dev-home-override` and optionally swaps `<prod_home>/bin/mrecall(.exe)`.
+/// Dropping the guard restores the original state automatically.
+pub struct DevAgentRoutingGuard {
+    prod_home: MemoryHome,
+    owner_pid: u32,
+    released: bool,
+}
+
+impl DevAgentRoutingGuard {
+    pub fn activate(
+        prod_home: MemoryHome,
+        dev_home: &MemoryHome,
+        dev_mrecall_bin: Option<&Path>,
+        owner_pid: u32,
+    ) -> Result<Self> {
+        if paths_equal_normalized(prod_home.root(), dev_home.root()) {
+            return Err(MemoryError::InvalidInput(
+                "dev routing target cannot be the same directory as production home".into(),
+            ));
+        }
+        dev_home.ensure_dirs()?;
+        let (started_at, _) = now_iso_and_epoch();
+        let override_cfg = DevHomeOverride {
+            home_dir: dev_home.root().to_string_lossy().into_owned(),
+            owner_pid,
+            started_at,
+            source_bin: dev_mrecall_bin.map(|p| p.to_string_lossy().into_owned()),
+        };
+        write_dev_home_override(&prod_home, &override_cfg)?;
+
+        if let Some(bin) = dev_mrecall_bin {
+            if bin.is_file() {
+                let target = stable_mrecall_binary_path(&prod_home);
+                let same_bin = match (fs::canonicalize(bin), fs::canonicalize(&target)) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => false,
+                };
+                if !same_bin {
+                    let swap_res = (|| -> Result<()> {
+                        backup_prod_mrecall_if_absent(&prod_home)?;
+                        let _ = ensure_stable_mrecall_link(&prod_home, bin)?;
+                        Ok(())
+                    })();
+                    if let Err(err) = swap_res {
+                        let _ = clear_dev_home_override(&prod_home, Some(owner_pid));
+                        return Err(err);
+                    }
+                }
+            }
+        }
+
+        Ok(Self {
+            prod_home,
+            owner_pid,
+            released: false,
+        })
+    }
+
+    /// Idempotently release the override and restore the backed-up production `mrecall` binary.
+    pub fn release(&mut self) -> Result<DevRoutingRestoreReport> {
+        if self.released {
+            return Ok(DevRoutingRestoreReport::default());
+        }
+        self.released = true;
+        restore_dev_agent_routing(&self.prod_home, Some(self.owner_pid))
+    }
+}
+
+impl Drop for DevAgentRoutingGuard {
+    fn drop(&mut self) {
+        let _ = self.release();
+    }
 }
 
 fn is_configured_binary_valid(paths: &HomePaths, bin: &str) -> bool {

@@ -232,30 +232,48 @@ pub(crate) fn is_xml_noise(s: &str) -> bool {
         || t.starts_with("# AGENTS.md instructions")
 }
 
-pub(crate) fn is_candidate_noise(s: &str) -> bool {
+/// Return true when a candidate memory card title or body matches known skill-header,
+/// conversational-echo, or git-status boilerplate noise.
+pub fn is_candidate_noise(s: &str) -> bool {
     let t = s.trim_start();
     if t.starts_with('{')
         || t.starts_with('[')
         || t.starts_with("Available agent types")
         || t.starts_with("Tool result:")
         || t.starts_with("<task-notification>")
+        || t.starts_with("<USER_REQUEST>")
+        || t.starts_with("<CONTEXT_SUMMARY>")
     {
         return true;
     }
     let lower = t.to_ascii_lowercase();
     const NOISE_SUBSTRINGS_EXACT: &[&str] = &[
         "Base directory for this skill:",
+        "SKILL.md",
         "## 项目识别",
         "本 skill 是",
         "我先复述一下",
+        "复述一下我对",
+        "请确认以下",
         "确认无误后再",
         "我目前做的假设",
         "你想知道",
         "请确认",
         "本地工作区原本处于干净状态",
         "同步 master 分支",
+        "同步 main 分支",
+        "The following is a summary of the conversation",
     ];
-    const NOISE_SUBSTRINGS_LOWER: &[&str] = &["git checkout ", "git pull ", "clean compile"];
+    const NOISE_SUBSTRINGS_LOWER: &[&str] = &[
+        "git checkout ",
+        "git pull ",
+        "clean compile",
+        "working tree clean",
+        "already up to date",
+        "let me summarize my understanding",
+        "<user_request>",
+        "<context_summary>",
+    ];
 
     NOISE_SUBSTRINGS_EXACT.iter().any(|p| t.contains(p))
         || NOISE_SUBSTRINGS_LOWER.iter().any(|p| lower.contains(p))

@@ -190,6 +190,81 @@ fn find_git_ancestor(path: &std::path::Path, max_levels: usize) -> Option<std::p
     None
 }
 
+/// Canonical prefix for Orca Bot session/project keys derived from `~/.orca/bots/<slug>`.
+pub const ORCA_BOT_PROJECT_PREFIX: &str = "orca/";
+/// Group filter token selecting all Orca Bot sessions/projects in DB and UI filters.
+pub const ORCA_BOTS_GROUP_FILTER: &str = "orca/*";
+
+/// Return true when `path` points inside an Orca Bot directory (`.../.orca/bots/<bot>/...`).
+pub fn is_orca_bot_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let segs = split_path_segments(trimmed);
+    for i in 0..segs.len().saturating_sub(1) {
+        if segs[i].lower == ".orca" && segs[i + 1].lower == "bots" {
+            return true;
+        }
+    }
+    false
+}
+
+/// Return true when either the project key carries the `orca/` prefix or `project_path`
+/// points inside `~/.orca/bots/<bot>`.
+pub fn is_orca_bot_project(project: &str, project_path: &str) -> bool {
+    project
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with(ORCA_BOT_PROJECT_PREFIX)
+        || is_orca_bot_path(project_path)
+}
+
+/// Strip the `orca/` prefix (case-insensitively) from an Orca Bot project key.
+pub fn orca_bot_slug(project: &str) -> &str {
+    let trimmed = project.trim();
+    if trimmed.len() >= ORCA_BOT_PROJECT_PREFIX.len()
+        && trimmed[..ORCA_BOT_PROJECT_PREFIX.len()].eq_ignore_ascii_case(ORCA_BOT_PROJECT_PREFIX)
+    {
+        &trimmed[ORCA_BOT_PROJECT_PREFIX.len()..]
+    } else {
+        trimmed
+    }
+}
+
+/// Read the human-friendly bot display name from `<project_path>/bot.json` (field `"name"`),
+/// falling back to [`orca_bot_slug(project)`].
+pub fn read_orca_bot_display_name(project: &str, project_path: &str) -> String {
+    let trimmed_path = project_path.trim();
+    if !trimmed_path.is_empty() {
+        let bot_json = std::path::Path::new(trimmed_path).join("bot.json");
+        if let Ok(raw) = std::fs::read_to_string(bot_json) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(name) = val
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return name.to_string();
+                }
+            }
+        }
+    }
+    orca_bot_slug(project).to_string()
+}
+
+/// Return true when env markers identify an Orca Bot session (`ORCA_BOT_TOOLS_TOKEN` is only
+/// injected into Orca Bot processes, never regular human Orca chats).
+pub fn is_orca_bot_env_lookup<F: Fn(&str) -> bool>(has: F) -> bool {
+    has("ORCA_BOT_TOOLS_TOKEN")
+}
+
+/// Return true when the current process environment indicates an Orca Bot session.
+pub fn is_orca_bot_env() -> bool {
+    is_orca_bot_env_lookup(|k| std::env::var_os(k).map(|v| !v.is_empty()).unwrap_or(false))
+}
+
 /// Canonicalize a project directory path into `(canonical_name, canonical_path, is_noise_or_bot)`.
 ///
 /// Matches path segments case-insensitively across `/` and `\` while preserving the original
@@ -197,7 +272,7 @@ fn find_git_ancestor(path: &std::path::Path, max_levels: usize) -> Option<std::p
 /// - `.../orca/workspaces/<repo>/<worktree>...` -> `<repo>` (not noise)
 /// - `.../worktrees/<repo>/<branch>...` -> `<repo>` (not noise)
 /// - `<repo>/.worktrees/<branch>...` -> `<repo>` (not noise)
-/// - `.../.orca/bots/<bot>/...` -> `<bot>` (`is_noise = true`)
+/// - `.../.orca/bots/<bot>/...` -> `orca/<bot>` (`is_noise = true`, avoids colliding with `<bot>` repos)
 /// - `.../.zcode/workspace/<entry>/...`, `/tmp/`, `/temp/`, `/appdata/local/temp/` -> `is_noise = true`
 /// - Generic leaf dirs (`src`, `out`, `config`, ...) walk up to nearest local `.git` ancestor
 ///   (within 4 levels) or parent directory name.
@@ -217,7 +292,11 @@ pub fn canonical_project_from_path(path: &str) -> (String, String, bool) {
         if segs[i].lower == ".orca" && segs[i + 1].lower == "bots" {
             let idx = (i + 2).min(segs.len() - 1);
             let seg = &segs[idx];
-            return (seg.text.to_string(), trimmed[..seg.end].to_string(), true);
+            return (
+                format!("{ORCA_BOT_PROJECT_PREFIX}{}", seg.text),
+                trimmed[..seg.end].to_string(),
+                true,
+            );
         }
         if segs[i].lower == ".zcode" && segs[i + 1].lower == "workspace" {
             let idx = (i + 2).min(segs.len() - 1);
@@ -452,6 +531,12 @@ pub fn normalize_caller_agent(raw: Option<&str>, fallback: &str) -> String {
         "zcode".to_string()
     } else if lower.contains("opencode") || lower.contains("open-code") {
         "opencode".to_string()
+    } else if lower.contains("cursor") {
+        "cursor".to_string()
+    } else if lower.contains("gemini-cli") || lower.contains("gemini_cli") {
+        "gemini_cli".to_string()
+    } else if lower == "orca_bot" || lower == "orca-bot" || lower == "orcabot" {
+        "orca_bot".to_string()
     } else if lower.contains("antigravity")
         || lower.contains("orca")
         || lower.contains("gemini")
@@ -471,6 +556,51 @@ pub fn normalize_caller_agent(raw: Option<&str>, fallback: &str) -> String {
     }
 }
 
+/// Detect the calling coding agent from an env-key predicate in strict precedence order.
+/// Orca Bot (`ORCA_BOT_TOOLS_TOKEN`) precedes underlying CLI markers (Bots run Claude Agent SDK).
+/// Specific CLI markers precede generic host markers (e.g., Orca can host Claude or Codex).
+pub fn detect_caller_agent_from_lookup<F: Fn(&str) -> bool>(has: F) -> String {
+    let any = |keys: &[&str]| keys.iter().any(|k| has(k));
+    if is_orca_bot_env_lookup(&has) {
+        "orca_bot".to_string()
+    } else if any(&["CLAUDECODE", "CLAUDE_CODE", "CLAUDE_PROJECT_DIR", "CLAUDE_SESSION_ID"]) {
+        "claude".to_string()
+    } else if any(&[
+        "CODEX_CI",
+        "CODEX_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CODEX_HOME",
+        "CODEX_SANDBOX",
+        "CODEX_MANAGED_BY_NPM",
+    ]) {
+        "codex".to_string()
+    } else if any(&["ZCODE_SESSION_ID", "ZCODE_HOME", "ZCODE_CLI"]) {
+        "zcode".to_string()
+    } else if any(&["OPENCODE", "OPENCODE_SESSION_ID"]) {
+        "opencode".to_string()
+    } else if any(&["DSH_SESSION_ID", "DSH_HOME"]) {
+        "dsh".to_string()
+    } else if any(&["CURSOR_AGENT", "CURSOR_TRACE_ID"]) {
+        "cursor".to_string()
+    } else if any(&["GEMINI_CLI", "GEMINI_SESSION_ID"]) {
+        "gemini_cli".to_string()
+    } else if any(&[
+        "ANTIGRAVITY_AGENT",
+        "ANTIGRAVITY_SESSION_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+        "ANTIGRAVITY_APP_DATA_DIR",
+        "ANTIGRAVITY_TRAJECTORY_ID",
+        "ORCA_AGENT_SESSION_ID",
+        "ORCA_SESSION_ID",
+        "ORCA_STRUCTURED_SESSION",
+    ]) {
+        "antigravity".to_string()
+    } else {
+        "cli".to_string()
+    }
+}
+
 /// Detect the calling coding agent from standard environment variables, falling back to `"cli"`.
 pub fn detect_caller_agent_from_env() -> String {
     if let Ok(explicit) = std::env::var("MEMORY_RECALL_AGENT") {
@@ -479,23 +609,15 @@ pub fn detect_caller_agent_from_env() -> String {
             return normalize_caller_agent(Some(trimmed), "cli");
         }
     }
-    let has = |keys: &[&str]| {
-        keys.iter()
-            .any(|k| std::env::var_os(k).map(|v| !v.is_empty()).unwrap_or(false))
-    };
-    if has(&["CLAUDECODE", "CLAUDE_CODE", "CLAUDE_PROJECT_DIR", "CLAUDE_SESSION_ID"]) {
-        "claude".to_string()
-    } else if has(&["CODEX_CI", "CODEX_SESSION_ID", "CODEX_HOME", "CODEX_SANDBOX"]) {
-        "codex".to_string()
-    } else if has(&["ZCODE_SESSION_ID", "ZCODE_HOME", "ZCODE_CLI"]) {
-        "zcode".to_string()
-    } else if has(&["OPENCODE", "OPENCODE_SESSION_ID"]) {
-        "opencode".to_string()
-    } else if has(&["DSH_SESSION_ID", "DSH_HOME"]) {
-        "dsh".to_string()
-    } else if has(&["ANTIGRAVITY_SESSION_ID", "ORCA_SESSION_ID", "GEMINI_CLI"]) {
-        "antigravity".to_string()
-    } else {
-        "cli".to_string()
+    let detected =
+        detect_caller_agent_from_lookup(|k| std::env::var_os(k).map(|v| !v.is_empty()).unwrap_or(false));
+    if detected != "orca_bot"
+        && std::env::current_dir()
+            .ok()
+            .and_then(|p| p.to_str().map(is_orca_bot_path))
+            .unwrap_or(false)
+    {
+        return "orca_bot".to_string();
     }
+    detected
 }

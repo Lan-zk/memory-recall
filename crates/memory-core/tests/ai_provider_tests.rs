@@ -1078,7 +1078,8 @@ fn builtin_organize_end_to_end_via_mock_http_logs_builtin_api_cache_events() {
     // Verify Bitter-Lesson prompt was sent to the mock HTTP server.
     let captured = server.finish();
     assert_eq!(captured.len(), 1);
-    assert!(captured[0].body.contains("0-Hop 高频硬事实"));
+    assert!(captured[0].body.contains("L0 开场热简报"));
+    assert!(captured[0].body.contains("归属边界与真相源"));
 }
 
 #[test]

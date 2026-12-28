@@ -1066,3 +1066,234 @@ fn rollback_restores_both_l0_and_l1_and_handles_legacy_empty_snapshot() {
         legacy_brief
     );
 }
+
+#[test]
+fn guild_single_project_organize_blocks_global_native_leak_and_sanitizes_l0() {
+    let tmp = TempDir::new().unwrap();
+    let db = MemoryDb::open_in_memory().unwrap();
+    let now = now_iso_and_epoch().1;
+
+    // Seed guild skills events and another project's event.
+    let ev_guild_1 = seed_ev(
+        &db,
+        "ev-guild-1",
+        "s-guild",
+        "guild",
+        "user",
+        "guild skill definitions focus on delivery outcomes and quality boundaries.",
+        now - 300,
+    );
+    let ev_guild_2 = seed_ev(
+        &db,
+        "ev-guild-2",
+        "s-guild",
+        "guild",
+        "assistant",
+        "proto-ui annotation cards expand in place up to two levels.",
+        now - 200,
+    );
+    let ev_other = seed_ev(
+        &db,
+        "ev-java-1",
+        "s-java",
+        "java-svc",
+        "user",
+        "Java service builds require JDK 21 and Maven 3.9.6.",
+        now - 250,
+    );
+
+    // Seed global Codex AGENTS.md containing Java/dbx rules.
+    let roots = NativeMemoryRoots::under_root(tmp.path().join("nm-guild"));
+    std::fs::create_dir_all(&roots.codex_dir).unwrap();
+    std::fs::write(
+        roots.codex_dir.join("AGENTS.md"),
+        "## 构建与查证\nJDK 21 与 Maven 3.9.6 须显式前置 JAVA_HOME；查库统一走 dbx-mcp。\n",
+    )
+    .unwrap();
+    // Seed a genuine project-scoped Claude native memory on `inc-proj`.
+    let claude_mem_dir = roots.claude_projects_dir.join("-work-inc-proj/memory");
+    std::fs::create_dir_all(&claude_mem_dir).unwrap();
+    std::fs::write(
+        claude_mem_dir.join("inc-rule.md"),
+        "---\nname: Incremental Rule\ntype: feedback\n---\nKeep project contracts concise.\n",
+    )
+    .unwrap();
+    let ev_inc = seed_ev(
+        &db,
+        "ev-inc-1",
+        "s-inc",
+        "inc-proj",
+        "user",
+        "Incremental session update for inc-proj.",
+        now - 100,
+    );
+    sync_native_memories(&db, &roots).unwrap();
+
+    // 1. preview_organize_scope excludes global Codex native memories from guild.
+    let preview = preview_organize_scope(
+        &db,
+        &OrganizeRequest {
+            project_key: "guild".into(),
+            include_native_memories: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(preview.global_native_memory_count, 0);
+    assert_eq!(preview.native_memory_count, 0);
+    assert!(!preview.digest.contains("JDK 21"));
+    assert!(!preview.digest.contains("dbx-mcp"));
+    assert!(!preview.digest.contains("[native:global"));
+    assert!(preview.digest.contains("guild skill definitions"));
+
+    // Seed polluted existing L0 on guild so we verify overwrite cleans it.
+    write_l0(
+        &db,
+        "guild",
+        "构建：JDK 21 与 Maven 3.9.6 [native:codex]",
+        Some("builtin:openai"),
+    )
+    .unwrap();
+
+    // 2 & 3. Unauthorized [native:codex], [native:global], and cross-project [ev:other]
+    // lines are dropped; mixed valid+unauthorized line keeps text with invalid tag stripped.
+    let proposed = format!(
+        concat!(
+            "构建：JDK 21 与 Maven 3.9.6 [native:codex]\n",
+            "查证：查表统一走 dbx-mcp [native:global]\n",
+            "红线：Java 仓规则 [ev:{other}]\n",
+            "guild skill 以结果和边界为主 [ev:{g1}] [native:codex]\n",
+            "proto-ui 批注两级展开 [ev:{g2}]"
+        ),
+        other = ev_other,
+        g1 = ev_guild_1,
+        g2 = ev_guild_2
+    );
+    let res = run_agent_organize_with_runner(
+        &db,
+        &OrganizeRequest {
+            project_key: "guild".into(),
+            include_native_memories: true,
+            write_mode: OrganizeWriteMode::DirectApply,
+            ..Default::default()
+        },
+        &make_agent(),
+        Arc::new(AtomicBool::new(false)),
+        move |_spec, _c, _cb| {
+            Ok(CliRunnerOutput {
+                stdout: json!({
+                    "result": json!({
+                        "brief": proposed,
+                        "cards": [],
+                        "obsolete_memory_ids": []
+                    })
+                    .to_string()
+                })
+                .to_string(),
+                exit_code: Some(0),
+                ..Default::default()
+            })
+        },
+        |_p| {},
+    )
+    .unwrap();
+    assert!(res.brief_applied);
+    let stored = read_l0(&db, "guild").unwrap().unwrap().body;
+    assert_eq!(
+        stored,
+        format!("guild skill 以结果和边界为主 [ev:{ev_guild_1}]\nproto-ui 批注两级展开 [ev:{ev_guild_2}]")
+    );
+    assert!(!stored.contains("JDK 21"));
+    assert!(!stored.contains("dbx-mcp"));
+    assert!(!stored.contains("[native:codex]"));
+    assert!(!stored.contains("[native:global]"));
+    assert!(!stored.contains("Java 仓规则"));
+    let warn = res.raw_warning.unwrap_or_default();
+    assert!(warn.contains("dropped 3 L0 brief line(s)"), "warn={warn}");
+    assert!(warn.contains("stripped 1 unverified"), "warn={warn}");
+
+    // 4. Brief consisting exclusively of unauthorized [native:codex] lines reduces to None.
+    let res_only_bad = run_agent_organize_with_runner(
+        &db,
+        &OrganizeRequest {
+            project_key: "guild".into(),
+            include_native_memories: true,
+            write_mode: OrganizeWriteMode::DirectApply,
+            ..Default::default()
+        },
+        &make_agent(),
+        Arc::new(AtomicBool::new(false)),
+        |_spec, _c, _cb| {
+            Ok(CliRunnerOutput {
+                stdout: json!({
+                    "result": json!({
+                        "brief": "构建：JDK 21 须前置 JAVA_HOME [native:codex]\n查证：dbx-mcp [native:codex]",
+                        "cards": [],
+                        "obsolete_memory_ids": []
+                    })
+                    .to_string()
+                })
+                .to_string(),
+                exit_code: Some(0),
+                ..Default::default()
+            })
+        },
+        |_p| {},
+    )
+    .unwrap();
+    assert!(res_only_bad.proposed_brief.is_none());
+    assert!(!res_only_bad.brief_applied);
+    assert!(
+        res_only_bad
+            .raw_warning
+            .unwrap_or_default()
+            .contains("dropped 2 L0 brief line(s)")
+    );
+
+    // 5. Incremental run still preserves [native:claude] when project has a persisted claude native memory.
+    let inc_native = memory_core::list_native_memories(
+        &db,
+        Some("project"),
+        Some("inc-proj"),
+        Some("claude"),
+        false,
+    )
+    .unwrap();
+    assert_eq!(inc_native.len(), 1);
+    let mtime = inc_native[0].file_mtime;
+    let inc_brief = format!("本项目约定：保持契约精简 [native:claude]\n本次增量更新 [ev:{ev_inc}]");
+    let res_inc = run_agent_organize_with_runner(
+        &db,
+        &OrganizeRequest {
+            project_key: "inc-proj".into(),
+            include_native_memories: true,
+            since_native_mtime: Some(mtime),
+            write_mode: OrganizeWriteMode::DirectApply,
+            ..Default::default()
+        },
+        &make_agent(),
+        Arc::new(AtomicBool::new(false)),
+        move |_spec, _c, _cb| {
+            Ok(CliRunnerOutput {
+                stdout: json!({
+                    "result": json!({
+                        "brief": inc_brief,
+                        "cards": [],
+                        "obsolete_memory_ids": []
+                    })
+                    .to_string()
+                })
+                .to_string(),
+                exit_code: Some(0),
+                ..Default::default()
+            })
+        },
+        |_p| {},
+    )
+    .unwrap();
+    assert!(res_inc.brief_applied);
+    assert_eq!(
+        read_l0(&db, "inc-proj").unwrap().unwrap().body,
+        format!("本项目约定：保持契约精简 [native:claude]\n本次增量更新 [ev:{ev_inc}]")
+    );
+}

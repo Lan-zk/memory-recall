@@ -86,10 +86,11 @@ fn cli_end_to_end_isolated_home() {
     assert_eq!(saved["project"], "demo-app");
 
     // 3. search (CJK)
-    let hits = run_json(
+    let search_res = run_json(
         mrecall_cmd(&fake_home, &mem_home).args(["--project", "demo-app", "search", "中文搜索"]),
     );
-    assert_eq!(hits.as_array().unwrap().len(), 1);
+    let hits = search_res["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1);
     assert_eq!(hits[0]["session_id"], "generic:s1");
 
     // 4. overview & describe
@@ -420,9 +421,9 @@ fn cli_parity_and_uninstall_e2e() {
 
     // search --since / --until / --sort time
     let hits_rel = run(&["--project", "parity-app", "search", "alphaword", "--sort", "relevance"]);
-    assert_eq!(hits_rel[0]["session_id"], "claude:s-oct");
+    assert_eq!(hits_rel["hits"][0]["session_id"], "claude:s-oct");
     let hits_time = run(&["--project", "parity-app", "search", "alphaword", "--sort", "time"]);
-    assert_eq!(hits_time[0]["session_id"], "claude:s-nov");
+    assert_eq!(hits_time["hits"][0]["session_id"], "claude:s-nov");
     let hits_range = run(&[
         "--project",
         "parity-app",
@@ -433,8 +434,8 @@ fn cli_parity_and_uninstall_e2e() {
         "--until",
         "2026-11-30",
     ]);
-    assert_eq!(hits_range.as_array().unwrap().len(), 1);
-    assert_eq!(hits_range[0]["session_id"], "claude:s-nov");
+    assert_eq!(hits_range["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(hits_range["hits"][0]["session_id"], "claude:s-nov");
 
     // overview date filter + subagent filtering
     let ov_default = run(&["overview", "--since", "2026-11-01", "--until", "2026-11-30", "--source", "claude", "--limit", "10"]);
@@ -1025,4 +1026,196 @@ fn antigravity_hooks_emit_strict_protojson_and_gate_invocation_num() {
     ]));
     assert!(stats["total_calls_7d"].as_i64().unwrap() >= 2);
     assert!(stats["total_hits_7d"].as_i64().unwrap() >= 2);
+}
+
+#[test]
+fn cli_dev_clone_status_and_restore_isolated() {
+    let fake_home = TempDir::new().unwrap();
+    let mem_home = TempDir::new().unwrap();
+    let dev_home = TempDir::new().unwrap();
+    let prod_home_dir = fake_home.path().join(".memory-recall");
+    fs::create_dir_all(&prod_home_dir).unwrap();
+    fs::write(
+        prod_home_dir.join("config.json"),
+        r#"{"auto_organize":{"mode":"auto"}}"#,
+    )
+    .unwrap();
+
+    // Seed prod DB via explicit --home pointing at fake_home/.memory-recall.
+    let mut seed_cmd = Command::new(env!("CARGO_BIN_EXE_mrecall"));
+    seed_cmd
+        .env("HOME", fake_home.path())
+        .env("USERPROFILE", fake_home.path())
+        .env("MEMORY_RECALL_HOME", &prod_home_dir)
+        .args(["--home"])
+        .arg(&prod_home_dir)
+        .args([
+            "--project",
+            "guild",
+            "memory",
+            "l0-write",
+            "--body",
+            "Skills repo brief",
+        ]);
+    let _ = run_json(&mut seed_cmd);
+
+    // Clone prod -> dev (disables auto_organize by default).
+    let cloned = run_json(
+        mrecall_cmd(&fake_home, &mem_home)
+            .args(["dev", "clone", "--from"])
+            .arg(&prod_home_dir)
+            .args(["--to"])
+            .arg(dev_home.path()),
+    );
+    assert_eq!(cloned["db_cloned"], true);
+    assert_eq!(cloned["config_cloned"], true);
+    assert_eq!(cloned["auto_organize_disabled"], true);
+
+    let dev_cfg: Value =
+        serde_json::from_str(&fs::read_to_string(dev_home.path().join("config.json")).unwrap())
+            .unwrap();
+    assert_eq!(dev_cfg["auto_organize"]["mode"], "off");
+
+    // Dev status reports resolved/prod/dev paths cleanly without touching real ~/.memory-recall.
+    let status = run_json(mrecall_cmd(&fake_home, &mem_home).args(["dev", "status"]));
+    assert_eq!(
+        status["prod_home"].as_str().unwrap(),
+        prod_home_dir.to_string_lossy()
+    );
+    assert_eq!(status["dev_override"], Value::Null);
+
+    // Dev restore is safe and idempotent when no override is active.
+    let restored = run_json(mrecall_cmd(&fake_home, &mem_home).args(["dev", "restore"]));
+    assert_eq!(restored["override_cleared"], false);
+    assert_eq!(restored["binary_restored"], false);
+}
+
+#[test]
+fn cli_feedback_mr_f2_f3_f4_f5_f6_f7_and_orca_bot_attribution() {
+    let fake_home = TempDir::new().unwrap();
+    let mem_home = TempDir::new().unwrap();
+    let body_file = fake_home.path().join("note.md");
+    fs::write(&body_file, "- item from file\n- token=dev-token`），保留标点").unwrap();
+
+    // MR-F4: `--body` starting with `- ` works directly without `=` syntax, and `--body-file` works.
+    let w1 = run_json(
+        mrecall_cmd(&fake_home, &mem_home)
+            .env("ORCA_BOT_TOOLS_TOKEN", "masked-test-marker")
+            .env("CLAUDECODE", "1")
+            .args([
+                "--project",
+                "zoe-svc",
+                "memory",
+                "l1-write",
+                "--title",
+                "标准节点 SQL 配置",
+                "--body",
+                "- bullet body line",
+            ]),
+    );
+    assert_eq!(w1["body"], "- bullet body line");
+    assert_eq!(w1["auto_load"], false);
+
+    // MR-F1 + MR-F4 + MR-F6: `--body-file` redacts token cleanly without swallowing punctuation
+    // and returns `similar_cards`.
+    let w2 = run_json(
+        mrecall_cmd(&fake_home, &mem_home)
+            .env("ORCA_BOT_TOOLS_TOKEN", "masked-test-marker")
+            .args([
+                "--project",
+                "zoe-svc",
+                "memory",
+                "l1-write",
+                "--title",
+                "标准节点 SQL 配置 v2",
+                "--body-file",
+                body_file.to_str().unwrap(),
+            ]),
+    );
+    assert_eq!(
+        w2["body"],
+        "- item from file\n- token=***`），保留标点"
+    );
+    assert_eq!(w2["similar_cards"].as_array().unwrap().len(), 1);
+
+    // MR-F2: `search` finds L1 memory cards (`memory_hits`).
+    let sr = run_json(
+        mrecall_cmd(&fake_home, &mem_home)
+            .env("ORCA_BOT_TOOLS_TOKEN", "masked-test-marker")
+            .env("CLAUDECODE", "1")
+            .args([
+                "--project",
+                "zoe-svc",
+                "search",
+                "标准节点",
+                "--tier",
+                "l1",
+            ]),
+    );
+    assert_eq!(sr["memory_count"], 2);
+    assert_eq!(sr["count"], 0);
+
+    // MR-F3: `context` reports cold_cards_count & hint; `--include-cold` loads them.
+    let ctx = run_json(mrecall_cmd(&fake_home, &mem_home).args(["--project", "zoe-svc", "context"]));
+    assert_eq!(ctx["cold_cards_count"], 2);
+    assert!(ctx["hint"].as_str().unwrap().contains("auto_load=false"));
+
+    let ctx_cold = run_json(
+        mrecall_cmd(&fake_home, &mem_home).args(["--project", "zoe-svc", "context", "--include-cold"]),
+    );
+    assert_eq!(ctx_cold["l1_cards"].as_array().unwrap().len(), 2);
+
+    // MR-F7: `memory prune-noise` previews and archives noisy L1 card.
+    let _ = run_json(
+        mrecall_cmd(&fake_home, &mem_home).args([
+            "--project",
+            "zoe-svc",
+            "memory",
+            "l1-write",
+            "--title",
+            "Noise",
+            "--body",
+            "Base directory for this skill: /tmp/foo",
+        ]),
+    );
+    let dry = run_json(
+        mrecall_cmd(&fake_home, &mem_home).args(["--project", "zoe-svc", "memory", "prune-noise"]),
+    );
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["count"], 1);
+    let applied = run_json(
+        mrecall_cmd(&fake_home, &mem_home).args([
+            "--project",
+            "zoe-svc",
+            "memory",
+            "prune-noise",
+            "--apply",
+        ]),
+    );
+    assert_eq!(applied["dry_run"], false);
+    assert_eq!(applied["count"], 1);
+
+    // MR-F5: `sql --limit 1` reports row_limit + warning.
+    let sql = run_json(mrecall_cmd(&fake_home, &mem_home).args([
+        "sql",
+        "SELECT id FROM memories",
+        "--limit",
+        "1",
+    ]));
+    assert_eq!(sql["truncated"], true);
+    assert_eq!(sql["row_limit"], 1);
+    assert!(sql["warning"].as_str().unwrap().contains("truncated"));
+
+    // Verify ORCA_BOT_TOOLS_TOKEN telemetry was attributed to `orca_bot` even with CLAUDECODE=1.
+    let stats = run_json(
+        mrecall_cmd(&fake_home, &mem_home).args(["--project", "zoe-svc", "cache-stats"]),
+    );
+    assert!(
+        stats["by_agent"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|u| u["agent"] == "orca_bot"),
+        "expected orca_bot telemetry in {stats}"
+    );
 }

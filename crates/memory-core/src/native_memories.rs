@@ -578,8 +578,8 @@ fn sync_codex_native(
                         if body.is_empty() || h3_heading.is_empty() {
                             continue;
                         }
-                        if is_filesystem_path(&h3_heading) {
-                            let (proj, ppath, _) = canonical_project_from_path(&h3_heading);
+                        if let Some(heading_path) = extract_codex_heading_path(&h3_heading) {
+                            let (proj, ppath, _) = canonical_project_from_path(heading_path);
                             out.push(ParsedNativeEntry {
                                 source_agent: "codex",
                                 scope: "project",
@@ -589,7 +589,7 @@ fn sync_codex_native(
                                 title: format!("Codex 项目记忆 · {proj}"),
                                 body: body.to_string(),
                                 origin_path: norm_path.clone(),
-                                section_key: format!("mem:{}", slugify(&h3_heading)),
+                                section_key: format!("mem:{}", slugify(heading_path)),
                                 origin_session_id: None,
                                 file_mtime: mtime,
                             });
@@ -1366,9 +1366,33 @@ fn strip_zcode_slug_hash(dir_name: &str) -> &str {
     dir_name
 }
 
+fn extract_codex_heading_path(heading: &str) -> Option<&str> {
+    let trimmed = heading.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    for delim in ['`', '"', '\''] {
+        if let Some(after) = trimmed.strip_prefix(delim) {
+            if let Some(end_idx) = after.find(delim) {
+                let candidate = after[..end_idx].trim();
+                let rest = &after[end_idx + delim.len_utf8()..];
+                let trailing_ok = rest.is_empty()
+                    || rest.chars().next().is_some_and(|c| {
+                        c.is_whitespace()
+                            || matches!(c, '(' | '（' | ':' | '：' | '-' | '—' | '·' | ',' | ';')
+                    });
+                if trailing_ok && is_filesystem_path(candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    is_filesystem_path(trimmed).then_some(trimmed)
+}
+
 fn is_filesystem_path(s: &str) -> bool {
     let t = s.trim();
-    if t.starts_with('/') || t.starts_with("~/") {
+    if t.starts_with('/') || t.starts_with("~/") || t.starts_with("~\\") {
         return true;
     }
     let b = t.as_bytes();

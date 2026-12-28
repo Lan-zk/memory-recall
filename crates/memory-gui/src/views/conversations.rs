@@ -449,7 +449,10 @@ fn render_session_list_col(
                         .text_size(px(FONT_MONO_META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(pal().indigo_active))
-                        .child(proj.clone()),
+                        .child(crate::state::display_project_label(
+                            proj,
+                            &app.snapshot.orca_bot_names,
+                        )),
                 )
                 .child(
                     Icon::new(IconName::X)

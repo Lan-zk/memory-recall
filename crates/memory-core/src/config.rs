@@ -7,6 +7,31 @@ use crate::ai_provider::AiConfigItem;
 use crate::error::{MemoryError, Result};
 
 pub const MEMORY_RECALL_HOME_ENV: &str = "MEMORY_RECALL_HOME";
+pub const MEMORY_RECALL_DEV_ENV: &str = "MEMORY_RECALL_DEV";
+pub const DEV_HOME_OVERRIDE_FILE_NAME: &str = ".dev-home-override";
+pub const DEFAULT_DEV_HOME_DIR_NAME: &str = ".memory-recall-dev";
+
+/// Active development home redirect written to `<prod_home>/.dev-home-override`
+/// so external Agent Skill / Hook / MCP processes route to an isolated dev DB while the
+/// owning dev GUI process is alive.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DevHomeOverride {
+    pub home_dir: String,
+    pub owner_pid: u32,
+    pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_bin: Option<String>,
+}
+
+/// Summary returned when cloning production SQLite + config into a dev home.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DevCloneReport {
+    pub source_home: PathBuf,
+    pub target_home: PathBuf,
+    pub db_cloned: bool,
+    pub config_cloned: bool,
+    pub auto_organize_disabled: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CustomSourceConfig {
@@ -445,9 +470,280 @@ fn resolve_user_home_dir_from(
     os_home
 }
 
+pub(crate) fn paths_equal_normalized(a: &Path, b: &Path) -> bool {
+    let ca = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    #[cfg(windows)]
+    {
+        ca.to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .eq_ignore_ascii_case(cb.to_string_lossy().trim_end_matches(['\\', '/']))
+    }
+    #[cfg(not(windows))]
+    {
+        ca == cb
+    }
+}
+
+fn is_truthy_env(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1") | Some("true")
+    )
+}
+
+/// Check whether `pid` is currently alive without extra crate dependencies.
+pub fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let Ok(raw_pid) = i32::try_from(pid) else {
+            return false;
+        };
+        // SAFETY: signal 0 only checks process existence/permission without delivering a signal.
+        let rc = unsafe { kill(raw_pid, 0) };
+        if rc == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().raw_os_error() == Some(1) // EPERM
+    }
+    #[cfg(windows)]
+    {
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        const STILL_ACTIVE: u32 = 259;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(
+                desired_access: u32,
+                inherit_handle: i32,
+                process_id: u32,
+            ) -> *mut std::ffi::c_void;
+            fn GetExitCodeProcess(handle: *mut std::ffi::c_void, exit_code: *mut u32) -> i32;
+            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        }
+
+        // SAFETY: Win32 handle is checked for null and always closed when non-null.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return std::io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED);
+            }
+            let mut exit_code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut exit_code);
+            let _ = CloseHandle(handle);
+            ok != 0 && exit_code == STILL_ACTIVE
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        true
+    }
+}
+
+pub fn dev_home_override_path(prod_home: &MemoryHome) -> PathBuf {
+    prod_home.root().join(DEV_HOME_OVERRIDE_FILE_NAME)
+}
+
+/// Read an active `.dev-home-override` inside `prod_home`, automatically removing stale,
+/// corrupt, self-pointing, or dead-PID entries.
+pub fn read_active_dev_home_override(prod_home: &MemoryHome) -> Option<DevHomeOverride> {
+    read_active_dev_home_override_with(prod_home, is_process_alive)
+}
+
+/// Testable variant of [`read_active_dev_home_override`] with injectable PID liveness check.
+pub fn read_active_dev_home_override_with<F>(
+    prod_home: &MemoryHome,
+    is_alive: F,
+) -> Option<DevHomeOverride>
+where
+    F: FnOnce(u32) -> bool,
+{
+    let path = dev_home_override_path(prod_home);
+    let raw = fs::read_to_string(&path).ok()?;
+    let parsed = serde_json::from_str::<DevHomeOverride>(&raw).ok();
+    let Some(record) = parsed else {
+        let _ = fs::remove_file(&path);
+        return None;
+    };
+    let trimmed = record.home_dir.trim();
+    if trimmed.is_empty()
+        || paths_equal_normalized(Path::new(trimmed), prod_home.root())
+        || !is_alive(record.owner_pid)
+    {
+        let _ = fs::remove_file(&path);
+        return None;
+    }
+    Some(record)
+}
+
+/// Atomically persist a `.dev-home-override` record under `prod_home`.
+pub fn write_dev_home_override(
+    prod_home: &MemoryHome,
+    override_cfg: &DevHomeOverride,
+) -> Result<PathBuf> {
+    let trimmed = override_cfg.home_dir.trim();
+    if trimmed.is_empty() {
+        return Err(MemoryError::InvalidInput(
+            "dev home override path cannot be empty".into(),
+        ));
+    }
+    if paths_equal_normalized(Path::new(trimmed), prod_home.root()) {
+        return Err(MemoryError::InvalidInput(
+            "dev home override cannot point to the production home directory".into(),
+        ));
+    }
+    prod_home.ensure_dirs()?;
+    let path = dev_home_override_path(prod_home);
+    let json = serde_json::to_string_pretty(override_cfg)?;
+    atomic_write(&path, json.as_bytes())?;
+    Ok(path)
+}
+
+/// Clear `.dev-home-override` under `prod_home`. When `only_if_owner_pid` is `Some(pid)`,
+/// refuses to clobber a valid override owned by a different PID.
+pub fn clear_dev_home_override(
+    prod_home: &MemoryHome,
+    only_if_owner_pid: Option<u32>,
+) -> Result<bool> {
+    let path = dev_home_override_path(prod_home);
+    if !path.exists() {
+        return Ok(false);
+    }
+    if let Some(expected_pid) = only_if_owner_pid {
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(record) = serde_json::from_str::<DevHomeOverride>(&raw) {
+                if record.owner_pid != expected_pid {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err.into()),
+    }
+}
+
+/// Safely clone production SQLite database (via SQLite online Backup API, safe while WAL is open)
+/// and `config.json` into `dev`, optionally forcing `auto_organize.enabled = false`.
+pub fn clone_home_for_dev(
+    prod: &MemoryHome,
+    dev: &MemoryHome,
+    disable_auto_organize: bool,
+) -> Result<DevCloneReport> {
+    if paths_equal_normalized(prod.root(), dev.root()) {
+        return Err(MemoryError::InvalidInput(
+            "dev clone target cannot be the same directory as production home".into(),
+        ));
+    }
+    dev.ensure_dirs()?;
+
+    for stale in ["memory.db-wal", "memory.db-shm", ".live-signal"] {
+        match fs::remove_file(dev.root().join(stale)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+
+    let mut db_cloned = false;
+    let src_db = prod.db_path();
+    if src_db.is_file() {
+        let tmp_db = dev.root().join(".memory.db.clone.tmp");
+        let _ = fs::remove_file(&tmp_db);
+        let backup_res = (|| -> std::result::Result<(), rusqlite::Error> {
+            let src_conn = rusqlite::Connection::open_with_flags(
+                &src_db,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            let _ = src_conn.busy_timeout(std::time::Duration::from_millis(1000));
+            let mut dst_conn = rusqlite::Connection::open(&tmp_db)?;
+            let backup = rusqlite::backup::Backup::new(&src_conn, &mut dst_conn)?;
+            backup.run_to_completion(100, std::time::Duration::from_millis(10), None)?;
+            Ok(())
+        })();
+        if let Err(err) = backup_res {
+            let _ = fs::remove_file(&tmp_db);
+            return Err(err.into());
+        }
+        let dst_db = dev.db_path();
+        if let Err(first_err) = fs::rename(&tmp_db, &dst_db) {
+            if dst_db.exists() {
+                let _ = fs::remove_file(&dst_db);
+                if let Err(err) = fs::rename(&tmp_db, &dst_db) {
+                    let _ = fs::remove_file(&tmp_db);
+                    return Err(err.into());
+                }
+            } else {
+                let _ = fs::remove_file(&tmp_db);
+                return Err(first_err.into());
+            }
+        }
+        db_cloned = true;
+    }
+
+    let mut config_cloned = false;
+    let mut auto_organize_disabled = false;
+    let src_cfg = prod.config_path();
+    if src_cfg.is_file() {
+        if disable_auto_organize {
+            match prod.load_config() {
+                Ok(mut cfg) => {
+                    cfg.auto_organize.mode = AutoOrganizeMode::Off;
+                    dev.save_config(&cfg)?;
+                    auto_organize_disabled = true;
+                }
+                Err(_) => {
+                    let bytes = fs::read(&src_cfg)?;
+                    atomic_write(&dev.config_path(), &bytes)?;
+                }
+            }
+        } else {
+            let bytes = fs::read(&src_cfg)?;
+            atomic_write(&dev.config_path(), &bytes)?;
+        }
+        config_cloned = true;
+    }
+
+    Ok(DevCloneReport {
+        source_home: prod.root().to_path_buf(),
+        target_home: dev.root().to_path_buf(),
+        db_cloned,
+        config_cloned,
+        auto_organize_disabled,
+    })
+}
+
 impl MemoryHome {
-    /// Resolve `MEMORY_RECALL_HOME` if set and non-empty, otherwise `~/.memory-recall`.
-    pub fn resolve() -> Result<Self> {
+    /// Default production memory home: `~/.memory-recall`.
+    pub fn resolve_default_prod() -> Result<Self> {
+        let home = resolve_user_home_dir()
+            .ok_or_else(|| MemoryError::Config("cannot determine user home directory".into()))?;
+        Ok(Self {
+            root: home.join(".memory-recall"),
+        })
+    }
+
+    /// Default isolated development memory home: `~/.memory-recall-dev`.
+    pub fn resolve_default_dev() -> Result<Self> {
+        let home = resolve_user_home_dir()
+            .ok_or_else(|| MemoryError::Config("cannot determine user home directory".into()))?;
+        Ok(Self {
+            root: home.join(DEFAULT_DEV_HOME_DIR_NAME),
+        })
+    }
+
+    /// Resolve `MEMORY_RECALL_HOME` if set and non-empty, otherwise `~/.memory-recall`,
+    /// ignoring `MEMORY_RECALL_DEV` and `.dev-home-override` (used by formal GUI launches).
+    pub fn resolve_direct() -> Result<Self> {
         if let Ok(val) = std::env::var(MEMORY_RECALL_HOME_ENV) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
@@ -456,11 +752,57 @@ impl MemoryHome {
                 });
             }
         }
-        let home = resolve_user_home_dir()
+        Self::resolve_default_prod()
+    }
+
+    /// Resolve active memory home:
+    /// 1. Explicit non-empty `MEMORY_RECALL_HOME`
+    /// 2. `MEMORY_RECALL_DEV=1` / `true` -> `<user_home>/.memory-recall-dev`
+    /// 3. Active PID-guarded `<user_home>/.memory-recall/.dev-home-override`
+    /// 4. Default `<user_home>/.memory-recall`
+    pub fn resolve() -> Result<Self> {
+        let env_home = std::env::var(MEMORY_RECALL_HOME_ENV).ok();
+        let env_dev = std::env::var(MEMORY_RECALL_DEV_ENV).ok();
+        let user_home = resolve_user_home_dir();
+        Self::resolve_from(
+            env_home.as_deref(),
+            env_dev.as_deref(),
+            user_home.as_deref(),
+            is_process_alive,
+        )
+    }
+
+    /// Testable core resolver for [`MemoryHome::resolve`].
+    pub fn resolve_from<F>(
+        env_home: Option<&str>,
+        env_dev: Option<&str>,
+        user_home: Option<&Path>,
+        is_alive: F,
+    ) -> Result<Self>
+    where
+        F: FnOnce(u32) -> bool,
+    {
+        if let Some(trimmed) = env_home.map(str::trim).filter(|s| !s.is_empty()) {
+            return Ok(Self {
+                root: PathBuf::from(trimmed),
+            });
+        }
+        let home = user_home
             .ok_or_else(|| MemoryError::Config("cannot determine user home directory".into()))?;
-        Ok(Self {
+        if is_truthy_env(env_dev) {
+            return Ok(Self {
+                root: home.join(DEFAULT_DEV_HOME_DIR_NAME),
+            });
+        }
+        let prod = Self {
             root: home.join(".memory-recall"),
-        })
+        };
+        if let Some(active) = read_active_dev_home_override_with(&prod, is_alive) {
+            return Ok(Self {
+                root: PathBuf::from(active.home_dir.trim()),
+            });
+        }
+        Ok(prod)
     }
 
     pub fn from_path(path: impl Into<PathBuf>) -> Self {

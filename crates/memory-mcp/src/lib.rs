@@ -85,11 +85,29 @@ impl McpServer {
     }
 
     fn caller_agent(&self) -> String {
-        self.client_agent
+        if memory_core::is_orca_bot_env()
+            || std::env::current_dir()
+                .ok()
+                .and_then(|p| p.to_str().map(memory_core::is_orca_bot_path))
+                .unwrap_or(false)
+        {
+            return "orca_bot".to_string();
+        }
+        if let Some(known) = self
+            .client_agent
             .lock()
             .ok()
             .and_then(|g| g.clone())
-            .unwrap_or_else(|| "mcp".to_string())
+            .filter(|a| a != "mcp")
+        {
+            return known;
+        }
+        let detected = memory_core::detect_caller_agent_from_env();
+        if detected != "cli" {
+            detected
+        } else {
+            "mcp".to_string()
+        }
     }
 
     pub fn with_targets(mut self, targets: TargetRoots) -> Self {
@@ -372,34 +390,59 @@ impl McpServer {
                 });
             }
             "memory_search" => {
+                let tier = payload.get("tier").and_then(Value::as_str).unwrap_or("all");
+                let mem_count = payload
+                    .get("memory_count")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
                 let items = payload.get("count").and_then(Value::as_i64).unwrap_or(0);
                 let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
-                let (sid, stitle) = payload
-                    .get("hits")
-                    .and_then(Value::as_array)
-                    .and_then(|a| a.first())
-                    .map(|h| {
-                        (
-                            h.get("session_id").and_then(Value::as_str).unwrap_or("").to_string(),
-                            h.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
-                        )
-                    })
-                    .unwrap_or_else(|| self.latest_session_hint(&proj));
-                let _ = self.db.record_cache_event(&NewCacheEvent {
-                    tier: "l2".into(),
-                    channel: "mcp".into(),
-                    agent,
-                    project: proj,
-                    session_id: sid,
-                    session_title: stitle,
-                    operation: "read".into(),
-                    action,
-                    hit: items > 0,
-                    items_returned: items,
-                    tokens_served: 0,
-                    latency_ms,
-                    detail: format!("hits={items} q={q}"),
-                });
+                if mem_count > 0 || tier == "l1" {
+                    let (sid, stitle) = self.latest_session_hint(&proj);
+                    let _ = self.db.record_cache_event(&NewCacheEvent {
+                        tier: "l1".into(),
+                        channel: "mcp".into(),
+                        agent: agent.clone(),
+                        project: proj.clone(),
+                        session_id: sid,
+                        session_title: stitle,
+                        operation: "read".into(),
+                        action: action.clone(),
+                        hit: mem_count > 0,
+                        items_returned: mem_count,
+                        tokens_served: 0,
+                        latency_ms,
+                        detail: format!("memory_hits={mem_count} q={q}"),
+                    });
+                }
+                if tier != "l1" {
+                    let (sid, stitle) = payload
+                        .get("hits")
+                        .and_then(Value::as_array)
+                        .and_then(|a| a.first())
+                        .map(|h| {
+                            (
+                                h.get("session_id").and_then(Value::as_str).unwrap_or("").to_string(),
+                                h.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+                            )
+                        })
+                        .unwrap_or_else(|| self.latest_session_hint(&proj));
+                    let _ = self.db.record_cache_event(&NewCacheEvent {
+                        tier: "l2".into(),
+                        channel: "mcp".into(),
+                        agent,
+                        project: proj,
+                        session_id: sid,
+                        session_title: stitle,
+                        operation: "read".into(),
+                        action,
+                        hit: items > 0,
+                        items_returned: items,
+                        tokens_served: 0,
+                        latency_ms,
+                        detail: format!("hits={items} q={q}"),
+                    });
+                }
             }
             "memory_session_read" => {
                 let items = payload.get("returned").and_then(Value::as_i64).unwrap_or(0);

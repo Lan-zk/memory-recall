@@ -259,6 +259,7 @@ pub struct Snapshot {
     pub cache_telemetry: CacheTelemetrySummary,
     #[allow(dead_code)]
     pub active_project_static_synced: bool,
+    pub orca_bot_names: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug)]
@@ -570,6 +571,25 @@ pub fn is_curated_project(p: &ProjectSummary, cfg: &AppConfig) -> bool {
         return true;
     }
     !is_noise_project_path(&p.project_path) && p.session_count >= 2
+}
+
+/// Format a project key for UI display:
+/// - `"orca/*"` -> `"Orca Bots"`
+/// - `"orca/<slug>"` -> `bot.json` display name from `orca_bot_names`, or `<slug>`
+/// - anything else -> raw project key
+pub fn display_project_label(project: &str, orca_bot_names: &BTreeMap<String, String>) -> String {
+    if project == memory_core::ORCA_BOTS_GROUP_FILTER {
+        return t!("nav.orca_bots").into_owned();
+    }
+    if let Some(name) = orca_bot_names.get(project) {
+        if !name.trim().is_empty() {
+            return name.clone();
+        }
+    }
+    if memory_core::is_orca_bot_project(project, "") {
+        return memory_core::orca_bot_slug(project).to_string();
+    }
+    project.to_string()
 }
 
 /// Merge discovered DB projects with `config.custom_projects`, ordering pinned projects first.

@@ -31,7 +31,7 @@ use crate::theme::{
 };
 use crate::views::route_canvas;
 
-const ALL_OVERVIEW_AGENTS: [&str; 15] = [
+const ALL_OVERVIEW_AGENTS: [&str; 16] = [
     "claude",
     "codex",
     "zcode",
@@ -47,6 +47,7 @@ const ALL_OVERVIEW_AGENTS: [&str; 15] = [
     "omp",
     "qwen_work",
     "grok_bot",
+    "orca_bot",
 ];
 
 #[derive(Clone)]
@@ -491,7 +492,7 @@ fn render_agent_bar_card(
                 l0: u.l0_hits_7d,
                 l1: u.l1_hits_7d,
                 l2: u.l2_hits_7d,
-                color: palette[idx],
+                color: palette[idx % palette.len()],
             })
         })
         .take(6)
@@ -934,6 +935,9 @@ fn render_compact_agent_matrix(
         .iter()
         .copied()
         .filter(|id| {
+            if *id == "orca_bot" {
+                return false;
+            }
             app.snapshot
                 .connect_agents
                 .iter()

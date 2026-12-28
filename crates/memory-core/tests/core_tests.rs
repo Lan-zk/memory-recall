@@ -1349,7 +1349,7 @@ fn canonical_project_merges_worktrees_flags_noise_and_walks_leaf_dirs() {
     assert_eq!(
         canonical_project_from_path(r"C:\Users\lzk\.orca\bots\news\out"),
         (
-            "news".to_string(),
+            "orca/news".to_string(),
             r"C:\Users\lzk\.orca\bots\news".to_string(),
             true
         )
@@ -1438,8 +1438,8 @@ fn reconcile_session_projects_merges_sessions_events_and_runs_on_open_home() {
     assert_eq!(s1.events[0].project, "zoe-datagovernance-service");
 
     let s2 = db.get_session_detail("rs2", 10).unwrap().unwrap();
-    assert_eq!(s2.session.project, "news");
-    assert_eq!(s2.events[0].project, "news");
+    assert_eq!(s2.session.project, "orca/news");
+    assert_eq!(s2.events[0].project, "orca/news");
 
     // FTS5 trigger updated project column so project-scoped search finds the merged event.
     let hits = db
@@ -2598,7 +2598,7 @@ fn native_memories_sync_all_agents_idempotency_adopt_prune_and_organizer_fusion(
     assert!(claude_after.body.contains("Updated WAL guidance."));
     assert!(get_native_memory(&db, &zcode_global.id).unwrap().unwrap().dismissed);
 
-    // Organizer fusion includes non-dismissed project + global native memories in digest & prompt
+    // Organizer fusion includes only project-scoped non-dismissed native memories (never global).
     let org_req = OrganizeRequest {
         project_key: "my-app".into(),
         include_native_memories: true,
@@ -2607,12 +2607,13 @@ fn native_memories_sync_all_agents_idempotency_adopt_prune_and_organizer_fusion(
     };
     let preview = preview_organize_scope(&db, &org_req).unwrap();
     assert!(preview.native_memory_count >= 4);
-    assert!(preview.global_native_memory_count >= 1);
-    assert!(preview.digest.contains("## 各 Agent 原生记忆（跨 Agent 去重整合）"));
+    assert_eq!(preview.global_native_memory_count, 0);
+    assert!(preview.digest.contains("## 本项目各 Agent 原生记忆"));
+    assert!(!preview.digest.contains("[native:global"));
     assert!(preview.digest_preview.contains("原生记忆"));
-    assert!(!preview.digest.contains("Global User Pref")); // dismissed excluded
+    assert!(!preview.digest.contains("Global User Pref"));
     let org_prompt = build_organize_prompt(&org_req, &preview, None, &[]);
-    assert!(org_prompt.contains("去重合并"));
+    assert!(org_prompt.contains("仅服务于当前项目"));
 
     // Disabling include_native_memories omits the section cleanly
     let preview_no_nm = preview_organize_scope(
@@ -3451,13 +3452,18 @@ fn bitter_lesson_l0_prompt_guard_and_windows_native_matching() {
     };
     let preview = preview_organize_scope(&db, &req).unwrap();
     let prompt = build_organize_prompt(&req, &preview, None, &[]);
-    assert!(prompt.contains("0-Hop 高频硬事实"));
-    assert!(prompt.contains("构建/运行硬前提"));
-    assert!(prompt.contains("查证与联调入口"));
-    assert!(prompt.contains("不可违背的项目红线"));
-    assert!(prompt.contains("跨会话稳定的核心业务/架构口径"));
-    assert!(prompt.contains("严禁写入 `brief`"));
-    assert!(prompt.contains("\"brief\": null"));
+    let instructions = prompt
+        .split("## 脱敏历史对话摘要")
+        .next()
+        .expect("digest section header");
+    assert!(instructions.contains("仅服务于当前项目"));
+    assert!(instructions.contains("L0 开场热简报"));
+    assert!(instructions.contains("高复用硬事实"));
+    assert!(instructions.contains("不要为了凑满"));
+    assert!(instructions.contains("\"brief\": null"));
+    assert!(!instructions.contains("特定 JDK"));
+    assert!(!instructions.contains("settings.xml"));
+    assert!(!instructions.contains("查 SDK/查库工具"));
 
     let agent = make_test_organize_agent();
     // Metadata-filler brief must be rejected in DirectApply
@@ -3597,12 +3603,93 @@ fn normalize_caller_agent_maps_known_clients() {
     assert_eq!(normalize_caller_agent(Some("Antigravity IDE"), "mcp"), "antigravity");
     assert_eq!(normalize_caller_agent(Some("orca-agent"), "mcp"), "antigravity");
     assert_eq!(normalize_caller_agent(Some("DeepSeek Harness"), "cli"), "dsh");
+    assert_eq!(normalize_caller_agent(Some("Cursor IDE"), "mcp"), "cursor");
+    assert_eq!(normalize_caller_agent(Some("gemini-cli"), "cli"), "gemini_cli");
+    assert_eq!(normalize_caller_agent(Some("gemini_cli"), "cli"), "gemini_cli");
     assert_eq!(normalize_caller_agent(Some("unknown-tool"), "mcp"), "mcp");
     assert_eq!(normalize_caller_agent(None, "cli"), "cli");
     assert_eq!(
         format_hook_command_for_agent("/opt/My App/mrecall", "session-start", "codex"),
         "\"/opt/My App/mrecall\" hook session-start --agent codex"
     );
+}
+
+#[test]
+fn detect_caller_agent_from_lookup_precedence_and_resolve_known_project_key() {
+    let detect = |vars: &[&str]| {
+        memory_core::detect_caller_agent_from_lookup(|k| vars.contains(&k))
+    };
+    assert_eq!(detect(&["ORCA_AGENT_SESSION_ID"]), "antigravity");
+    assert_eq!(detect(&["ORCA_STRUCTURED_SESSION"]), "antigravity");
+    assert_eq!(detect(&["ANTIGRAVITY_AGENT"]), "antigravity");
+    assert_eq!(detect(&["ANTIGRAVITY_CONVERSATION_ID"]), "antigravity");
+    assert_eq!(detect(&["CLAUDECODE", "ORCA_AGENT_SESSION_ID"]), "claude");
+    assert_eq!(detect(&["CODEX_THREAD_ID", "ORCA_AGENT_SESSION_ID"]), "codex");
+    assert_eq!(detect(&["CURSOR_AGENT"]), "cursor");
+    assert_eq!(detect(&["GEMINI_CLI"]), "gemini_cli");
+    assert_eq!(detect(&[]), "cli");
+
+    let db = MemoryDb::open_in_memory().unwrap();
+    db.insert_events_batch(&[memory_core::NewEvent {
+        event_uid: "pk-ev-1".into(),
+        source: "claude".into(),
+        session_id: "pk-s1".into(),
+        project: "MyRepo".into(),
+        project_path: "/work/MyRepo".into(),
+        title: "Session".into(),
+        role: "user".into(),
+        content: "hello".into(),
+        raw_tool_summary: String::new(),
+        ts: "2026-12-28T00:00:00Z".into(),
+        ts_epoch: 1_798_416_000,
+        origin_path: "test".into(),
+        meta_json: "{}".into(),
+    }])
+    .unwrap();
+    assert_eq!(
+        db.resolve_known_project_key("myrepo").unwrap(),
+        Some("MyRepo".to_string())
+    );
+    memory_core::upsert_memory(
+        &db,
+        &MemoryInput {
+            id: None,
+            scope: "project".into(),
+            project: "MemOnly".into(),
+            tier: "l1".into(),
+            kind: "rule".into(),
+            title: "Rule".into(),
+            summary: "Sum".into(),
+            body: "Body".into(),
+            status: Some("active".into()),
+            auto_load: false,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        db.resolve_known_project_key("memonly").unwrap(),
+        Some("MemOnly".to_string())
+    );
+    db.conn()
+        .execute(
+            "INSERT INTO native_memories (
+                id, source_agent, scope, project, project_path, kind, title, summary, body,
+                origin_path, section_key, origin_session_id, file_mtime, token_estimate,
+                adopted_memory_id, dismissed, updated_at
+             ) VALUES ('nm-pk-1', 'codex', 'project', 'NativeOnly', '/work/NativeOnly', 'fact',
+                       'Title', 'Sum', 'Body', '/p', '', NULL, 100, 10, NULL, 0, '2026-12-28T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        db.resolve_known_project_key("nativeonly").unwrap(),
+        Some("NativeOnly".to_string())
+    );
+    assert_eq!(db.resolve_known_project_key("unknown-proj").unwrap(), None);
+    assert_eq!(db.resolve_known_project_key("   ").unwrap(), None);
 }
 
 #[test]
@@ -3896,4 +3983,306 @@ fn parse_agent_organize_output_sanitizes_and_recovers_truncated_json() {
         parsed4.raw_warning.as_deref(),
         Some("模型输出被截断，已自动恢复完整部分")
     );
+}
+
+#[test]
+fn codex_memory_summary_extracts_quoted_and_backtick_paths() {
+    let tmp = TempDir::new().unwrap();
+    let db = MemoryDb::open_in_memory().unwrap();
+    let roots = NativeMemoryRoots::under_root(tmp.path().join("nm-codex"));
+    let summary_path = roots.codex_dir.join("memories/memory_summary.md");
+    fs::create_dir_all(summary_path.parent().unwrap()).unwrap();
+    fs::write(
+        &summary_path,
+        concat!(
+            "## What's in memory\n",
+            "### `D:\\work\\java-svc`\n",
+            "Requires JDK 21 and private Maven mirror.\n\n",
+            "### `/Users/dev/guild` (skills)\n",
+            "Guild skills repo focuses on delivery outcomes.\n\n",
+            "### General Notes\n",
+            "Cross-project general reminder.\n"
+        ),
+    )
+    .unwrap();
+
+    sync_native_memories(&db, &roots).unwrap();
+    let all = list_native_memories(&db, None, None, Some("codex"), false).unwrap();
+
+    let java = all
+        .iter()
+        .find(|m| m.project == "java-svc")
+        .expect("java-svc project entry");
+    assert_eq!(java.scope, "project");
+    assert_eq!(java.project_path, "D:\\work\\java-svc");
+    assert_eq!(java.title, "Codex 项目记忆 · java-svc");
+
+    let guild = all
+        .iter()
+        .find(|m| m.project == "guild")
+        .expect("guild project entry");
+    assert_eq!(guild.scope, "project");
+    assert_eq!(guild.project_path, "/Users/dev/guild");
+    assert_eq!(guild.title, "Codex 项目记忆 · guild");
+
+    let general = all
+        .iter()
+        .find(|m| m.title == "Codex 记忆 · General Notes")
+        .expect("non-path heading remains global");
+    assert_eq!(general.scope, "global");
+    assert!(general.project.is_empty());
+}
+
+#[test]
+fn orca_bot_collision_free_keys_reconcile_env_precedence_and_display_name() {
+    use memory_core::{
+        canonical_project_from_path, detect_caller_agent_from_lookup, is_orca_bot_path,
+        is_orca_bot_project, normalize_caller_agent, read_orca_bot_display_name, NewEvent,
+        ORCA_BOTS_GROUP_FILTER,
+    };
+
+    // 1. Path & key canonicalization keeps `home-repo` repo separate from `orca/home-repo` bot.
+    assert_eq!(
+        canonical_project_from_path(r"C:\Users\lzk\.orca\bots\home-repo"),
+        (
+            "orca/home-repo".to_string(),
+            r"C:\Users\lzk\.orca\bots\home-repo".to_string(),
+            true
+        )
+    );
+    assert_eq!(
+        canonical_project_from_path(r"D:\home-repo"),
+        ("home-repo".to_string(), r"D:\home-repo".to_string(), false)
+    );
+    assert!(is_orca_bot_path(r"C:\Users\lzk\.orca\bots\zt-leader"));
+    assert!(!is_orca_bot_path(r"D:\home-repo"));
+    assert!(is_orca_bot_project("orca/zt-leader", ""));
+    assert!(is_orca_bot_project("zt-leader", r"C:\Users\lzk\.orca\bots\zt-leader"));
+
+    // 2. Bot display name reads bot.json and falls back to slug.
+    let tmp = TempDir::new().unwrap();
+    let bot_dir = tmp.path().join(".orca/bots/zt-leader");
+    fs::create_dir_all(&bot_dir).unwrap();
+    fs::write(
+        bot_dir.join("bot.json"),
+        r#"{"id":"1","name":"ZT-Leader","agent":"claude"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        read_orca_bot_display_name("orca/zt-leader", &bot_dir.to_string_lossy()),
+        "ZT-Leader"
+    );
+    assert_eq!(read_orca_bot_display_name("orca/analyst", ""), "analyst");
+
+    // 3. Env precedence: ORCA_BOT_TOOLS_TOKEN beats CLAUDECODE; plain ORCA_AGENT_SESSION_ID does not.
+    assert_eq!(
+        detect_caller_agent_from_lookup(|k| matches!(k, "CLAUDECODE" | "ORCA_BOT_TOOLS_TOKEN")),
+        "orca_bot"
+    );
+    assert_eq!(
+        detect_caller_agent_from_lookup(|k| matches!(k, "CLAUDECODE" | "ORCA_AGENT_SESSION_ID")),
+        "claude"
+    );
+    assert_eq!(
+        detect_caller_agent_from_lookup(|k| k == "ORCA_AGENT_SESSION_ID"),
+        "antigravity"
+    );
+    assert_eq!(normalize_caller_agent(Some("orca_bot"), "cli"), "orca_bot");
+    assert_eq!(normalize_caller_agent(Some("orca-bot"), "cli"), "orca_bot");
+    assert_eq!(normalize_caller_agent(Some("orca"), "cli"), "antigravity");
+
+    // 4. Reconcile migrates ONLY bot sessions into `orca/home-repo`, leaving `D:\home-repo` intact.
+    let db = MemoryDb::open_in_memory().unwrap();
+    db.insert_events_batch(&[
+        NewEvent {
+            event_uid: "ev-bot-hr".into(),
+            source: "claude".into(),
+            session_id: "sess-bot-hr".into(),
+            project: "home-repo".into(),
+            project_path: bot_dir.to_string_lossy().into_owned(),
+            title: "Bot home-repo session".into(),
+            role: "user".into(),
+            content: "bot note".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-28T00:00:00Z".into(),
+            ts_epoch: 1_798_416_000,
+            origin_path: String::new(),
+            meta_json: "{}".into(),
+        },
+        NewEvent {
+            event_uid: "ev-real-hr".into(),
+            source: "claude".into(),
+            session_id: "sess-real-hr".into(),
+            project: "home-repo".into(),
+            project_path: r"D:\home-repo".into(),
+            title: "Real home-repo session".into(),
+            role: "user".into(),
+            content: "repo note".into(),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-28T00:01:00Z".into(),
+            ts_epoch: 1_798_416_060,
+            origin_path: String::new(),
+            meta_json: "{}".into(),
+        },
+    ])
+    .unwrap();
+    let updated = db.reconcile_session_projects().unwrap();
+    assert_eq!(updated, 1);
+
+    let bot_only = db
+        .list_sessions(&SessionFilter {
+            project: Some(ORCA_BOTS_GROUP_FILTER.to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(bot_only.len(), 1);
+    assert_eq!(bot_only[0].session_id, "sess-bot-hr");
+    assert_eq!(bot_only[0].project, "orca/zt-leader");
+
+    let real_only = db
+        .list_sessions(&SessionFilter {
+            project: Some("home-repo".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(real_only.len(), 1);
+    assert_eq!(real_only[0].session_id, "sess-real-hr");
+}
+
+#[test]
+fn core_feedback_mr_f2_f3_f5_f6_f7_end_to_end() {
+    use memory_core::{
+        execute_readonly_sql, find_similar_memories, get_project_context,
+        get_project_context_with_options, prune_noise_memories, search_memories, upsert_memory,
+        MemoryInput,
+    };
+
+    let tmp = TempDir::new().unwrap();
+    let db = MemoryDb::open(tmp.path().join("memory.db")).unwrap();
+
+    // Seed L0, 1 hot L1, 1 cold L1, 1 similar L1, and 1 noisy L1.
+    memory_core::write_l0(&db, "zoe", "Zoe backend brief", Some("recorder")).unwrap();
+    let hot = upsert_memory(
+        &db,
+        &MemoryInput {
+            id: None,
+            scope: "project".into(),
+            project: "zoe".into(),
+            tier: "l1".into(),
+            kind: "decision".into(),
+            title: "标准节点 SQL 配置 clsLoopNodeGrammar".into(),
+            summary: String::new(),
+            body: "节点解析使用 clsLoopNodeGrammar".into(),
+            status: Some("active".into()),
+            auto_load: true,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: None,
+        },
+    )
+    .unwrap();
+    let _cold = upsert_memory(
+        &db,
+        &MemoryInput {
+            id: None,
+            scope: "project".into(),
+            project: "zoe".into(),
+            tier: "l1".into(),
+            kind: "pitfall".into(),
+            title: "冷卡节点配置注意事项".into(),
+            summary: String::new(),
+            body: "这是一张默认 auto_load=false 的冷卡".into(),
+            status: Some("active".into()),
+            auto_load: false,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: None,
+        },
+    )
+    .unwrap();
+    let _noise = upsert_memory(
+        &db,
+        &MemoryInput {
+            id: None,
+            scope: "project".into(),
+            project: "zoe".into(),
+            tier: "l1".into(),
+            kind: "decision".into(),
+            title: "Skill header noise".into(),
+            summary: String::new(),
+            body: "Base directory for this skill: /Users/demo/.claude/skills/foo".into(),
+            status: Some("active".into()),
+            auto_load: false,
+            source_session_id: None,
+            source_event_id: None,
+            source_agent: None,
+        },
+    )
+    .unwrap();
+
+    // MR-F2: search_memories finds L1 cards with CJK + identifier.
+    let mem_hits = search_memories(&db, "clsLoopNodeGrammar", Some("zoe"), None, None, 10).unwrap();
+    assert_eq!(mem_hits.len(), 1);
+    assert_eq!(mem_hits[0].id, hot.id);
+
+    // MR-F3: context separates cold cards from budget truncation and includes cold titles + hint.
+    let ctx_default = get_project_context(&db, "zoe", 4000).unwrap();
+    assert_eq!(ctx_default.l1_cards.len(), 1);
+    assert_eq!(ctx_default.cold_cards_count, 2);
+    assert_eq!(ctx_default.budget_truncated_cards, 0);
+    assert_eq!(ctx_default.cold_card_titles.len(), 2);
+    assert!(ctx_default.hint.as_deref().unwrap().contains("auto_load=false"));
+
+    let ctx_with_cold = get_project_context_with_options(&db, "zoe", 4000, true).unwrap();
+    assert_eq!(ctx_with_cold.l1_cards.len(), 3);
+    assert_eq!(ctx_with_cold.cold_cards_count, 0);
+
+    // MR-F6: find_similar_memories detects overlapping title and skips exclude_id.
+    let similar = find_similar_memories(
+        &db,
+        "project",
+        "zoe",
+        "l1",
+        "标准节点 SQL 配置 clsLoopNodeGrammar v2",
+        None,
+        5,
+    )
+    .unwrap();
+    assert_eq!(similar.len(), 1);
+    assert_eq!(similar[0].id, hot.id);
+    assert!(find_similar_memories(
+        &db,
+        "project",
+        "zoe",
+        "l1",
+        "标准节点 SQL 配置 clsLoopNodeGrammar",
+        Some(&hot.id),
+        5,
+    )
+    .unwrap()
+    .is_empty());
+
+    // MR-F7: prune_noise_memories dry-run previews then archives only noisy L1 card (never L0).
+    let dry = prune_noise_memories(&db, Some("zoe"), true).unwrap();
+    assert_eq!(dry.len(), 1);
+    assert_eq!(dry[0].title, "Skill header noise");
+    assert_eq!(get_project_context(&db, "zoe", 4000).unwrap().cold_cards_count, 2);
+
+    let applied = prune_noise_memories(&db, Some("zoe"), false).unwrap();
+    assert_eq!(applied.len(), 1);
+    let after = get_project_context(&db, "zoe", 4000).unwrap();
+    assert!(after.l0_summary.is_some());
+    assert_eq!(after.cold_cards_count, 1);
+
+    // MR-F5: SQL truncation reports row_limit and warning.
+    let sql_res = execute_readonly_sql(
+        &tmp.path().join("memory.db"),
+        "SELECT id FROM memories",
+        Some(1),
+        None,
+    )
+    .unwrap();
+    assert!(sql_res.truncated);
+    assert_eq!(sql_res.row_limit, 1);
+    assert!(sql_res.warning.as_deref().unwrap().contains("truncated"));
 }

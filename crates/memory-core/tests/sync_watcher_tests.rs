@@ -1,10 +1,14 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use memory_core::sync::sync_changed_paths;
 use memory_core::{
-    AdapterRoots, AppConfig, CustomSourceConfig, MemoryDb, SessionFilter, SourceKind,
+    is_db_signal_path, AdapterRoots, AppConfig, CustomSourceConfig, MemoryDb, MemoryWatcher,
+    NewCacheEvent, NewEvent, SessionFilter, SourceKind, LIVE_SIGNAL_FILE_NAME,
 };
 use rusqlite::{params, Connection};
 use tempfile::TempDir;
@@ -302,5 +306,123 @@ fn sync_changed_paths_unmatched_falls_back_and_custom_file_parent_matches() {
         .unwrap()
         .len(),
         1
+    );
+}
+
+#[test]
+fn is_db_signal_path_filters_to_live_db_files_only() {
+    for positive in [
+        "/tmp/mem/.live-signal",
+        "/tmp/mem/memory.db-wal",
+        "/tmp/mem/memory.db",
+        "/tmp/mem/MEMORY.DB-WAL",
+    ] {
+        assert!(
+            is_db_signal_path(Path::new(positive)),
+            "expected positive match for {positive}"
+        );
+    }
+
+    for negative in [
+        "/tmp/mem/memory.db-shm",
+        "/tmp/mem/config.json",
+        "/tmp/mem/organize.lock",
+        "/tmp/mem/.live-signal.tmp",
+        "/tmp/mem/sessions.jsonl",
+    ] {
+        assert!(
+            !is_db_signal_path(Path::new(negative)),
+            "expected negative match for {negative}"
+        );
+    }
+}
+
+#[test]
+fn db_signal_watcher_fires_on_writes_and_ignores_unrelated_files() {
+    let tmp = TempDir::new().unwrap();
+    let db = MemoryDb::open(tmp.path().join("memory.db")).unwrap();
+    let signal_path = tmp.path().join(LIVE_SIGNAL_FILE_NAME);
+
+    let (tx, rx) = mpsc::channel::<()>();
+    let _watcher = MemoryWatcher::start_db_signal(
+        tmp.path().to_path_buf(),
+        Duration::from_millis(40),
+        move || {
+            let _ = tx.send(());
+        },
+    )
+    .unwrap();
+
+    // Let OS watcher (macOS FSEvents) settle and discard any startup events.
+    thread::sleep(Duration::from_millis(120));
+    while rx.try_recv().is_ok() {}
+
+    fs::write(tmp.path().join("config.json"), b"{}").unwrap();
+    fs::write(tmp.path().join("organize.lock"), b"1").unwrap();
+    // Never truncate the live mmap'd `memory.db-shm` file directly (causes SIGBUS on POSIX);
+    // verify real read-only WAL access does not trigger the watcher either.
+    let reader = MemoryDb::open(tmp.path().join("memory.db")).unwrap();
+    let _ = reader.latest_cache_event_id().unwrap();
+    let _ = reader.latest_event_id().unwrap();
+    drop(reader);
+    assert!(
+        rx.recv_timeout(Duration::from_millis(250)).is_err(),
+        "unrelated files and read-only DB opens must not trigger db signal watcher"
+    );
+
+    db.record_cache_event(&NewCacheEvent {
+        tier: "l0".to_string(),
+        channel: "cli".to_string(),
+        agent: "codex".to_string(),
+        project: "demo".to_string(),
+        session_id: "s1".to_string(),
+        session_title: "Demo".to_string(),
+        operation: "read".to_string(),
+        action: "context".to_string(),
+        hit: true,
+        items_returned: 1,
+        tokens_served: 10,
+        latency_ms: 2,
+        detail: "ok".to_string(),
+    })
+    .unwrap();
+    assert!(signal_path.exists());
+    assert!(
+        rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "record_cache_event should trigger db signal watcher"
+    );
+
+    thread::sleep(Duration::from_millis(100));
+    while rx.try_recv().is_ok() {}
+
+    let ev = NewEvent {
+        event_uid: "uid-live-signal-1".to_string(),
+        source: "claude".to_string(),
+        session_id: "sess-live-1".to_string(),
+        project: "demo".to_string(),
+        project_path: "/tmp/demo".to_string(),
+        title: "Live Signal".to_string(),
+        role: "user".to_string(),
+        content: "hello".to_string(),
+        raw_tool_summary: String::new(),
+        ts: "2026-12-28T00:00:00Z".to_string(),
+        ts_epoch: 1_798_416_000,
+        origin_path: "/tmp/demo.jsonl".to_string(),
+        meta_json: "{}".to_string(),
+    };
+    let (inserted, ignored) = db.insert_events_batch(&[ev.clone()]).unwrap();
+    assert_eq!((inserted, ignored), (1, 0));
+    assert!(
+        rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "insert_events_batch with inserted > 0 should trigger db signal watcher"
+    );
+
+    let before_dup = fs::read_to_string(&signal_path).unwrap();
+    let (inserted2, ignored2) = db.insert_events_batch(&[ev]).unwrap();
+    assert_eq!((inserted2, ignored2), (0, 1));
+    let after_dup = fs::read_to_string(&signal_path).unwrap();
+    assert_eq!(
+        before_dup, after_dup,
+        "duplicate insert_events_batch must not rewrite .live-signal"
     );
 }

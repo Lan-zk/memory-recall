@@ -5,6 +5,7 @@
 //! - Never touches real `$HOME` when `fake_home_if_seeded(home)` is present.
 
 use std::cell::{Cell, RefCell};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -15,7 +16,8 @@ use gpui_kit::*;
 
 use memory_core::{
     build_handoff_draft, detect_agents, now_iso_and_epoch, sync_all, truncate_chars,
-    AdapterRoots, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome, SessionFilter,
+    AdapterRoots, DevAgentRoutingGuard, HandoffDraftRequest, HomePaths, MemoryDb, MemoryHome,
+    SessionFilter,
 };
 
 use crate::app::MemoryRecallApp;
@@ -212,8 +214,9 @@ pub fn configure_frosted_backdrop(window: &mut Window) {
     window.set_background_appearance(WindowBackgroundAppearance::MicaBackdrop);
 }
 
-fn should_disable_os_tray(is_demo_mode: bool) -> bool {
+fn should_disable_os_tray(is_demo_mode: bool, is_dev_mode: bool) -> bool {
     is_demo_mode
+        || is_dev_mode
         || std::env::var("GPUI_KIT_DRIVER").is_ok()
         || std::env::var("MEMORY_RECALL_NO_TRAY").as_deref() == Ok("1")
 }
@@ -235,41 +238,57 @@ struct OsTrayState {
 pub struct TrayAppController {
     pub home: MemoryHome,
     pub is_demo_mode: bool,
+    pub is_dev_mode: bool,
+    pub dev_route_agents: bool,
     pub driver_headless: bool,
     pub minimize_to_tray: Cell<bool>,
     pub theme_override: RefCell<Option<ThemePreference>>,
     pub main_window: RefCell<Option<(AnyWindowHandle, Entity<MemoryRecallApp>)>>,
     pub capsule_window: RefCell<Option<(AnyWindowHandle, Entity<TrayCapsuleView>)>>,
     pub state: RefCell<TrayStateSnapshot>,
+    dev_routing_guard: Arc<Mutex<Option<DevAgentRoutingGuard>>>,
     os_tray: RefCell<Option<OsTrayState>>,
 }
 
 impl Global for TrayAppController {}
 
 impl TrayAppController {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         home: MemoryHome,
         is_demo_mode: bool,
+        is_dev_mode: bool,
+        dev_route_agents: bool,
         driver_headless: bool,
         minimize_to_tray: bool,
         theme_override: Option<ThemePreference>,
+        dev_routing_guard: Arc<Mutex<Option<DevAgentRoutingGuard>>>,
     ) -> Self {
         let initial_snap = load_tray_snapshot(&home);
         Self {
             home,
             is_demo_mode,
+            is_dev_mode,
+            dev_route_agents,
             driver_headless,
             minimize_to_tray: Cell::new(minimize_to_tray),
             theme_override: RefCell::new(theme_override),
             main_window: RefCell::new(None),
             capsule_window: RefCell::new(None),
             state: RefCell::new(initial_snap),
+            dev_routing_guard,
             os_tray: RefCell::new(None),
         }
     }
 
+    pub fn release_dev_routing_guard(&self) {
+        if let Ok(mut guard) = self.dev_routing_guard.lock() {
+            drop(guard.take());
+        }
+    }
+
     pub fn init_os_tray(&self) {
-        if should_disable_os_tray(self.is_demo_mode) {
+        if should_disable_os_tray(self.is_demo_mode, self.is_dev_mode) {
             return;
         }
         let snap = self.state.borrow().clone();
@@ -544,11 +563,13 @@ pub fn open_or_activate_main_window(
         }
     }
 
-    let Some((home, is_demo_mode, driver_headless, theme_override)) =
+    let Some((home, is_demo_mode, is_dev_mode, dev_route_agents, driver_headless, theme_override)) =
         cx.try_global::<TrayAppController>().map(|c| {
             (
                 c.home.clone(),
                 c.is_demo_mode,
+                c.is_dev_mode,
+                c.dev_route_agents,
                 c.driver_headless,
                 *c.theme_override.borrow(),
             )
@@ -559,7 +580,16 @@ pub fn open_or_activate_main_window(
 
     let mut options = TitleBar::window_options();
     if let Some(ref mut tb) = options.titlebar {
-        tb.title = Some("Memory Recall".into());
+        tb.title = Some(
+            if is_dev_mode && dev_route_agents {
+                "Memory Recall [DEV · Agents]"
+            } else if is_dev_mode {
+                "Memory Recall [DEV]"
+            } else {
+                "Memory Recall"
+            }
+            .into(),
+        );
     }
     options.window_bounds = Some(WindowBounds::Windowed(Bounds::centered(
         None,
@@ -571,7 +601,15 @@ pub fn open_or_activate_main_window(
     let task = gpui_kit::open_window(options, cx, move |window, cx| {
         configure_frosted_backdrop(window);
         let view = cx.new(|cx| {
-            MemoryRecallApp::new(home, initial_view_arg, is_demo_mode, window, cx)
+            MemoryRecallApp::new(
+                home,
+                initial_view_arg,
+                is_demo_mode,
+                is_dev_mode,
+                dev_route_agents,
+                window,
+                cx,
+            )
         });
         if let Some(sid) = open_session_id {
             view.update(cx, |app, cx| {
@@ -714,8 +752,12 @@ pub fn handle_window_closed(cx: &mut App, closed_id: WindowId) {
             *ctrl.capsule_window.borrow_mut() = None;
         }
         if cx.windows().is_empty()
-            && (ctrl.is_demo_mode || ctrl.driver_headless || !ctrl.minimize_to_tray.get())
+            && (ctrl.is_demo_mode
+                || ctrl.is_dev_mode
+                || ctrl.driver_headless
+                || !ctrl.minimize_to_tray.get())
         {
+            ctrl.release_dev_routing_guard();
             should_quit = true;
         }
     }
@@ -725,10 +767,13 @@ pub fn handle_window_closed(cx: &mut App, closed_id: WindowId) {
 }
 
 pub fn start_tray_event_loop(cx: &mut App) {
-    let Some(is_demo) = cx.try_global::<TrayAppController>().map(|c| c.is_demo_mode) else {
+    let Some((is_demo, is_dev)) = cx
+        .try_global::<TrayAppController>()
+        .map(|c| (c.is_demo_mode, c.is_dev_mode))
+    else {
         return;
     };
-    if should_disable_os_tray(is_demo) {
+    if should_disable_os_tray(is_demo, is_dev) {
         return;
     }
 

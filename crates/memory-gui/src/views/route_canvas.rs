@@ -50,6 +50,7 @@ use crate::theme::{
 const CANVAS_H: f32 = 516.0;
 const CANVAS_H_COMPACT: f32 = 420.0;
 const DEMO_PHASE: f32 = 0.72;
+const AMBIENT_CONDENSATION_SEED: u64 = 0x51a7_2026;
 const L2_BAR_COUNT: usize = 56;
 const MAX_L1_DROPLETS: usize = 12;
 const MAX_L1_DROPLETS_COMPACT: usize = 9;
@@ -66,7 +67,7 @@ fn is_event_live(event_epoch: i64, now_epoch: i64) -> bool {
 }
 
 const TOP_AGENTS: [&str; 5] = ["claude", "codex", "antigravity", "opencode", "dsh"];
-const ALL_ROUTE_AGENTS: [&str; 15] = [
+const ALL_ROUTE_AGENTS: [&str; 16] = [
     "claude",
     "codex",
     "antigravity",
@@ -82,6 +83,7 @@ const ALL_ROUTE_AGENTS: [&str; 15] = [
     "omp",
     "qwen_work",
     "grok_bot",
+    "orca_bot",
 ];
 
 #[derive(Clone)]
@@ -223,9 +225,22 @@ struct CoinPose {
 struct PulseBurstRender {
     agent_idx: Option<usize>,
     orb_idx: Option<usize>,
+    from_l2: bool,
     is_write: bool,
     progress: f32,
     color: u32,
+}
+
+#[derive(Clone, Copy)]
+struct ActiveBurstDriver {
+    agent_idx: Option<usize>,
+    orb_idx: Option<usize>,
+    from_l2: bool,
+    is_write: bool,
+    started_at: std::time::Instant,
+    color: u32,
+    manual_gen: u64,
+    live_eid: i64,
 }
 
 fn format_event_summary(ev: &CacheEventRecord) -> String {
@@ -435,7 +450,7 @@ pub fn render_route_canvas(
     let flip_active = !app.is_demo_mode
         && flip_elapsed_ms.is_some_and(|ms| ms < FLIP_DRIVER_MS as f32);
 
-    let pulse_burst_meta = app.route_pulse_burst.and_then(|b| {
+    let manual_burst = app.route_pulse_burst.and_then(|b| {
         let elapsed_ms = b.started_at.elapsed().as_secs_f32() * 1000.0;
         if !app.is_demo_mode && elapsed_ms < PULSE_DRIVER_MS as f32 {
             let color = if b.is_write {
@@ -459,12 +474,63 @@ pub fn render_route_canvas(
             } else {
                 pal().indigo
             };
-            Some((b, elapsed_ms, color))
+            Some(ActiveBurstDriver {
+                agent_idx: b.agent_idx,
+                orb_idx: b.orb_idx,
+                from_l2: false,
+                is_write: b.is_write,
+                started_at: b.started_at,
+                color,
+                manual_gen: b.gen,
+                live_eid: 0,
+            })
         } else {
             None
         }
     });
-    let has_active_burst = pulse_burst_meta.is_some();
+    let burst_driver = manual_burst.or_else(|| {
+        if app.is_demo_mode || !app.route_replay_enabled {
+            return None;
+        }
+        let (eid, started_at) = app.route_live_event_pulse?;
+        let elapsed_ms = started_at.elapsed().as_secs_f32() * 1000.0;
+        if elapsed_ms >= PULSE_DRIVER_MS as f32 {
+            return None;
+        }
+        let sig = model.signal.as_ref()?;
+        let ev = active_ev?;
+        if ev.id != eid {
+            return None;
+        }
+        let color = if sig.is_write {
+            if is_dark_mode() {
+                pal().ochre
+            } else {
+                pal().ochre_border
+            }
+        } else if let Some(ai) = sig.agent_idx {
+            model
+                .agents
+                .get(ai)
+                .map(|a| a.aurora)
+                .unwrap_or(sig.color)
+        } else {
+            sig.color
+        };
+        let orb_idx = (sig.tier_idx >= 1 && !model.l1_orbs.is_empty()).then_some(sig.orb_idx);
+        let from_l2 = !sig.is_write && sig.tier_idx == 2;
+        Some(ActiveBurstDriver {
+            agent_idx: sig.agent_idx,
+            orb_idx,
+            from_l2,
+            is_write: sig.is_write,
+            started_at,
+            color,
+            manual_gen: 0,
+            live_eid: eid,
+        })
+    });
+    let has_active_burst = burst_driver.is_some();
 
     // Layer 1: Constant-ID ambient scene canvas (never resets on flip, hover, pin, or burst)
     let anim_epoch = app.route_anim_epoch;
@@ -525,7 +591,7 @@ pub fn render_route_canvas(
         .into_any_element()
     };
 
-    // Layer 2: Decoupled 3D M Core + one-shot click pulse burst canvas
+    // Layer 2: Decoupled 3D M Core + one-shot click/live pulse burst canvas
     let overlay_scene = render_core_and_burst_layer(
         &model,
         layout,
@@ -533,7 +599,7 @@ pub fn render_route_canvas(
         flip_active,
         app.route_hub_flip_gen,
         app.route_hub_flip_started_at,
-        pulse_burst_meta,
+        burst_driver,
     );
 
     let bg_clear_layer = div()
@@ -629,7 +695,7 @@ fn render_core_and_burst_layer(
     flip_active: bool,
     flip_gen: u64,
     flip_started_at: Option<std::time::Instant>,
-    pulse_burst_meta: Option<(crate::state::RoutePulseBurst, f32, u32)>,
+    burst_driver: Option<ActiveBurstDriver>,
 ) -> AnyElement {
     let hub_flipped = model.hub_flipped;
     let l0_tok_str = format_short_tok(model.l0_tokens);
@@ -676,17 +742,19 @@ fn render_core_and_burst_layer(
             .into_any_element()
     };
 
-    if flip_active || pulse_burst_meta.is_some() {
-        let driver_ms = if pulse_burst_meta.is_some() && flip_active {
+    if flip_active || burst_driver.is_some() {
+        let driver_ms = if burst_driver.is_some() && flip_active {
             PULSE_DRIVER_MS.max(FLIP_DRIVER_MS)
-        } else if pulse_burst_meta.is_some() {
+        } else if burst_driver.is_some() {
             PULSE_DRIVER_MS
         } else {
             FLIP_DRIVER_MS
         };
-        let pulse_gen = pulse_burst_meta.map(|(b, _, _)| b.gen).unwrap_or(0);
+        let (manual_gen, live_eid) = burst_driver
+            .map(|b| (b.manual_gen, b.live_eid))
+            .unwrap_or((0, 0));
         let m = model.clone();
-        let driver_id = SharedString::from(format!("rc-core-drv-{flip_gen}-{pulse_gen}"));
+        let driver_id = SharedString::from(format!("rc-core-drv-{flip_gen}-{manual_gen}-{live_eid}"));
         div()
             .absolute()
             .inset_0()
@@ -698,15 +766,16 @@ fn render_core_and_burst_layer(
                         .map(|s| s.elapsed().as_secs_f32() * 1000.0)
                         .or_else(|| flip_active.then_some(anim_t * FLIP_DRIVER_MS as f32));
                     let pose = compute_coin_pose(hub_flipped, flip_ms, DEMO_PHASE, animate_live);
-                    let burst = pulse_burst_meta.and_then(|(b, _, color)| {
+                    let burst = burst_driver.and_then(|b| {
                         let ems = b.started_at.elapsed().as_secs_f32() * 1000.0;
                         let prog = (ems / PULSE_DRIVER_MS as f32).clamp(0.0, 1.0);
                         (ems < PULSE_DRIVER_MS as f32).then_some(PulseBurstRender {
                             agent_idx: b.agent_idx,
                             orb_idx: b.orb_idx,
+                            from_l2: b.from_l2,
                             is_write: b.is_write,
                             progress: prog,
-                            color,
+                            color: b.color,
                         })
                     });
                     let back_alpha = ((-pose.front_nz - 0.40) / 0.56).clamp(0.0, 1.0);
@@ -1745,20 +1814,17 @@ fn select_top_agents(
     app: &MemoryRecallApp,
     active_external_agent: Option<&'static str>,
 ) -> Vec<&'static str> {
+    let orca_bot_sessions: i64 = app
+        .snapshot
+        .projects
+        .iter()
+        .filter(|p| memory_core::is_orca_bot_project(&p.project, &p.project_path))
+        .map(|p| p.session_count)
+        .sum();
     let mut ranked: Vec<(&'static str, i64, bool, bool, i64, usize)> = ALL_ROUTE_AGENTS
         .iter()
         .enumerate()
         .map(|(rank, &id)| {
-            let st = app
-                .snapshot
-                .connect_agents
-                .iter()
-                .find(|a| normalize_agent_id(&a.agent) == id);
-            let detected = st.map(|s| s.detected).unwrap_or(false);
-            let wired = detected
-                && st
-                    .map(|s| s.mcp_configured || s.hook_enabled || s.skill_installed)
-                    .unwrap_or(false);
             let calls_7d = app
                 .snapshot
                 .cache_telemetry
@@ -1767,13 +1833,29 @@ fn select_top_agents(
                 .find(|u| normalize_agent_id(&u.agent) == id)
                 .map(|u| u.calls_7d)
                 .unwrap_or(0);
-            let sessions_count = app
-                .snapshot
-                .sources
-                .iter()
-                .find(|s| normalize_agent_id(&s.source) == id)
-                .map(|s| s.session_count)
-                .unwrap_or(0);
+            let (detected, wired, sessions_count) = if id == "orca_bot" {
+                let det = orca_bot_sessions > 0 || calls_7d > 0;
+                (det, det, orca_bot_sessions)
+            } else {
+                let st = app
+                    .snapshot
+                    .connect_agents
+                    .iter()
+                    .find(|a| normalize_agent_id(&a.agent) == id);
+                let det = st.map(|s| s.detected).unwrap_or(false);
+                let wir = det
+                    && st
+                        .map(|s| s.mcp_configured || s.hook_enabled || s.skill_installed)
+                        .unwrap_or(false);
+                let cnt = app
+                    .snapshot
+                    .sources
+                    .iter()
+                    .find(|s| normalize_agent_id(&s.source) == id)
+                    .map(|s| s.session_count)
+                    .unwrap_or(0);
+                (det, wir, cnt)
+            };
             (id, calls_7d, wired, detected, sessions_count, rank)
         })
         .collect();
@@ -2220,19 +2302,16 @@ fn build_flow_model(
         .find(|&id| id == active_agent_norm);
 
     let selected_agents = select_top_agents(app, active_external_agent);
+    let orca_bot_sessions_total: i64 = app
+        .snapshot
+        .projects
+        .iter()
+        .filter(|p| memory_core::is_orca_bot_project(&p.project, &p.project_path))
+        .map(|p| p.session_count)
+        .sum();
     let agents: Vec<AgentNode> = selected_agents
         .iter()
         .map(|&id| {
-            let st = app
-                .snapshot
-                .connect_agents
-                .iter()
-                .find(|a| normalize_agent_id(&a.agent) == id);
-            let detected = st.map(|s| s.detected).unwrap_or(false);
-            let wired = detected
-                && st
-                    .map(|s| s.mcp_configured || s.hook_enabled || s.skill_installed)
-                    .unwrap_or(false);
             let calls_7d = app
                 .snapshot
                 .cache_telemetry
@@ -2251,18 +2330,37 @@ fn build_flow_model(
                         && (e.operation == "write" || e.operation == "sync")
                 })
                 .count() as i64;
-            let sessions_count = app
-                .snapshot
-                .sources
-                .iter()
-                .find(|s| normalize_agent_id(&s.source) == id)
-                .map(|s| s.session_count)
-                .unwrap_or(0);
-            let latest_sess = app
-                .snapshot
-                .sessions
-                .iter()
-                .find(|s| normalize_agent_id(&s.source) == id && !s.is_private);
+            let (detected, wired, sessions_count, latest_sess) = if id == "orca_bot" {
+                let det = orca_bot_sessions_total > 0 || calls_7d > 0 || writes_7d > 0;
+                let latest = app.snapshot.sessions.iter().find(|s| {
+                    memory_core::is_orca_bot_project(&s.project, &s.project_path) && !s.is_private
+                });
+                (det, det, orca_bot_sessions_total, latest)
+            } else {
+                let st = app
+                    .snapshot
+                    .connect_agents
+                    .iter()
+                    .find(|a| normalize_agent_id(&a.agent) == id);
+                let det = st.map(|s| s.detected).unwrap_or(false);
+                let wir = det
+                    && st
+                        .map(|s| s.mcp_configured || s.hook_enabled || s.skill_installed)
+                        .unwrap_or(false);
+                let cnt = app
+                    .snapshot
+                    .sources
+                    .iter()
+                    .find(|s| normalize_agent_id(&s.source) == id)
+                    .map(|s| s.session_count)
+                    .unwrap_or(0);
+                let latest = app
+                    .snapshot
+                    .sessions
+                    .iter()
+                    .find(|s| normalize_agent_id(&s.source) == id && !s.is_private);
+                (det, wir, cnt, latest)
+            };
             let session_id = latest_sess
                 .map(|s| s.session_id.clone())
                 .unwrap_or_default();
@@ -2309,7 +2407,7 @@ fn build_flow_model(
         .map(|s| (s.source.as_str(), s.event_count.max(s.session_count).max(0) as f32))
         .filter(|(_, w)| *w > 0.0)
         .collect();
-    sorted_sources.sort_by(|a, b| b.1.total_cmp(&a.1));
+    sorted_sources.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
     let l2_slices: Vec<L2SourceSlice> = sorted_sources
         .into_iter()
         .take(5)
@@ -2408,6 +2506,7 @@ fn normalize_agent_id(agent: &str) -> &str {
         "claude" | "claude-code" | "claude_code" => "claude",
         "codex" | "codex-cli" | "codex_cli" => "codex",
         "antigravity" | "agy" | "orca" => "antigravity",
+        "orca_bot" | "orca-bot" | "orcabot" => "orca_bot",
         "opencode" | "open-code" | "open_code" => "opencode",
         "dsh" | "deepseek_harness" | "deepseek-harness" => "dsh",
         "zcode" => "zcode",
@@ -2442,6 +2541,7 @@ fn short_agent_terminal_label(agent: &str) -> String {
         "qwen_work" => t!("agent.qwen_work").into_owned(),
         "trae_cn" => "Trae".to_string(),
         "grok_bot" => "Grok".to_string(),
+        "orca_bot" => "Orca Bot".to_string(),
         "builtin" => t!("agent.builtin_ai_short").into_owned(),
         _ => "Agent".to_string(),
     }
@@ -3095,6 +3195,7 @@ fn paint_ambient_scene(
     let mut focus_agent = [0.0_f32; 5];
     let mut focus_orb = vec![0.0_f32; model.l1_orbs.len()];
     let mut archive_glow = [0.0_f32; L2_BAR_COUNT];
+    let mut read_l2_bar: Option<usize> = None;
     let mut emphasize_all_l2 = false;
     let mut sector_target: Option<(f32, u32)> = None;
 
@@ -3135,11 +3236,19 @@ fn paint_ambient_scene(
                 }
                 if sig.tier_idx >= 1 && sig.orb_idx < focus_orb.len() {
                     focus_orb[sig.orb_idx] = 0.90;
-                    if sig.is_write && sig.tier_idx == 2 {
-                        let bi = model.l1_orbs[sig.orb_idx]
+                }
+                if sig.tier_idx == 2 {
+                    let bi = if sig.orb_idx < model.l1_orbs.len() {
+                        model.l1_orbs[sig.orb_idx]
                             .l2_bar_idx
-                            .min(L2_BAR_COUNT - 1);
+                            .min(L2_BAR_COUNT - 1)
+                    } else {
+                        L2_BAR_COUNT / 2
+                    };
+                    if sig.is_write {
                         archive_glow[bi] = 0.90;
+                    } else {
+                        read_l2_bar = Some(bi);
                     }
                 }
             }
@@ -3252,13 +3361,12 @@ fn paint_ambient_scene(
 
     // Pre-pass: sample asynchronous real-data-weighted L2 -> L1 condensation slots & meniscus swells.
     let compact_flag = layout.coin_size < 72.0;
-    let data_seed = (model.l2_events as u64).wrapping_mul(31) ^ (model.l1_total as u64);
     let slots = sample_condensation_slots(
         &model.l1_orbs,
         &model.active_project,
         compact_flag,
         cycle_secs,
-        data_seed,
+        AMBIENT_CONDENSATION_SEED,
     );
     let mut launch_swell = [0.0_f32; L2_BAR_COUNT];
     for slot in &slots {
@@ -3272,6 +3380,15 @@ fn paint_ambient_scene(
             if bi + 1 < L2_BAR_COUNT {
                 launch_swell[bi + 1] = (launch_swell[bi + 1] + s * 0.22).min(1.0);
             }
+        }
+    }
+    if let Some(bi) = read_l2_bar {
+        launch_swell[bi] = launch_swell[bi].max(0.85);
+        if bi > 0 {
+            launch_swell[bi - 1] = launch_swell[bi - 1].max(0.32);
+        }
+        if bi + 1 < L2_BAR_COUNT {
+            launch_swell[bi + 1] = launch_swell[bi + 1].max(0.32);
         }
     }
 
@@ -3402,16 +3519,20 @@ fn paint_ambient_scene(
         } else {
             let orb_opt = if sig.tier_idx == 0 {
                 None
-            } else {
+            } else if !model.l1_orbs.is_empty() {
                 Some(sig.orb_idx)
+            } else {
+                None
             };
             paint_recall_aurora_beam(
                 window,
                 &g,
                 &orb_positions,
+                &l2_bars,
                 model,
                 sig.agent_idx,
                 orb_opt,
+                sig.tier_idx == 2,
                 prog,
                 t,
                 color,
@@ -4003,6 +4124,7 @@ fn paint_organic_droplet(
 }
 
 /// Independent or chained recall beam:
+/// - `from_l2 = true` → Phase 0 L2 bar → L1 droplet (or L0 hub if L1 empty), then L1 → L0 → Agent.
 /// - `orb_idx = Some, agent_idx = None` → pure L1 Droplet → L0 M Core liquid siphon.
 /// - `orb_idx = None, agent_idx = Some` → pure L0 M Core → Agent Dual-Helix Silk Aurora.
 /// - Both `Some` → Phase 1 siphon followed by Phase 2 Dual-Helix Silk Aurora.
@@ -4011,21 +4133,64 @@ fn paint_recall_aurora_beam(
     window: &mut Window,
     g: &StageGeom,
     orb_positions: &[(f32, f32)],
+    l2_bars: &[L2BarGeom],
     model: &FlowModel,
     agent_idx: Option<usize>,
     orb_idx: Option<usize>,
+    from_l2: bool,
     prog: f32,
     t: f32,
     color_hex: u32,
     dark: bool,
 ) {
     let col = Hsla::from(rgb(color_hex));
-    let has_orb = orb_idx.is_some();
+    let has_orb = orb_idx.is_some_and(|oi| oi < orb_positions.len());
     let has_agent = agent_idx.is_some();
 
+    // L2 -> L1 (or L0 hub when L1 pool is empty) ascending luminous pearl stream
+    if from_l2 && !l2_bars.is_empty() {
+        let p0_end = if has_orb { 0.38 } else { 0.52 };
+        if prog <= p0_end {
+            let p0 = (prog / p0_end).clamp(0.0, 1.0);
+            let bi = orb_idx
+                .and_then(|oi| model.l1_orbs.get(oi))
+                .map(|o| o.l2_bar_idx)
+                .unwrap_or(L2_BAR_COUNT / 2)
+                .min(l2_bars.len() - 1);
+            let bar = l2_bars[bi];
+            let start = (bar.cx, bar.top_y - 4.0);
+            let end = if let Some(oi) = orb_idx.filter(|&i| i < orb_positions.len()) {
+                orb_positions[oi]
+            } else {
+                (g.cx, g.hub_y + 24.0)
+            };
+            let fade = (p0 / 0.12).min(1.0) * ((1.0 - p0) / 0.16).min(1.0);
+            for k in 0..10 {
+                let u = (p0 - k as f32 * 0.036).max(0.0);
+                if u <= 0.001 {
+                    continue;
+                }
+                let x = start.0 + (end.0 - start.0) * u + (u * PI).sin() * 6.0;
+                let y = start.1 + (end.1 - start.1) * u;
+                paint_disc(
+                    window,
+                    x,
+                    y,
+                    (4.8 - k as f32 * 0.40).max(1.0),
+                    Hsla {
+                        a: (1.0 - k as f32 / 10.0) * 0.58 * fade,
+                        ..col
+                    },
+                );
+            }
+        }
+    }
+
     // L1 -> L0 silky liquid siphon pearls
-    if let Some(oi) = orb_idx {
-        let p1_opt = if !has_agent {
+    if let Some(oi) = orb_idx.filter(|&i| i < orb_positions.len()) {
+        let p1_opt = if from_l2 {
+            (0.26..=0.64).contains(&prog).then_some(((prog - 0.26) / 0.38).clamp(0.0, 1.0))
+        } else if !has_agent {
             Some(prog.clamp(0.0, 1.0))
         } else if prog < 0.52 {
             Some((prog / 0.48).clamp(0.0, 1.0))
@@ -4033,7 +4198,7 @@ fn paint_recall_aurora_beam(
             None
         };
         if let Some(p1) = p1_opt {
-            let targets: Vec<usize> = if has_agent {
+            let targets: Vec<usize> = if has_agent && !from_l2 {
                 vec![oi, (oi + 3) % model.l1_orbs.len().max(1)]
             } else {
                 vec![oi]
@@ -4050,7 +4215,7 @@ fn paint_recall_aurora_beam(
                 let bend = if start.0 < g.cx { -24.0 } else { 24.0 };
                 let end = (g.cx, g.hub_y + 24.0);
                 let local_t = (p1 - n as f32 * 0.08).clamp(0.0, 1.0);
-                let fade = if !has_agent {
+                let fade = if !has_agent || from_l2 {
                     (local_t / 0.12).min(1.0) * ((1.0 - local_t) / 0.15).min(1.0)
                 } else {
                     1.0
@@ -4079,7 +4244,10 @@ fn paint_recall_aurora_beam(
 
     // L0 -> Agent Dual-Helix Silk Aurora plume landing at the concentric docking cradle
     if let Some(ai) = agent_idx {
-        let p2_raw_opt = if !has_orb {
+        let p2_raw_opt = if from_l2 {
+            let start_p2 = if has_orb { 0.50 } else { 0.42 };
+            (prog >= start_p2).then_some(((prog - start_p2) / (1.0 - start_p2)).clamp(0.0, 1.0))
+        } else if !has_orb {
             Some(prog.clamp(0.0, 1.0))
         } else if prog >= 0.34 {
             Some(((prog - 0.34) / 0.66).clamp(0.0, 1.0))
@@ -4181,6 +4349,31 @@ fn paint_archive_gravity_drop(
 ) {
     let col = Hsla::from(rgb(color_hex));
     if l1_orbs.is_empty() || orb_positions.is_empty() || l2_bars.is_empty() {
+        if let Some(ai) = agent_idx {
+            let ag_pt = g.agent_pos(ai, 0.8);
+            let start = (ag_pt.0, ag_pt.1 + g.layout.medallion_size * 0.5 + 4.0);
+            let end = (g.cx, g.hub_y - g.layout.coin_size * 0.34);
+            let bend = if ag_pt.0 < g.cx { 18.0 } else { -18.0 };
+            let p = ease_in_out_cubic(prog.clamp(0.0, 1.0));
+            for k in (1..=5).rev() {
+                let u = (p - k as f32 * 0.032).max(0.0);
+                let tx = start.0 + (end.0 - start.0) * u + (u * PI).sin() * bend;
+                let ty = start.1 + (end.1 - start.1) * u;
+                paint_disc(
+                    window,
+                    tx,
+                    ty,
+                    (3.4 - k as f32 * 0.45).max(1.0),
+                    Hsla {
+                        a: (1.0 - k as f32 / 6.0) * 0.48,
+                        ..col
+                    },
+                );
+            }
+            let hx = start.0 + (end.0 - start.0) * p + (p * PI).sin() * bend;
+            let hy = start.1 + (end.1 - start.1) * p;
+            fill_ellipse(window, hx, hy, 3.6, 5.2, Hsla { a: 0.94, ..col });
+        }
         return;
     }
     let oi = orb_idx.unwrap_or(0).min(orb_positions.len().saturating_sub(1));
@@ -4297,13 +4490,28 @@ fn paint_core_and_burst_scene(
                 b.color,
             );
         } else {
+            let l2_bars = if b.from_l2 {
+                compute_l2_bars(
+                    &g,
+                    model,
+                    t,
+                    animate_live,
+                    dark,
+                    &[0.0; L2_BAR_COUNT],
+                    &[0.0; L2_BAR_COUNT],
+                )
+            } else {
+                Vec::new()
+            };
             paint_recall_aurora_beam(
                 window,
                 &g,
                 &orb_positions,
+                &l2_bars,
                 model,
                 b.agent_idx,
                 b.orb_idx,
+                b.from_l2,
                 b.progress,
                 b.progress,
                 b.color,
@@ -5073,7 +5281,8 @@ mod tests {
         format_compact_count, format_int_commas, hub_ripple_progress, is_event_live,
         l2_bar_height, l2_traveling_crest, normalize_agent_id, project_3d,
         resolve_signal_orb_idx, sample_condensation_slots, ActiveCondensationSlot, FlowModel,
-        StageGeom, StageLayout, CANVAS_H, L2_BAR_COUNT, LIVE_SIGNAL_WINDOW_SECS, TOP_AGENTS,
+        StageGeom, StageLayout, AMBIENT_CONDENSATION_SEED, CANVAS_H, L2_BAR_COUNT,
+        LIVE_SIGNAL_WINDOW_SECS, TOP_AGENTS,
     };
     use gpui_kit::{point, px, size, Bounds};
     use memory_core::{CacheEventRecord, MemoryRecord, NativeMemoryRecord};
@@ -5446,6 +5655,32 @@ mod tests {
         );
         assert!(
             d_end[0].swell_r < 0.02 && d_end[0].wobble_env < 0.02 && d_end[0].bottom_pull == 0.0
+        );
+    }
+
+    #[test]
+    fn ambient_condensation_seed_is_independent_of_event_totals() {
+        let recs: Vec<MemoryRecord> = (0..6)
+            .map(|i| mk_mem(&i.to_string(), "decision", "proj-a", &format!("2026-12-27T1{i}:00:00Z")))
+            .collect();
+        let refs: Vec<&MemoryRecord> = recs.iter().collect();
+        let (orbs, _) = build_l1_orbs(&refs, &[], false, true, &TOP_AGENTS);
+        let s1 = sample_condensation_slots(&orbs, "proj-a", false, 3.25, AMBIENT_CONDENSATION_SEED);
+        let s2 = sample_condensation_slots(&orbs, "proj-a", false, 3.25, AMBIENT_CONDENSATION_SEED);
+        assert_eq!(s1.len(), s2.len());
+        for (a, b) in s1.iter().zip(s2.iter()) {
+            assert_eq!(a.orb_idx, b.orb_idx);
+            assert_eq!(a.src_bar_idx, b.src_bar_idx);
+            assert!((a.u - b.u).abs() < 1e-6);
+        }
+        // Volatile seeds derived from changing event counts alter launch bars mid-cycle.
+        let volatile_a = sample_condensation_slots(&orbs, "proj-a", false, 3.25, 100 * 31 ^ 6);
+        let volatile_b = sample_condensation_slots(&orbs, "proj-a", false, 3.25, 101 * 31 ^ 6);
+        assert!(
+            volatile_a
+                .iter()
+                .zip(volatile_b.iter())
+                .any(|(a, b)| a.orb_idx != b.orb_idx || a.src_bar_idx != b.src_bar_idx)
         );
     }
 

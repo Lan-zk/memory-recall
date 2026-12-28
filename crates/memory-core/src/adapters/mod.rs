@@ -188,6 +188,36 @@ impl AdapterRoots {
     pub fn default_local() -> Self {
         let home = crate::config::resolve_user_home_dir().unwrap_or_else(|| PathBuf::from("."));
         let codex_home = resolve_codex_home(&home);
+        let antigravity_sessions_dir = default_antigravity_sessions_dir(&home);
+        let mut antigravity_extra_dirs = vec![
+            home.join(".gemini/antigravity/brain"),
+            home.join(".gemini/antigravity-cli/brain"),
+            home.join(".gemini/antigravity-ide/brain"),
+        ];
+        let mut push_agy_extra = |cand: PathBuf| {
+            if cand != antigravity_sessions_dir && !antigravity_extra_dirs.contains(&cand) {
+                antigravity_extra_dirs.push(cand);
+            }
+        };
+        if cfg!(target_os = "windows") {
+            if let Some(local_dir) = dirs::data_local_dir() {
+                push_agy_extra(local_dir.join("orca/agy-sessions"));
+            }
+        }
+        if let Some(orca_data) = std::env::var_os("ORCA_USER_DATA_PATH") {
+            let s = orca_data.to_string_lossy();
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                push_agy_extra(PathBuf::from(trimmed).join("agy-sessions"));
+            }
+        }
+        if let Some(agy_app_dir) = std::env::var_os("ANTIGRAVITY_APP_DATA_DIR") {
+            let s = agy_app_dir.to_string_lossy();
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                push_agy_extra(PathBuf::from(trimmed).join("brain"));
+            }
+        }
         Self {
             claude_projects_dir: home.join(".claude/projects"),
             codex_sessions_dir: codex_home.join("sessions"),
@@ -195,12 +225,8 @@ impl AdapterRoots {
             dsh_sessions_dir: home.join(".dsh/sessions"),
             opencode_db_path: default_opencode_db_path(&home),
             opencode_storage_dir: home.join(".local/share/opencode/storage"),
-            antigravity_sessions_dir: default_antigravity_sessions_dir(&home),
-            antigravity_extra_dirs: vec![
-                home.join(".gemini/antigravity/brain"),
-                home.join(".gemini/antigravity-cli/brain"),
-                home.join(".gemini/antigravity-ide/brain"),
-            ],
+            antigravity_sessions_dir,
+            antigravity_extra_dirs,
             zcode_db_path: home.join(".zcode/cli/db/db.sqlite"),
             zcode_sessions_dir: home.join(".zcode/sessions"),
             cursor_workspace_storage_dir: default_cursor_workspace_storage_dir(&home),

@@ -372,15 +372,31 @@ fn render_overview_sources_section(
 
     let wired: Vec<_> = sources.iter().copied().filter(|s| s.2).collect();
     let unwired: Vec<_> = sources.iter().copied().filter(|s| !s.2).collect();
+    let orca_bot_sessions: i64 = app
+        .snapshot
+        .projects
+        .iter()
+        .filter(|p| memory_core::is_orca_bot_project(&p.project, &p.project_path))
+        .map(|p| p.session_count)
+        .sum();
+    let orca_bot_calls: i64 = app
+        .snapshot
+        .cache_telemetry
+        .by_agent
+        .iter()
+        .find(|u| u.agent == "orca_bot")
+        .map(|u| u.calls_7d)
+        .unwrap_or(0);
 
     let mut container = v_flex().gap(px(SPACE_SECTION));
 
-    if !wired.is_empty() {
+    if !wired.is_empty() || orca_bot_sessions > 0 || orca_bot_calls > 0 {
+        let wired_total = wired.len() + usize::from(orca_bot_sessions > 0 || orca_bot_calls > 0);
         let mut group = v_flex()
             .gap(px(SPACE_1))
             .child(section_label(
                 t!("nav.wired_in").into_owned(),
-                wired.len().to_string(),
+                wired_total.to_string(),
                 false,
             ));
         for (src_id, sess_cnt, _, _, _) in wired {
@@ -395,6 +411,28 @@ fn render_overview_sources_section(
                 Some(quiet_count(sess_cnt.to_string(), sess_cnt == 0)),
                 cx.listener(move |this, _, _, cx| {
                     this.open_agent_conversations(sid.clone(), None, cx);
+                }),
+            ));
+        }
+        if orca_bot_sessions > 0 || orca_bot_calls > 0 {
+            group = group.child(sub_nav_row(
+                "sb-ov-wired-orca_bot",
+                false,
+                false,
+                status_dot(agent_dot_color("orca_bot")).into_any_element(),
+                agent_short_name("orca_bot"),
+                false,
+                Some(quiet_count(
+                    orca_bot_sessions.to_string(),
+                    orca_bot_sessions == 0,
+                )),
+                cx.listener(|this, _, _, cx| {
+                    this.conv_source_filter = None;
+                    this.conv_project_filter =
+                        Some(memory_core::ORCA_BOTS_GROUP_FILTER.to_string());
+                    this.sidebar_orca_bots_open = true;
+                    this.set_view(ActiveView::Conversations);
+                    this.reload_snapshot(cx);
                 }),
             ));
         }
@@ -539,6 +577,7 @@ fn render_cache_projects_section(
         all_merged
             .iter()
             .filter(|p| !is_hidden_project(&p.project, &app.snapshot.config))
+            .filter(|p| !memory_core::is_orca_bot_project(&p.project, &p.project_path))
             .filter(|p| {
                 p.project.to_lowercase().contains(&query)
                     || p.project_path.to_lowercase().contains(&query)
@@ -546,10 +585,15 @@ fn render_cache_projects_section(
             .take(12)
             .collect()
     } else {
-        let mut list: Vec<&memory_core::ProjectSummary> =
-            curated_pool.iter().copied().take(10).collect();
+        let mut list: Vec<&memory_core::ProjectSummary> = curated_pool
+            .iter()
+            .copied()
+            .filter(|p| !memory_core::is_orca_bot_project(&p.project, &p.project_path))
+            .take(10)
+            .collect();
         if app.cache_scope == CacheScope::SingleProject
             && !app.active_project.is_empty()
+            && !memory_core::is_orca_bot_project(&app.active_project, "")
             && !list.iter().any(|p| p.project == app.active_project)
         {
             if let Some(extra) = all_merged.iter().find(|p| p.project == app.active_project) {
@@ -559,7 +603,24 @@ fn render_cache_projects_section(
         list
     };
 
-    if visible_projects.is_empty() {
+    let orca_bots: Vec<&memory_core::ProjectSummary> = all_merged
+        .iter()
+        .filter(|p| !is_hidden_project(&p.project, &app.snapshot.config))
+        .filter(|p| memory_core::is_orca_bot_project(&p.project, &p.project_path))
+        .filter(|p| {
+            if query.is_empty() {
+                return true;
+            }
+            let label = crate::state::display_project_label(&p.project, &app.snapshot.orca_bot_names)
+                .to_lowercase();
+            label.contains(&query)
+                || p.project.to_lowercase().contains(&query)
+                || p.project_path.to_lowercase().contains(&query)
+                || "orca".contains(&query)
+        })
+        .collect();
+
+    if visible_projects.is_empty() && orca_bots.is_empty() {
         body = body.child(
             div()
                 .px(px(SPACE_2))
@@ -636,6 +697,81 @@ fn render_cache_projects_section(
                     this.open_project(pid_click.clone(), ProjectTab::Context, cx);
                 }),
             ));
+        }
+
+        if !orca_bots.is_empty() {
+            let bots_open = app.sidebar_orca_bots_open || !query.is_empty();
+            let bot_active = app.cache_scope == CacheScope::SingleProject
+                && orca_bots.iter().any(|b| b.project == app.active_project);
+            body = body.child(sub_nav_row(
+                "sb-cache-orca-bots-group",
+                bot_active && !bots_open,
+                false,
+                h_flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .flex_shrink_0()
+                    .child(
+                        Icon::new(if bots_open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .xsmall()
+                        .text_color(rgb(pal().ink_muted)),
+                    )
+                    .child(status_dot(agent_dot_color("orca_bot")))
+                    .into_any_element(),
+                t!("nav.orca_bots").into_owned(),
+                false,
+                Some(quiet_count(orca_bots.len().to_string(), false)),
+                cx.listener(|this, _, _, cx| {
+                    this.sidebar_orca_bots_open = !this.sidebar_orca_bots_open;
+                    cx.notify();
+                }),
+            ));
+            if bots_open {
+                for bot in orca_bots {
+                    let pid = bot.project.clone();
+                    let pid_click = pid.clone();
+                    let label = crate::state::display_project_label(
+                        &bot.project,
+                        &app.snapshot.orca_bot_names,
+                    );
+                    let active = app.cache_scope == CacheScope::SingleProject
+                        && app.active_project == bot.project;
+                    let (has_l0, l1_count) = tier_stats
+                        .get(bot.project.as_str())
+                        .copied()
+                        .unwrap_or((false, 0));
+                    let badge = if has_l0 {
+                        tier_badge("L0".to_string(), true)
+                    } else if l1_count > 0 {
+                        tier_badge(format!("L1·{l1_count}"), false)
+                    } else {
+                        quiet_count(bot.session_count.to_string(), bot.session_count == 0)
+                    };
+                    body = body.child(
+                        div().pl(px(14.)).child(sub_nav_row(
+                            SharedString::from(format!("sb-proj-bot-{pid}")),
+                            active,
+                            false,
+                            status_dot(if active || has_l0 {
+                                agent_dot_color("orca_bot")
+                            } else {
+                                pal().dot_idle
+                            })
+                            .into_any_element(),
+                            label,
+                            true,
+                            Some(badge),
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_project(pid_click.clone(), ProjectTab::Context, cx);
+                            }),
+                        )),
+                    );
+                }
+            }
         }
     }
 
@@ -861,17 +997,29 @@ fn render_conv_filters_section(
 
     let mut projects_section = v_flex().gap(px(SPACE_1)).child(projects_header);
     if projects_open {
-        let mut visible_projects: Vec<&memory_core::ProjectSummary> =
-            curated_pool.iter().copied().take(8).collect();
+        let mut visible_projects: Vec<&memory_core::ProjectSummary> = curated_pool
+            .iter()
+            .copied()
+            .filter(|p| !memory_core::is_orca_bot_project(&p.project, &p.project_path))
+            .take(8)
+            .collect();
         if let Some(ref pf) = app.conv_project_filter {
-            if !visible_projects.iter().any(|p| p.project == *pf) {
+            if pf != memory_core::ORCA_BOTS_GROUP_FILTER
+                && !memory_core::is_orca_bot_project(pf, "")
+                && !visible_projects.iter().any(|p| p.project == *pf)
+            {
                 if let Some(extra) = all_merged.iter().find(|p| p.project == *pf) {
                     visible_projects.push(extra);
                 }
             }
         }
+        let orca_bots: Vec<&memory_core::ProjectSummary> = all_merged
+            .iter()
+            .filter(|p| !is_hidden_project(&p.project, &app.snapshot.config))
+            .filter(|p| memory_core::is_orca_bot_project(&p.project, &p.project_path))
+            .collect();
 
-        if visible_projects.is_empty() {
+        if visible_projects.is_empty() && orca_bots.is_empty() {
             projects_section = projects_section.child(
                 div()
                     .px(px(SPACE_2))
@@ -920,6 +1068,100 @@ fn render_conv_filters_section(
                         this.toggle_conv_project_filter(pid_click.clone(), cx);
                     }),
                 ));
+            }
+
+            if !orca_bots.is_empty() {
+                let total_bot_sessions: i64 = orca_bots.iter().map(|b| b.session_count).sum();
+                let group_active = app.conv_project_filter.as_deref()
+                    == Some(memory_core::ORCA_BOTS_GROUP_FILTER);
+                let bots_open = app.sidebar_orca_bots_open
+                    || group_active
+                    || app
+                        .conv_project_filter
+                        .as_deref()
+                        .is_some_and(|pf| memory_core::is_orca_bot_project(pf, ""));
+                let chev_btn = div()
+                    .id("sb-conv-orca-bots-toggle")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.sidebar_orca_bots_open = !this.sidebar_orca_bots_open;
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::new(if bots_open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .xsmall()
+                        .text_color(rgb(pal().ink_muted)),
+                    );
+                projects_section = projects_section.child(sub_nav_row(
+                    "sb-conv-orca-bots-group",
+                    group_active,
+                    false,
+                    h_flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .flex_shrink_0()
+                        .child(chev_btn)
+                        .child(status_dot(agent_dot_color("orca_bot")))
+                        .into_any_element(),
+                    t!("nav.orca_bots").into_owned(),
+                    false,
+                    Some(quiet_count(
+                        total_bot_sessions.to_string(),
+                        total_bot_sessions == 0,
+                    )),
+                    cx.listener(|this, _, _, cx| {
+                        this.sidebar_orca_bots_open = true;
+                        this.toggle_conv_project_filter(
+                            memory_core::ORCA_BOTS_GROUP_FILTER.to_string(),
+                            cx,
+                        );
+                    }),
+                ));
+                if bots_open {
+                    for bot in orca_bots {
+                        let pid = bot.project.clone();
+                        let pid_click = pid.clone();
+                        let label = crate::state::display_project_label(
+                            &bot.project,
+                            &app.snapshot.orca_bot_names,
+                        );
+                        let has_active_sess =
+                            app.snapshot.active_session_projects.contains(&bot.project);
+                        let active = app.conv_project_filter.as_deref() == Some(bot.project.as_str());
+                        let leading = if has_active_sess {
+                            status_dot(pal().ok_dot).into_any_element()
+                        } else {
+                            status_dot(if active {
+                                agent_dot_color("orca_bot")
+                            } else {
+                                pal().dot_idle
+                            })
+                            .into_any_element()
+                        };
+                        projects_section = projects_section.child(
+                            div().pl(px(14.)).child(sub_nav_row(
+                                SharedString::from(format!("sb-conv-bot-{pid}")),
+                                active,
+                                false,
+                                leading,
+                                label,
+                                true,
+                                Some(quiet_count(
+                                    bot.session_count.to_string(),
+                                    bot.session_count == 0,
+                                )),
+                                cx.listener(move |this, _, _, cx| {
+                                    this.toggle_conv_project_filter(pid_click.clone(), cx);
+                                }),
+                            )),
+                        );
+                    }
+                }
             }
         }
 

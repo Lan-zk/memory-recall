@@ -337,8 +337,13 @@ pub fn list_memories(
         sql.push_str(&format!(" AND scope = ?{}", params_vec.len()));
     }
     if let Some(p) = project {
-        params_vec.push(rusqlite::types::Value::Text(p.trim().to_string()));
-        sql.push_str(&format!(" AND project = ?{}", params_vec.len()));
+        let trimmed = p.trim();
+        if trimmed == crate::text::ORCA_BOTS_GROUP_FILTER {
+            sql.push_str(" AND project LIKE 'orca/%'");
+        } else {
+            params_vec.push(rusqlite::types::Value::Text(trimmed.to_string()));
+            sql.push_str(&format!(" AND project = ?{}", params_vec.len()));
+        }
     }
     if let Some(t) = tier.map(str::trim).filter(|s| !s.is_empty()) {
         params_vec.push(rusqlite::types::Value::Text(normalize_tier(t)));
@@ -387,12 +392,23 @@ pub fn write_l0(db: &MemoryDb, project: &str, body: &str, source_agent: Option<&
 /// Aggregate project context within a hard token budget: project L0 brief (capped at
 /// 45% of budget, min 120 tok), active handoff (capped at 35% of budget), global preferences
 /// that fit remaining budget, and hot (`auto_load == true`) L1 cards filling remaining budget.
-/// Cold (`auto_load == false`) and budget-exceeded L1 cards are excluded and counted in
-/// `truncated_cards`.
+/// Cold (`auto_load == false`) and budget-exceeded L1 cards are excluded and reported separately
+/// in `cold_cards_count`, `budget_truncated_cards`, `cold_card_titles`, and `truncated_cards`.
 pub fn get_project_context(
     db: &MemoryDb,
     project: &str,
     budget_tokens: usize,
+) -> Result<ProjectContext> {
+    get_project_context_with_options(db, project, budget_tokens, false)
+}
+
+/// Variant of [`get_project_context`] allowing callers to opt into loading cold (`auto_load == false`)
+/// L1 cards after hot cards within `budget_tokens`.
+pub fn get_project_context_with_options(
+    db: &MemoryDb,
+    project: &str,
+    budget_tokens: usize,
+    include_cold: bool,
 ) -> Result<ProjectContext> {
     let budget = budget_tokens.max(200);
     let global_preferences = list_memories(db, Some("global"), None, None, Some("active"))?;
@@ -472,13 +488,23 @@ pub fn get_project_context(
         }
     }
 
-    // 4. Hot L1 cards only (`auto_load == true`); cold cards stay out of opening context.
+    // 4. Hot L1 cards first (`auto_load == true`); cold cards stay out unless `include_cold == true`.
     let all_l1 = list_memories(db, Some("project"), Some(project), Some("l1"), Some("active"))?;
     let mut l1_cards = Vec::new();
-    let mut truncated_cards = 0usize;
+    let mut cold_cards_count = 0usize;
+    let mut budget_truncated_cards = 0usize;
+    let mut cold_card_titles = Vec::new();
     for card in all_l1 {
-        if !card.auto_load {
-            truncated_cards += 1;
+        if !card.auto_load && !include_cold {
+            cold_cards_count += 1;
+            if cold_card_titles.len() < 30 {
+                cold_card_titles.push(crate::models::ColdCardIndexItem {
+                    id: card.id,
+                    kind: card.kind,
+                    title: card.title,
+                    token_estimate: card.token_estimate,
+                });
+            }
             continue;
         }
         let tok = card.token_estimate.max(1) as usize;
@@ -486,9 +512,17 @@ pub fn get_project_context(
             total_tokens += tok;
             l1_cards.push(card);
         } else {
-            truncated_cards += 1;
+            budget_truncated_cards += 1;
         }
     }
+    let truncated_cards = cold_cards_count + budget_truncated_cards;
+    let hint = if cold_cards_count > 0 {
+        Some(format!(
+            "{cold_cards_count} active L1 card(s) have auto_load=false and were omitted from opening context. Use `memory_l1_read` / `mrecall memory l1-read` / `mrecall context --include-cold`, or pass `--auto-load` when writing essential cards."
+        ))
+    } else {
+        None
+    };
 
     let (pending_count, conflict_count): (i64, i64) = db.conn().query_row(
         "SELECT
@@ -510,7 +544,153 @@ pub fn get_project_context(
         budget_tokens: budget,
         total_tokens,
         truncated_cards,
+        cold_cards_count,
+        budget_truncated_cards,
+        cold_card_titles,
+        hint,
     })
+}
+
+/// Search active curated L0/L1 memory cards across title, summary, and body (weighted
+/// CJK-bigram + English token scoring with exact-phrase boost).
+pub fn search_memories(
+    db: &MemoryDb,
+    query: &str,
+    project: Option<&str>,
+    scope: Option<&str>,
+    tier: Option<&str>,
+    limit: usize,
+) -> Result<Vec<MemoryRecord>> {
+    let q_trimmed = query.trim();
+    if q_trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let q_lower = q_trimmed.to_ascii_lowercase();
+    let mut query_tokens: HashSet<String> = HashSet::new();
+    for tok in q_trimmed.split_whitespace() {
+        let low = tok.to_lowercase();
+        if !low.is_empty() {
+            query_tokens.insert(low);
+        }
+    }
+    for tok in tokenize_for_fts(q_trimmed).split_whitespace() {
+        let low = tok.to_lowercase();
+        if !low.is_empty() {
+            query_tokens.insert(low);
+        }
+    }
+
+    let cards = list_memories(db, scope, project, tier, Some("active"))?;
+    let mut scored: Vec<(i32, MemoryRecord)> = Vec::new();
+    for card in cards {
+        let title_low = card.title.to_lowercase();
+        let summary_low = card.summary.to_lowercase();
+        let body_low = card.body.to_lowercase();
+
+        let mut score = 0i32;
+        if title_low.contains(&q_lower) {
+            score += 10;
+        }
+        if summary_low.contains(&q_lower) {
+            score += 6;
+        }
+        if body_low.contains(&q_lower) {
+            score += 4;
+        }
+        for tok in &query_tokens {
+            if title_low.contains(tok) {
+                score += 4;
+            }
+            if summary_low.contains(tok) {
+                score += 2;
+            }
+            if body_low.contains(tok) {
+                score += 1;
+            }
+        }
+        if score > 0 {
+            scored.push((score, card));
+        }
+    }
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.updated_at.cmp(&a.1.updated_at)));
+    scored.truncate(limit.clamp(1, 200));
+    Ok(scored.into_iter().map(|(_, c)| c).collect())
+}
+
+/// Find active memory cards with overlapping titles in the same `(scope, project, tier)`.
+pub fn find_similar_memories(
+    db: &MemoryDb,
+    scope: &str,
+    project: &str,
+    tier: &str,
+    title: &str,
+    exclude_id: Option<&str>,
+    limit: usize,
+) -> Result<Vec<crate::models::SimilarMemoryHint>> {
+    let norm_scope = normalize_scope(scope);
+    let norm_tier = normalize_tier(tier);
+    let proj_opt = if norm_scope == "global" {
+        Some("")
+    } else {
+        Some(project.trim())
+    };
+    let existing = list_memories(
+        db,
+        Some(&norm_scope),
+        proj_opt,
+        Some(&norm_tier),
+        Some("active"),
+    )?;
+    let mut hints = Vec::new();
+    for card in existing {
+        if exclude_id.is_some_and(|ex| ex == card.id) {
+            continue;
+        }
+        let score = title_overlap_score(title, &card.title);
+        if score >= 0.45 {
+            hints.push(crate::models::SimilarMemoryHint {
+                id: card.id,
+                kind: card.kind,
+                title: card.title,
+                score,
+            });
+        }
+    }
+    hints.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    hints.truncate(limit.clamp(1, 20));
+    Ok(hints)
+}
+
+/// Archive active L1 memory cards that match [`crate::distill::is_candidate_noise`].
+/// Never touches L0 briefs. When `dry_run == true`, only returns matched cards.
+pub fn prune_noise_memories(
+    db: &MemoryDb,
+    project: Option<&str>,
+    dry_run: bool,
+) -> Result<Vec<MemoryRecord>> {
+    let cards = list_memories(db, Some("project"), project, Some("l1"), Some("active"))?;
+    let matched: Vec<MemoryRecord> = cards
+        .into_iter()
+        .filter(|c| {
+            crate::distill::is_candidate_noise(&c.title)
+                || crate::distill::is_candidate_noise(&c.body)
+        })
+        .collect();
+    if !dry_run && !matched.is_empty() {
+        let (now, _) = now_iso_and_epoch();
+        for card in &matched {
+            db.conn().execute(
+                "UPDATE memories SET status = 'archived', invalidated_at = ?2, updated_at = ?2 WHERE id = ?1",
+                params![card.id, now],
+            )?;
+        }
+    }
+    Ok(matched)
 }
 
 fn truncate_with_predicate(text: &str, fits: impl Fn(&str) -> bool) -> String {

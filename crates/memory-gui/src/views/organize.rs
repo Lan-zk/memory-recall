@@ -722,7 +722,6 @@ fn render_config_body(
     }
 
     let proj_native_cnt = app.snapshot.project_native_memories.len();
-    let global_native_cnt = app.snapshot.global_native_memories.len();
 
     let scope_well = tonal_well()
         .bg(rgb(pal().bg_soft))
@@ -775,12 +774,7 @@ fn render_config_body(
                     Checkbox::new("org-chk-native")
                         .checked(req.include_native_memories)
                         .label(
-                            t!(
-                                "organize.include_native",
-                                proj = proj_native_cnt,
-                                global = global_native_cnt
-                            )
-                            .into_owned(),
+                            t!("organize.include_native", proj = proj_native_cnt).into_owned(),
                         )
                         .on_change(cx.listener(|this, v: &bool, _, cx| {
                             this.set_organize_flag("native", *v, cx);
@@ -856,7 +850,7 @@ fn render_config_body(
         } else {
             pal().indigo
         };
-        let total_native = prev.native_memory_count + prev.global_native_memory_count;
+        let total_native = prev.native_memory_count;
 
         let mut card = tonal_well()
             .bg(rgb(if prev.will_truncate {
@@ -1058,7 +1052,7 @@ fn render_config_footer(
     let has_content = app
         .organize_preview
         .as_ref()
-        .map(|p| p.event_count > 0 || p.native_memory_count > 0 || p.global_native_memory_count > 0)
+        .map(|p| p.event_count > 0 || p.native_memory_count > 0)
         .unwrap_or(true);
     let can_run = selected_avail && has_content && !app.active_project.is_empty();
 

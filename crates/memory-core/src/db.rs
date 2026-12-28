@@ -16,8 +16,15 @@ use crate::models::{
     ProjectSummary, RegisteredSourceRecord, SearchHit, SearchQuery, SessionDetail, SessionFilter,
     SessionRecord, SourceKind, SourceStats, TierHitStats, WatermarkRecord,
 };
-use crate::text::{canonical_project_from_path, now_iso_and_epoch, snippet_around, truncate_chars};
+use crate::text::{
+    canonical_project_from_path, now_iso_and_epoch, snippet_around, truncate_chars,
+    ORCA_BOTS_GROUP_FILTER,
+};
 use crate::tokenizer::{build_fts_query, tokenize_for_fts};
+
+/// Lightweight sibling marker file touched after live-visible DB writes so OS file watchers
+/// (especially Windows `ReadDirectoryChangesW` where SQLite WAL mmap writes can lag) wake immediately.
+pub const LIVE_SIGNAL_FILE_NAME: &str = ".live-signal";
 
 pub struct MemoryDb {
     conn: Connection,
@@ -59,6 +66,20 @@ impl MemoryDb {
 
     pub fn conn(&self) -> &Connection {
         &self.conn
+    }
+
+    fn touch_live_signal(&self, token: i64) {
+        let Some(parent) = self.path.as_deref().and_then(|p| p.parent()) else {
+            return;
+        };
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let _ = std::fs::write(
+            parent.join(LIVE_SIGNAL_FILE_NAME),
+            format!("{token}:{nanos}").as_bytes(),
+        );
     }
 
     fn init_pragmas_and_schema(&self) -> Result<()> {
@@ -516,6 +537,9 @@ impl MemoryDb {
         }
 
         tx.commit()?;
+        if inserted > 0 {
+            self.touch_live_signal(inserted as i64);
+        }
         Ok((inserted, ignored))
     }
 
@@ -745,8 +769,14 @@ impl MemoryDb {
             sql.push_str(&format!(" AND e.source = ?{}", param_values.len()));
         }
         if let Some(ref proj) = q.project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            param_values.push(rusqlite::types::Value::Text((*proj).to_string()));
-            sql.push_str(&format!(" AND e.project = ?{}", param_values.len()));
+            if *proj == ORCA_BOTS_GROUP_FILTER {
+                sql.push_str(
+                    " AND (e.project LIKE 'orca/%' OR LOWER(REPLACE(e.project_path, '\\', '/')) LIKE '%/.orca/bots/%')",
+                );
+            } else {
+                param_values.push(rusqlite::types::Value::Text((*proj).to_string()));
+                sql.push_str(&format!(" AND e.project = ?{}", param_values.len()));
+            }
         }
         if let Some(ref role) = q.role.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             param_values.push(rusqlite::types::Value::Text(role.to_ascii_lowercase()));
@@ -840,8 +870,14 @@ impl MemoryDb {
             sql.push_str(&format!(" AND source = ?{}", param_values.len()));
         }
         if let Some(ref proj) = filter.project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            param_values.push(rusqlite::types::Value::Text((*proj).to_string()));
-            sql.push_str(&format!(" AND project = ?{}", param_values.len()));
+            if *proj == ORCA_BOTS_GROUP_FILTER {
+                sql.push_str(
+                    " AND (project LIKE 'orca/%' OR LOWER(REPLACE(project_path, '\\', '/')) LIKE '%/.orca/bots/%')",
+                );
+            } else {
+                param_values.push(rusqlite::types::Value::Text((*proj).to_string()));
+                sql.push_str(&format!(" AND project = ?{}", param_values.len()));
+            }
         }
         if let Some(since) = filter.since_epoch {
             param_values.push(rusqlite::types::Value::Integer(since));
@@ -1697,7 +1733,9 @@ impl MemoryDb {
                 created_epoch,
             ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let row_id = self.conn.last_insert_rowid();
+        self.touch_live_signal(row_id);
+        Ok(row_id)
     }
 
     pub fn latest_cache_event_id(&self) -> Result<i64> {
@@ -1712,6 +1750,34 @@ impl MemoryDb {
             .conn
             .query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |r| r.get(0))?;
         Ok(id)
+    }
+
+    /// Resolve a candidate project key case-insensitively against stored projects
+    /// (`sessions` -> project `memories` -> project `native_memories`).
+    pub fn resolve_known_project_key(&self, candidate: &str) -> Result<Option<String>> {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        self.conn
+            .query_row(
+                "SELECT project FROM (
+                    SELECT project, 0 AS prio FROM sessions
+                    WHERE TRIM(project) != '' AND LOWER(project) = LOWER(?1)
+                    UNION ALL
+                    SELECT project, 1 AS prio FROM memories
+                    WHERE scope = 'project' AND TRIM(project) != '' AND LOWER(project) = LOWER(?1)
+                    UNION ALL
+                    SELECT project, 2 AS prio FROM native_memories
+                    WHERE scope = 'project' AND TRIM(project) != '' AND LOWER(project) = LOWER(?1)
+                 )
+                 ORDER BY prio ASC
+                 LIMIT 1",
+                params![trimmed],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(Into::into)
     }
 
     pub fn latest_session_for_project(&self, project: &str) -> Result<Option<(String, String)>> {

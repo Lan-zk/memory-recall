@@ -803,6 +803,7 @@ pub fn agent_short_name(agent: &str) -> String {
         "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => t!("agent.qwen_work").into_owned(),
         "trae_cn" | "trae-cn" | "trae" | "traecn" => "Trae CN".to_string(),
         "grok_bot" | "grok-bot" | "grokbot" => "Grok Bot".to_string(),
+        "orca_bot" | "orca-bot" | "orcabot" => "Orca Bot".to_string(),
         s if s == "builtin" || s.starts_with("builtin:") => t!("agent.builtin_ai").into_owned(),
         "generic" => t!("agent.generic").into_owned(),
         "manual" => t!("agent.manual").into_owned(),
@@ -848,6 +849,7 @@ pub fn agent_chip_colors(agent: &str) -> (u32, u32, u32) {
             "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => (0x271e36, 0xc4abe0, 0x523e73),
             "trae_cn" | "trae-cn" | "trae" | "traecn" => (0x30181d, 0xe09aa4, 0x6b2c37),
             "grok_bot" | "grok-bot" | "grokbot" => (0x1e242c, 0xd8dee7, 0x3e4754),
+            "orca_bot" | "orca-bot" | "orcabot" => (0x0f2636, 0x7dd3fc, 0x1e4b6b),
             s if s == "builtin" || s.starts_with("builtin:") => {
                 (p.indigo_soft, p.indigo_meta, p.indigo_border)
             }
@@ -870,6 +872,7 @@ pub fn agent_chip_colors(agent: &str) -> (u32, u32, u32) {
             "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => (0xf3e8ff, 0x6b21a8, 0xd8b4fe),
             "trae_cn" | "trae-cn" | "trae" | "traecn" => (0xffe4e6, 0xbe123c, 0xfda4af),
             "grok_bot" | "grok-bot" | "grokbot" => (0xf1f5f9, 0x334155, 0xcbd5e1),
+            "orca_bot" | "orca-bot" | "orcabot" => (0xe0f2fe, 0x0369a1, 0x7dd3fc),
             s if s == "builtin" || s.starts_with("builtin:") => {
                 (p.indigo_soft, p.indigo_active, p.indigo_border)
             }
@@ -895,6 +898,7 @@ pub fn agent_compact_name(agent: &str) -> String {
         "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => t!("agent.qwen_compact").into_owned(),
         "trae_cn" | "trae-cn" | "trae" | "traecn" => "Trae".to_string(),
         "grok_bot" | "grok-bot" | "grokbot" => "Grok".to_string(),
+        "orca_bot" | "orca-bot" | "orcabot" => "Orca Bot".to_string(),
         s if s == "builtin" || s.starts_with("builtin:") => {
             t!("agent.builtin_ai_short").into_owned()
         }
@@ -932,6 +936,9 @@ pub fn agent_brand_svg_bytes(agent: &str) -> Option<&'static [u8]> {
             Some(include_bytes!("../assets/agents/trae.svg"))
         }
         "grok_bot" | "grok-bot" | "grokbot" => Some(include_bytes!("../assets/agents/grok.svg")),
+        "orca_bot" | "orca-bot" | "orcabot" => {
+            Some(include_bytes!("../assets/agents/orca_bot.svg"))
+        }
         "hermes" => Some(include_bytes!("../assets/agents/hermes.svg")),
         "pi" | "pi-cli" | "pi_cli" | "omp" | "oh-my-pi" | "oh_my_pi" => {
             Some(include_bytes!("../assets/agents/pi.svg"))
@@ -976,6 +983,7 @@ pub fn agent_dot_color(agent: &str) -> u32 {
             "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => 0x8b87f5,
             "trae_cn" | "trae-cn" | "trae" | "traecn" => 0x32f08c,
             "grok_bot" | "grok-bot" | "grokbot" => 0xf1f5f9,
+            "orca_bot" | "orca-bot" | "orcabot" => 0x38bdf8,
             s if s == "builtin" || s.starts_with("builtin:") => 0x5891cc,
             _ => pal().dot_idle,
         }
@@ -996,6 +1004,7 @@ pub fn agent_dot_color(agent: &str) -> u32 {
             "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => 0x615ced,
             "trae_cn" | "trae-cn" | "trae" | "traecn" => 0x10b968,
             "grok_bot" | "grok-bot" | "grokbot" => 0x18181b,
+            "orca_bot" | "orca-bot" | "orcabot" => 0x0284c7,
             s if s == "builtin" || s.starts_with("builtin:") => 0x2563a8,
             _ => pal().dot_idle,
         }
@@ -1618,6 +1627,7 @@ mod tests {
             "qwen_work",
             "trae_cn",
             "grok_bot",
+            "orca_bot",
         ];
         for id in canonical {
             assert!(!agent_compact_name(id).is_empty(), "empty compact name for {id}");

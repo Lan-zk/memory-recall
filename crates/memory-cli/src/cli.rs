@@ -35,6 +35,13 @@ pub fn build_cli() -> Command {
                 .global(true)
                 .help("Tag caller agent name for cache hit telemetry (auto-detected if omitted)"),
         )
+        .arg(
+            Arg::new("all-projects")
+                .long("all-projects")
+                .global(true)
+                .action(ArgAction::SetTrue)
+                .help("Query across all projects instead of auto-scoping to current project directory"),
+        )
         .subcommand(
             Command::new("sync")
                 .about("Run incremental watermark sync across agent session stores")
@@ -132,8 +139,16 @@ pub fn build_cli() -> Command {
         )
         .subcommand(
             Command::new("search")
-                .about("Full-text BM25 search across archived conversations (CJK + EN)")
+                .about("Search both curated L1 memory cards and L2 archived conversations (CJK + EN BM25)")
                 .arg(Arg::new("query").required(true).value_name("QUERY"))
+                .arg(
+                    Arg::new("tier")
+                        .long("tier")
+                        .value_name("TIER")
+                        .default_value("all")
+                        .value_parser(["all", "l1", "l2"])
+                        .help("Search scope: all (L1 + L2), l1 (memory cards only), or l2 (sessions only)"),
+                )
                 .arg(Arg::new("source").long("source").value_name("SOURCE"))
                 .arg(Arg::new("role").long("role").value_name("ROLE"))
                 .arg(
@@ -258,11 +273,11 @@ pub fn build_cli() -> Command {
                 .about("Build or save a selective redacted handoff draft")
                 .args_conflicts_with_subcommands(true)
                 .arg(Arg::new("target").long("target").value_name("AGENT"))
-                .arg(Arg::new("title").long("title").value_name("TITLE"))
+                .arg(Arg::new("title").long("title").value_name("TITLE").allow_hyphen_values(true))
                 .arg(Arg::new("sessions").long("sessions").value_name("ID1,ID2"))
                 .arg(Arg::new("events").long("events").value_name("E1,E2"))
                 .arg(Arg::new("memories").long("memories").value_name("M1,M2"))
-                .arg(Arg::new("next-steps").long("next-steps").value_name("TEXT"))
+                .arg(Arg::new("next-steps").long("next-steps").value_name("TEXT").allow_hyphen_values(true))
                 .arg(
                     Arg::new("open-questions")
                         .long("open-questions")
@@ -294,12 +309,18 @@ pub fn build_cli() -> Command {
         )
         .subcommand(
             Command::new("context")
-                .about("Print auto-loaded project context (global prefs, L0, active handoff, L1 cards)")
+                .about("Print auto-loaded project context (global prefs, L0, active handoff, hot L1 cards)")
                 .arg(
                     Arg::new("budget")
                         .long("budget")
                         .value_name("TOKENS")
                         .value_parser(clap::value_parser!(usize)),
+                )
+                .arg(
+                    Arg::new("include-cold")
+                        .long("include-cold")
+                        .action(ArgAction::SetTrue)
+                        .help("Also include active L1 cards with auto_load=false within budget"),
                 ),
         )
         .subcommand(
@@ -319,14 +340,27 @@ pub fn build_cli() -> Command {
                 )
                 .subcommand(
                     Command::new("add")
-                        .about("Upsert a memory card directly")
-                        .arg(Arg::new("title").long("title").required(true))
-                        .arg(Arg::new("body").long("body").required(true))
+                        .about("Upsert a memory card directly (warns on similar existing cards)")
+                        .arg(Arg::new("title").long("title").required(true).allow_hyphen_values(true))
+                        .arg(
+                            Arg::new("body")
+                                .long("body")
+                                .allow_hyphen_values(true)
+                                .required_unless_present("body-file")
+                                .conflicts_with("body-file")
+                                .help("Card body text (supports leading `-`; use `-` for stdin or --body-file)"),
+                        )
+                        .arg(
+                            Arg::new("body-file")
+                                .long("body-file")
+                                .value_name("PATH")
+                                .help("Read card body from file (use `-` for stdin)"),
+                        )
                         .arg(Arg::new("id").long("id"))
                         .arg(Arg::new("scope").long("scope").default_value("project"))
                         .arg(Arg::new("tier").long("tier").default_value("l1"))
                         .arg(Arg::new("kind").long("kind").default_value("decision"))
-                        .arg(Arg::new("summary").long("summary").default_value(""))
+                        .arg(Arg::new("summary").long("summary").default_value("").allow_hyphen_values(true))
                         .arg(Arg::new("status").long("status").default_value("active"))
                         .arg(Arg::new("auto-load").long("auto-load").action(ArgAction::SetTrue))
                         .arg(Arg::new("source-session").long("source-session"))
@@ -340,12 +374,25 @@ pub fn build_cli() -> Command {
                 .subcommand(
                     Command::new("propose")
                         .about("Propose a memory card with overlap conflict detection")
-                        .arg(Arg::new("title").long("title").required(true))
-                        .arg(Arg::new("body").long("body").required(true))
+                        .arg(Arg::new("title").long("title").required(true).allow_hyphen_values(true))
+                        .arg(
+                            Arg::new("body")
+                                .long("body")
+                                .allow_hyphen_values(true)
+                                .required_unless_present("body-file")
+                                .conflicts_with("body-file")
+                                .help("Card body text (supports leading `-`; use `-` for stdin or --body-file)"),
+                        )
+                        .arg(
+                            Arg::new("body-file")
+                                .long("body-file")
+                                .value_name("PATH")
+                                .help("Read card body from file (use `-` for stdin)"),
+                        )
                         .arg(Arg::new("scope").long("scope").default_value("project"))
                         .arg(Arg::new("tier").long("tier").default_value("l1"))
                         .arg(Arg::new("kind").long("kind").default_value("decision"))
-                        .arg(Arg::new("summary").long("summary").default_value(""))
+                        .arg(Arg::new("summary").long("summary").default_value("").allow_hyphen_values(true))
                         .arg(Arg::new("auto-load").long("auto-load").action(ArgAction::SetTrue))
                         .arg(Arg::new("source-session").long("source-session"))
                         .arg(
@@ -370,7 +417,7 @@ pub fn build_cli() -> Command {
                                 .required(true)
                                 .value_parser(["keep_existing", "replace", "merge"]),
                         )
-                        .arg(Arg::new("merged-body").long("merged-body")),
+                        .arg(Arg::new("merged-body").long("merged-body").allow_hyphen_values(true)),
                 )
                 .subcommand(
                     Command::new("invalidate")
@@ -391,7 +438,20 @@ pub fn build_cli() -> Command {
                 .subcommand(
                     Command::new("l0-write")
                         .about("Write or update the active L0 brief for a project")
-                        .arg(Arg::new("body").long("body").required(true))
+                        .arg(
+                            Arg::new("body")
+                                .long("body")
+                                .allow_hyphen_values(true)
+                                .required_unless_present("body-file")
+                                .conflicts_with("body-file")
+                                .help("Brief body text (supports leading `-`; use `-` for stdin or --body-file)"),
+                        )
+                        .arg(
+                            Arg::new("body-file")
+                                .long("body-file")
+                                .value_name("PATH")
+                                .help("Read brief body from file (use `-` for stdin)"),
+                        )
                         .arg(Arg::new("source-agent").long("source-agent")),
                 )
                 .subcommand(
@@ -403,13 +463,26 @@ pub fn build_cli() -> Command {
                 )
                 .subcommand(
                     Command::new("l1-write")
-                        .about("Write or update an L1 memory card directly")
+                        .about("Write or update an L1 memory card directly (warns on similar existing cards)")
                         .arg(Arg::new("id").long("id"))
-                        .arg(Arg::new("title").long("title").required(true))
-                        .arg(Arg::new("body").long("body").required(true))
+                        .arg(Arg::new("title").long("title").required(true).allow_hyphen_values(true))
+                        .arg(
+                            Arg::new("body")
+                                .long("body")
+                                .allow_hyphen_values(true)
+                                .required_unless_present("body-file")
+                                .conflicts_with("body-file")
+                                .help("Card body text (supports leading `-`; use `-` for stdin or --body-file)"),
+                        )
+                        .arg(
+                            Arg::new("body-file")
+                                .long("body-file")
+                                .value_name("PATH")
+                                .help("Read card body from file (use `-` for stdin)"),
+                        )
                         .arg(Arg::new("scope").long("scope").default_value("project"))
                         .arg(Arg::new("kind").long("kind").default_value("decision"))
-                        .arg(Arg::new("summary").long("summary").default_value(""))
+                        .arg(Arg::new("summary").long("summary").default_value("").allow_hyphen_values(true))
                         .arg(Arg::new("status").long("status").default_value("active"))
                         .arg(Arg::new("auto-load").long("auto-load").action(ArgAction::SetTrue))
                         .arg(Arg::new("source-session").long("source-session"))
@@ -419,17 +492,28 @@ pub fn build_cli() -> Command {
                                 .value_parser(clap::value_parser!(i64)),
                         )
                         .arg(Arg::new("source-agent").long("source-agent")),
+                )
+                .subcommand(
+                    Command::new("prune-noise")
+                        .about("Preview or archive active L1 cards matching skill-header / echo / git-status noise")
+                        .arg(
+                            Arg::new("apply")
+                                .long("apply")
+                                .action(ArgAction::SetTrue)
+                                .help("Archive matched noise cards (default is read-only dry-run)"),
+                        ),
                 ),
         )
         .subcommand(Command::new("describe").about("Describe database schema and archive counts"))
         .subcommand(
             Command::new("sql")
-                .about("Run a read-only SELECT/WITH/EXPLAIN SQL query against memory.db")
+                .about("Run a read-only SELECT/WITH/EXPLAIN SQL query against memory.db (default cap 200 rows, max 1000)")
                 .arg(Arg::new("query").required(true).value_name("SQL"))
                 .arg(
                     Arg::new("limit")
                         .long("limit")
-                        .value_parser(clap::value_parser!(usize)),
+                        .value_parser(clap::value_parser!(usize))
+                        .help("Max rows to return (default 200, max 1000); use LIMIT/OFFSET to paginate"),
                 ),
         )
         .subcommand(
@@ -699,6 +783,41 @@ pub fn build_cli() -> Command {
                         .value_parser(clap::value_parser!(usize))
                         .default_value("10")
                         .help("Maximum recent telemetry events to include"),
+                ),
+        )
+        .subcommand(
+            Command::new("dev")
+                .about("Manage dual-track development home, prod snapshots, and temporary Agent routing")
+                .subcommand_required(true)
+                .subcommand(
+                    Command::new("status")
+                        .about("Inspect active home resolution, .dev-home-override, and mrecall binary backup"),
+                )
+                .subcommand(
+                    Command::new("clone")
+                        .about("Safely snapshot production memory.db and config.json into a dev home")
+                        .arg(
+                            Arg::new("from")
+                                .long("from")
+                                .value_name("PATH")
+                                .help("Source home directory (default: ~/.memory-recall)"),
+                        )
+                        .arg(
+                            Arg::new("to")
+                                .long("to")
+                                .value_name("PATH")
+                                .help("Target dev home directory (default: ~/.memory-recall-dev)"),
+                        )
+                        .arg(
+                            Arg::new("keep-auto-organize")
+                                .long("keep-auto-organize")
+                                .action(ArgAction::SetTrue)
+                                .help("Keep auto_organize.mode unchanged in the cloned config (default sets it to off)"),
+                        ),
+                )
+                .subcommand(
+                    Command::new("restore")
+                        .about("Clear .dev-home-override and restore ~/.memory-recall/bin/mrecall from backup"),
                 ),
         )
         .subcommand(Command::new("mcp").about("Run the stdio JSON-RPC 2.0 MCP server"))

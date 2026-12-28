@@ -47,6 +47,8 @@ nav:
   filter_by_project: "Filter by Project"
   filter_all_projects: "All %{count} projects…"
   filter_projects_aria: "Filter projects"
+  orca_bots: "Orca Bots"
+  orca_bots_all: "All Orca Bots"
 
 statusbar:
   syncing_sources: "Syncing local sources…"
@@ -768,6 +770,7 @@ overlays:
   picker_empty: "No matching projects"
   picker_manual_path: "Manually added project"
   picker_bot_temp: "Bot/Temp"
+  picker_orca_bot: "· Orca Bot"
   picker_hidden_dot: "· Hidden"
   picker_pending: "%{count} pending"
   picker_sessions: "%{count} sessions"
@@ -1062,7 +1065,7 @@ organize:
   depth_label: "Depth"
   cap_label: "Cap"
   source_filter_label: "Sources"
-  include_native: "Include native agent memories (%{proj} project + %{global} global)"
+  include_native: "Include project native agent memories (%{proj})"
   chk_l0: "Project Brief (L0)"
   chk_l1: "Memory Cards (L1)"
   chk_obsolete: "Detect obsolete"
@@ -1119,6 +1122,8 @@ organize:
   done_auto_applied: "Applied · Done"
 
 app:
+  dev_badge_sandbox: "DEV · Sandbox"
+  dev_badge_agents: "DEV · Agents"
   ph_conv_search: "Search titles or keywords…"
   ph_in_thread_search: "Find in this conversation…"
   ph_transfer_next_q: "e.g., continue writing tests and check edge cases"

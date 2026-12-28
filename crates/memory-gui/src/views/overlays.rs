@@ -295,7 +295,10 @@ pub fn render_project_picker(
             };
             let is_pinned = is_pinned_project(&proj.project, &app.snapshot.config);
             let is_hidden = is_hidden_project(&proj.project, &app.snapshot.config);
+            let is_orca_bot = memory_core::is_orca_bot_project(&proj.project, &proj.project_path);
             let is_noise = is_noise_project_path(&proj.project_path);
+            let display_label =
+                crate::state::display_project_label(&proj.project, &app.snapshot.orca_bot_names);
             let pid = proj.project.clone();
             let pid_pin = pid.clone();
             let pid_hide = pid.clone();
@@ -317,9 +320,21 @@ pub fn render_project_picker(
                     })
                     .text_color(rgb(pal().ink))
                     .truncate()
-                    .child(proj.project.clone()),
+                    .child(if is_orca_bot {
+                        display_label
+                    } else {
+                        proj.project.clone()
+                    }),
             );
-            if is_noise {
+            if is_orca_bot {
+                title_line = title_line.child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .text_color(rgb(crate::theme::agent_dot_color("orca_bot")))
+                        .flex_shrink_0()
+                        .child(t!("overlays.picker_orca_bot").into_owned()),
+                );
+            } else if is_noise {
                 title_line = title_line.child(
                     div()
                         .text_size(px(FONT_CAPTION))

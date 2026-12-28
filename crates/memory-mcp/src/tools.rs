@@ -2,12 +2,12 @@ use std::path::{Component, Path, PathBuf};
 
 use memory_core::{
     adopt_native_memory, build_handoff_draft, describe_schema, distill_project_memories,
-    execute_readonly_sql, get_memory, get_native_memory, get_project_context, invalidate_memory,
-    list_memories, list_native_memories, migrate_session_native, propose_memory, read_l0,
-    redact_secrets, redact_with_count, save_handoff, target_migration_support, upsert_memory,
-    write_l0, HandoffDraftRequest, MemoryDb, MemoryHome, MemoryInput, MigrationRequest,
-    MigrationSupport, SaveHandoffRequest, SearchQuery, SessionFilter, TargetRoots,
-    DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT,
+    execute_readonly_sql, find_similar_memories, get_memory, get_native_memory,
+    get_project_context_with_options, invalidate_memory, list_memories, list_native_memories,
+    migrate_session_native, propose_memory, read_l0, redact_secrets, redact_with_count,
+    save_handoff, search_memories, target_migration_support, upsert_memory, write_l0,
+    HandoffDraftRequest, MemoryDb, MemoryHome, MemoryInput, MigrationRequest, MigrationSupport,
+    SaveHandoffRequest, SearchQuery, SessionFilter, TargetRoots, DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT,
 };
 use serde_json::{json, Value};
 
@@ -38,23 +38,24 @@ pub fn list_tools_json(scope: &McpScope) -> Value {
             },
             {
                 "name": "memory_search",
-                "description": format!("跨 Agent 历史全文检索（FTS5 CJK+EN BM25）/ Search archived conversations with BM25 ranking. {scope_note}"),
+                "description": format!("同时检索精选 L1 记忆卡与跨 Agent L2 会话归档（BM25）/ Search both curated L1 memory cards (`memory_hits`) and L2 archived conversations (`hits`). {scope_note}"),
                 "inputSchema": {
                     "type": "object",
                     "required": ["query"],
                     "properties": {
                         "query": { "type": "string", "description": "Search query (Chinese or English keywords)." },
-                        "source": { "type": "string", "description": "Optional agent source filter (claude, codex, dsh, opencode, antigravity, zcode, cursor, gemini_cli, workbuddy, hermes, pi, omp, qwen_work, trae_cn, grok_bot, generic, manual)." },
-                        "project": { "type": "string", "description": "Optional project filter (must match pinned project in project-scoped mode)." },
+                        "tier": { "type": "string", "enum": ["all", "l1", "l2"], "description": "Search tier: all (default, L1 + L2), l1 (memory cards only), or l2 (session archive only)." },
+                        "source": { "type": "string", "description": "Optional agent source filter (claude, codex, dsh, opencode, antigravity, zcode, cursor, gemini_cli, workbuddy, hermes, pi, omp, qwen_work, trae_cn, grok_bot, orca_bot, generic, manual)." },
+                        "project": { "type": "string", "description": "Optional project filter (must match pinned project in project-scoped mode; supports orca/* for all Orca Bots)." },
                         "role": { "type": "string", "description": "Optional role filter (user, assistant, summary, tool)." },
-                        "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Max hits to return (default: 20)." },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Max L2 hits to return (default: 20; L1 memory_hits capped at 20)." },
                         "include_private": { "type": "boolean", "description": "Include sessions marked private (default: false)." }
                     }
                 }
             },
             {
                 "name": "memory_sql_query",
-                "description": "只读 SQLite 查询（仅全库 Archive 模式可用；ProjectScoped 模式禁用，禁止写入、多语句、ATTACH/PRAGMA，强制行数上限）/ Execute a read-only SELECT/WITH/EXPLAIN SQL query against memory.db with strict guards and row limits (archive mode only; disabled in project-scoped mode).",
+                "description": format!("只读 SQLite 查询（默认上限 {DEFAULT_ROW_LIMIT} 行，最大 {MAX_ROW_LIMIT} 行；仅全库 Archive 模式可用，ProjectScoped 模式禁用）/ Execute a read-only SELECT/WITH/EXPLAIN SQL query against memory.db (default cap {DEFAULT_ROW_LIMIT} rows, max {MAX_ROW_LIMIT}; returns row_limit and warning when truncated)."),
                 "inputSchema": {
                     "type": "object",
                     "required": ["sql"],
@@ -118,7 +119,8 @@ pub fn list_tools_json(scope: &McpScope) -> Value {
                     "type": "object",
                     "properties": {
                         "project": { "type": "string", "description": "Project name (defaults to pinned project in project-scoped mode)." },
-                        "budget_tokens": { "type": "integer", "minimum": 200, "maximum": 100000, "description": "Token budget (default: 4000)." }
+                        "budget_tokens": { "type": "integer", "minimum": 200, "maximum": 100000, "description": "Token budget (default: 4000)." },
+                        "include_cold": { "type": "boolean", "description": "Also load active L1 cards with auto_load=false within budget (default: false)." }
                     }
                 }
             },
@@ -529,16 +531,39 @@ fn tool_search(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutcome {
         Err(e) => return ToolOutcome::err(e, scope.project().map(str::to_string)),
     };
     let limit = opt_usize(args, "limit", 20).clamp(1, 500);
-    let q = SearchQuery {
-        text: query_text.to_string(),
-        source: opt_str(args, "source").map(str::to_string),
-        project: project.clone(),
-        role: opt_str(args, "role").map(str::to_string),
-        include_private: opt_bool(args, "include_private", false),
-        limit: Some(limit),
-        ..Default::default()
+    let tier = opt_str(args, "tier").unwrap_or("all").to_ascii_lowercase();
+    let search_l1 = tier != "l2";
+    let search_l2 = tier != "l1";
+    let mut memory_hits = if search_l1 {
+        match search_memories(db, query_text, project.as_deref(), None, None, limit.min(20)) {
+            Ok(mut cards) => {
+                for c in &mut cards {
+                    c.title = redact_secrets(&c.title);
+                    c.summary = redact_secrets(&c.summary);
+                    c.body = redact_secrets(&c.body);
+                }
+                cards
+            }
+            Err(e) => return ToolOutcome::err(e.to_string(), project),
+        }
+    } else {
+        Vec::new()
     };
-    match db.search_events(&q) {
+    let hits_res = if search_l2 {
+        let q = SearchQuery {
+            text: query_text.to_string(),
+            source: opt_str(args, "source").map(str::to_string),
+            project: project.clone(),
+            role: opt_str(args, "role").map(str::to_string),
+            include_private: opt_bool(args, "include_private", false),
+            limit: Some(limit),
+            ..Default::default()
+        };
+        db.search_events(&q)
+    } else {
+        Ok(Vec::new())
+    };
+    match hits_res {
         Ok(mut hits) => {
             for hit in &mut hits {
                 hit.title = redact_secrets(&hit.title);
@@ -546,14 +571,27 @@ fn tool_search(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutcome {
                 hit.content = redact_secrets(&hit.content);
             }
             let safe_query = redact_secrets(query_text);
+            let mem_count = memory_hits.len();
             let count = hits.len();
-            let payload = json!({
+            let mut payload = json!({
                 "query": safe_query,
                 "project": project,
+                "tier": tier,
+                "memory_count": mem_count,
+                "memory_hits": std::mem::take(&mut memory_hits),
                 "count": count,
                 "hits": hits,
             });
-            ToolOutcome::ok(payload, project, format!("hits={count} query={safe_query}"))
+            if mem_count == 0 && count == 0 {
+                payload["hint"] = json!(
+                    "No matching L1 memory cards or L2 session events. Try broader keywords or `memory_l1_read`."
+                );
+            }
+            ToolOutcome::ok(
+                payload,
+                project,
+                format!("memory_hits={mem_count} hits={count} query={safe_query}"),
+            )
         }
         Err(e) => ToolOutcome::err(e.to_string(), project),
     }
@@ -788,7 +826,8 @@ fn tool_get_project_context(
         .map(|c| c.ui.context_token_budget)
         .unwrap_or(4000);
     let budget = opt_usize(args, "budget_tokens", default_budget).clamp(200, 100_000);
-    match get_project_context(db, &project, budget) {
+    let include_cold = opt_bool(args, "include_cold", false);
+    match get_project_context_with_options(db, &project, budget, include_cold) {
         Ok(mut ctx) => {
             for g in &mut ctx.global_preferences {
                 g.title = redact_secrets(&g.title);
@@ -808,6 +847,9 @@ fn tool_get_project_context(
                 c.title = redact_secrets(&c.title);
                 c.summary = redact_secrets(&c.summary);
                 c.body = redact_secrets(&c.body);
+            }
+            for c in &mut ctx.cold_card_titles {
+                c.title = redact_secrets(&c.title);
             }
             let summary = format!(
                 "project={} tokens={}/{} l1={} pending={} conflicts={}",
@@ -1074,11 +1116,35 @@ fn tool_l1_write(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutcome {
     };
     let proj_opt = if project.is_empty() { None } else { Some(project) };
     match upsert_memory(db, &input) {
-        Ok(rec) => ToolOutcome::ok(
-            serde_json::to_value(&rec).unwrap_or(Value::Null),
-            proj_opt,
-            format!("wrote l1 id={} status={}", rec.id, rec.status),
-        ),
+        Ok(rec) => {
+            let similar = find_similar_memories(
+                db,
+                &rec.scope,
+                &rec.project,
+                &rec.tier,
+                &rec.title,
+                Some(&rec.id),
+                5,
+            )
+            .unwrap_or_default();
+            let mut payload = serde_json::to_value(&rec).unwrap_or(Value::Null);
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert(
+                    "similar_cards".to_string(),
+                    serde_json::to_value(&similar).unwrap_or_else(|_| json!([])),
+                );
+            }
+            ToolOutcome::ok(
+                payload,
+                proj_opt,
+                format!(
+                    "wrote l1 id={} status={} similar={}",
+                    rec.id,
+                    rec.status,
+                    similar.len()
+                ),
+            )
+        }
         Err(e) => ToolOutcome::err(e.to_string(), proj_opt),
     }
 }

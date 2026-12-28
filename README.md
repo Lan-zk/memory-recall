@@ -287,6 +287,32 @@ cargo build --release --bin memory-recall-app
 cargo test --workspace
 ```
 
+### Dual-Track Local Dev & Prod Testing (No Tag / Reinstall Required)
+
+- **Sandbox mode** (isolated `~/.memory-recall-dev`, optional read-only WAL snapshot clone with `auto_organize` disabled, `[DEV]` TitleBar badge, OS tray disabled):
+  ```powershell
+  # Windows (PowerShell 5.1+ / 7+)
+  .\scripts\dev-win.ps1 sandbox -CloneProd
+  ```
+  ```bash
+  # macOS / Linux
+  ./scripts/dev-run.sh sandbox --clone-prod
+  ```
+- **Live Agent routing mode** (temporarily routes external Agent Skill / Hook / MCP calls to the dev DB via PID-guarded `.dev-home-override` and swaps `~/.memory-recall/bin/mrecall(.exe)` with automatic backup + restore on window close or `Ctrl+C`; production `memory.db` stays untouched):
+  ```powershell
+  # Windows: prioritizes %USERPROFILE%\.memory-recall\bin ahead of install dir in User PATH
+  .\scripts\dev-win.ps1 route -CloneProd -SyncSkills
+  .\scripts\dev-win.ps1 status
+  .\scripts\dev-win.ps1 restore   # manual safety net after a crash
+  ```
+  ```bash
+  # macOS / Linux
+  ./scripts/dev-run.sh route --clone-prod --sync-skills
+  ./scripts/dev-run.sh status
+  ./scripts/dev-run.sh restore
+  ```
+  *(Windows installer NSIS also seeds `%USERPROFILE%\.memory-recall\bin\mrecall.exe` and places it ahead of `$INSTDIR` in User `PATH` so Skill, MCP, and Hook always share one unified entry point.)*
+
 ### Package Desktop Releases
 
 - **macOS (`.app` + `.dmg`)**:
@@ -312,7 +338,7 @@ memory-recall/
 │   ├── memory-core/   # SQLite WAL + CJK/EN FTS5 bigram engine, secret redaction, 15 agent adapters,
 │   │                  # native session transfer, AI provider HTTP engine, cc-switch/Magpie import,
 │   │                  # zero-LLM distill, headless CLI organizer, connect/hooks & clean uninstall
-│   ├── memory-cli/    # `mrecall` CLI binary (25 subcommands, wraps memory-core & memory-mcp)
+│   ├── memory-cli/    # `mrecall` CLI binary (26 subcommands, wraps memory-core & memory-mcp)
 │   ├── memory-mcp/    # Stdio JSON-RPC 2.0 MCP server (17 tools, 4 resources, mcp_traces audit log)
 │   └── memory-gui/    # `memory-recall-app` native desktop UI (Rust + GPUI / gpui-kit, system tray)
 ├── skills/

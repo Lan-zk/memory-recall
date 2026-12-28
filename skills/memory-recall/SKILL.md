@@ -19,20 +19,22 @@ description: Zero-Node 跨 Agent 本地记忆检索、项目记忆沉淀与无�
 
 ## 渐进式检索（Bitter Lesson）
 
-永远从便宜的摘要开始，仅在需要时下钻原文。优先带 `--project <path-or-name>` 与 `--json` 以获得确定性输出。
+永远从便宜的摘要开始，仅在需要时下钻原文。在已知项目目录内执行 `search` / `overview` / `session list` / `memory list` / `native-memories` 时，`mrecall` 会自动按当前工作目录收敛到对应项目；为保证确定性，仍建议显式传入 `--project <path-or-name>`（MCP 工具传 `project`）与 `--json`。仅当需要跨仓库查找时，显式传入 `--all-projects`。
 
-1. **先读自动上下文**（全局偏好、L0 摘要、活跃交接单、预算裁剪后的 L1 卡片）：
+1. **先读自动上下文**（全局偏好、L0 摘要、活跃交接单、预算裁剪后的热 L1 卡及冷卡标题索引；加 `--include-cold` 可按预算装入 `auto_load=false` 卡片）：
    ```bash
    mrecall --project . context --json
+   mrecall --project . context --include-cold --json
    ```
-2. **检索历史会话**（FTS5 中文 + 英文 BM25，默认排除 private 会话）：
+2. **检索记忆与历史会话**（默认同时检索 L1 记忆卡 `memory_hits` 与 L2 会话归档 `hits`，CJK+EN BM25；可用 `--tier all|l1|l2` 限定层级，默认排除 private 会话）：
    ```bash
    mrecall --project . search "关键词 或 english term" --limit 10 --json
+   mrecall --project . search "关键词" --tier l1 --json
    # 可选过滤与排序：
    mrecall --project . search "关键词" --since 2026-11-01 --until 2026-12-01 --sort time --limit 15 --json
    ```
-   仅当用户明确要求跨仓库查找时，才省略 `--project .`。
-3. **只读 SQL 精确查询**（关键词检索不足时；仅允许单条 `SELECT`/`WITH`/`EXPLAIN`，写操作会被拒绝）：
+   仅当用户明确要求跨仓库查找时，才传入 `--all-projects`。
+3. **只读 SQL 精确查询**（关键词检索不足时；仅允许单条 `SELECT`/`WITH`/`EXPLAIN`，默认上限 **200 行**、最大 **1000 行**，超限会在 JSON 返回 `truncated: true`、`row_limit` 与 `warning`，需加 `--limit` 或 `LIMIT/OFFSET` 分页）：
    ```bash
    mrecall describe --json
    mrecall sql "SELECT session_id, source, title, last_ts FROM sessions WHERE project = 'my-app' ORDER BY last_ts_epoch DESC LIMIT 10" --json
@@ -59,11 +61,13 @@ description: Zero-Node 跨 Agent 本地记忆检索、项目记忆沉淀与无�
 
 用户问"我之前聊过什么 / 最近做了什么 / X月我都做了什么 / 回顾盘点"时，**不要只靠 `git log`**：
 ```bash
-mrecall overview --since 2026-11-01 --until 2026-12-01 --limit 20 --json
+mrecall --project . overview --since 2026-11-01 --until 2026-12-01 --limit 20 --json
+# 跨仓库盘点：
+mrecall overview --all-projects --since 2026-11-01 --until 2026-12-01 --limit 20 --json
 # 可选过滤来源，默认过滤子代理（sess_subagent_* / agent-*）：
-mrecall overview --since 2026-11-01 --source claude --limit 20 --json
+mrecall --project . overview --since 2026-11-01 --source claude --limit 20 --json
 # 如确需查看子代理会话：
-mrecall overview --include-subagents --limit 20 --json
+mrecall --project . overview --include-subagents --limit 20 --json
 ```
 按时间/来源归纳 3~6 个关键会话，需要细节再 `mrecall session <session_id> --around 2`。
 
@@ -89,9 +93,11 @@ mrecall overview --include-subagents --limit 20 --json
 
 ## 写入与记忆蒸馏
 
-- **提议持久化记忆**（冲突会自动标记待人工审查，不静默覆盖活跃事实）：
+- **提议或直接写入持久化记忆**（`propose` 自动标记冲突；`add` / `l1-write` 直接写入并返回 `similar_cards` 相似卡提醒；`--body` 支持以 `-` 开头正文，也支持 `--body-file <path>` 或 `-` 从 stdin 读入；加 `--auto-load` 才会进入开场 `context`）：
   ```bash
   mrecall --project . memory propose --kind decision --title "Short title" --body "Concise evidence-backed decision" --auto-load
+  mrecall --project . memory l1-write --kind decision --title "Short title" --body-file note.md --auto-load
+  mrecall --project . memory prune-noise              # dry-run 预览噪声 L1 卡片（加 --apply 归档）
   ```
 - **零 LLM 蒸馏 L0/L1**（生成缺失的 L0 摘要与最多 6 条去重 L1 候选；`--auto-approve` 可直接激活）：
   ```bash

@@ -40,27 +40,27 @@ fn rules() -> &'static [Rule] {
             },
             Rule {
                 re: Regex::new(
-                    r#"(?i)\b(api[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)(\s*[:=]\s*)(["']?)[^\s"',;}{]{4,}(["']?)"#,
+                    r#"(?i)\b(api[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)(\s*[:=]\s*)(["']?)[A-Za-z0-9._~+/=\-]{4,}(["']?)"#,
                 )
                 .unwrap(),
                 replacement: "$1$2$3***$4",
             },
             Rule {
                 re: Regex::new(
-                    r#"(?i)\b(token)(\s*[:=]\s*)(["']?)[^\s"',;}{]{6,}(["']?)"#,
+                    r#"(?i)\b(token)(\s*[:=]\s*)(["']?)[A-Za-z0-9._~+/=\-]{6,}(["']?)"#,
                 )
                 .unwrap(),
                 replacement: "$1$2$3***$4",
             },
             Rule {
                 re: Regex::new(
-                    r#"(?i)\b(password|passwd|pwd)(\s*[:=]\s*)(["']?)[^\s"',;}{]{3,}(["']?)"#,
+                    r#"(?i)\b(password|passwd|pwd)(\s*[:=]\s*)(["']?)[A-Za-z0-9._~+/=\-!@#$%^*:?|]{3,}(["']?)"#,
                 )
                 .unwrap(),
                 replacement: "$1$2$3***$4",
             },
             Rule {
-                re: Regex::new(r"(密码)(\s*[：:]\s*)([^\s，。；,;]{2,})").unwrap(),
+                re: Regex::new(r#"(密码)(\s*[：:]\s*)([^\s，。；,;（）()\[\]{}`"']{2,})"#).unwrap(),
                 replacement: "${1}：***",
             },
         ]
@@ -109,6 +109,30 @@ mod tests {
             assert_eq!(out, sample, "unexpected redaction on: {sample}");
             assert_eq!(count, 0, "unexpected count on: {sample}");
         }
+    }
+
+    #[test]
+    fn redaction_stops_at_punctuation_backticks_ampersand_and_cjk() {
+        assert_eq!(
+            redact_secrets("`?token=local`（选用 8078 避开端口冲突）"),
+            "`?token=local`（选用 8078 避开端口冲突）"
+        );
+        assert_eq!(
+            redact_secrets("`?token=dev-token`），sqlite 用临时数据目录"),
+            "`?token=***`），sqlite 用临时数据目录"
+        );
+        assert_eq!(
+            redact_secrets("/production/?token=abc12345（token 见 文档）"),
+            "/production/?token=***（token 见 文档）"
+        );
+        assert_eq!(
+            redact_secrets("https://example.com/?token=secret123&page=2"),
+            "https://example.com/?token=***&page=2"
+        );
+        assert_eq!(
+            redact_secrets("密码：my_secret123）下一句"),
+            "密码：***）下一句"
+        );
     }
 
     #[test]

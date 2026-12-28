@@ -47,6 +47,8 @@ nav:
   filter_by_project: "按项目筛选"
   filter_all_projects: "按全部 %{count} 个项目筛选…"
   filter_projects_aria: "筛选项目"
+  orca_bots: "Orca Bots"
+  orca_bots_all: "全部 Orca Bots"
 
 statusbar:
   syncing_sources: "正在增量同步本地来源…"
@@ -768,6 +770,7 @@ overlays:
   picker_empty: "没有匹配的项目"
   picker_manual_path: "手动添加项目"
   picker_bot_temp: "Bot/临时"
+  picker_orca_bot: "· Orca Bot"
   picker_hidden_dot: "· 已隐藏"
   picker_pending: "待审 %{count}"
   picker_sessions: "%{count} 会话"
@@ -1062,7 +1065,7 @@ organize:
   depth_label: "深度"
   cap_label: "上限"
   source_filter_label: "来源筛选"
-  include_native: "纳入各 Agent 原生记忆（本项目 %{proj} 条 + 全局 %{global} 条）"
+  include_native: "纳入本项目各 Agent 原生记忆（%{proj} 条）"
   chk_l0: "项目简报 L0"
   chk_l1: "长期记忆卡 L1"
   chk_obsolete: "检测过时记忆"
@@ -1119,6 +1122,8 @@ organize:
   done_auto_applied: "已自动生效 · 完成"
 
 app:
+  dev_badge_sandbox: "DEV · 沙盒"
+  dev_badge_agents: "DEV · 接管 Agent"
   ph_conv_search: "搜索标题、原文或关键词…"
   ph_in_thread_search: "在当前对话内查找…"
   ph_transfer_next_q: "例如：请继续实现测试并检查边界条件"

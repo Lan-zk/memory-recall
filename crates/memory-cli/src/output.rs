@@ -32,6 +32,27 @@ pub fn print_sync_report(report: &SyncReport) {
     }
 }
 
+pub fn print_search_results(memory_hits: &[MemoryRecord], hits: &[SearchHit], hint: Option<&str>) {
+    if memory_hits.is_empty() && hits.is_empty() {
+        println!("No matching results.");
+        if let Some(h) = hint {
+            println!("Hint: {h}");
+        }
+        return;
+    }
+    if !memory_hits.is_empty() {
+        println!("## L1 Memory Cards ({})", memory_hits.len());
+        print_memories(memory_hits);
+        if !hits.is_empty() {
+            println!();
+        }
+    }
+    if !hits.is_empty() {
+        println!("## L2 Session Archive ({})", hits.len());
+        print_search_hits(hits);
+    }
+}
+
 pub fn print_search_hits(hits: &[SearchHit]) {
     if hits.is_empty() {
         println!("No matching results.");
@@ -140,14 +161,19 @@ pub fn print_session_detail(detail: &SessionDetail, total_matching: usize, offse
 
 pub fn print_context(ctx: &ProjectContext) {
     println!(
-        "Project Context: {} (tokens ~{}/{}, pending={}, conflict={}, truncated_cards={})",
+        "Project Context: {} (tokens ~{}/{}, pending={}, conflict={}, cold_cards={}, budget_truncated={}, truncated_cards={})",
         ctx.project,
         ctx.total_tokens,
         ctx.budget_tokens,
         ctx.pending_count,
         ctx.conflict_count,
+        ctx.cold_cards_count,
+        ctx.budget_truncated_cards,
         ctx.truncated_cards
     );
+    if let Some(ref h) = ctx.hint {
+        println!("Hint: {h}");
+    }
     if !ctx.global_preferences.is_empty() {
         println!("\n## Global Preferences");
         for g in &ctx.global_preferences {
@@ -164,6 +190,12 @@ pub fn print_context(ctx: &ProjectContext) {
         println!("\n## Active Knowledge Cards (L1)");
         for c in &ctx.l1_cards {
             println!("- [{}] {} ({}): {}", c.kind, c.title, c.id, c.summary);
+        }
+    }
+    if !ctx.cold_card_titles.is_empty() {
+        println!("\n## Cold L1 Cards (not auto-loaded; use `memory l1-read` or `--include-cold`)");
+        for c in &ctx.cold_card_titles {
+            println!("- [{}] {} ({}, ~{} tok)", c.kind, c.title, c.id, c.token_estimate);
         }
     }
 }
@@ -212,8 +244,15 @@ pub fn print_sql_result(res: &SqlQueryResult) {
     for row in &res.rows {
         println!("{}", row.join(" | "));
     }
-    let trunc = if res.truncated { " (truncated)" } else { "" };
+    let trunc = if res.truncated {
+        format!(" (truncated at limit={})", res.row_limit)
+    } else {
+        String::new()
+    };
     println!("\n{} row(s){trunc} in {}ms", res.row_count, res.elapsed_ms);
+    if let Some(ref w) = res.warning {
+        println!("WARNING: {w}");
+    }
 }
 
 pub fn print_schema(tables: &[TableSchema]) {
@@ -376,11 +415,8 @@ pub fn print_uninstall_report(report: &UninstallReport) {
 pub fn print_organize_preview(p: &OrganizePreview) {
     println!("Organize Preview (dry-run — no agent spawned):");
     println!(
-        "  Project: {} ({} existing active/pending memories, {} project / {} global native memories)",
-        p.project_name,
-        p.existing_memory_count,
-        p.native_memory_count,
-        p.global_native_memory_count
+        "  Project: {} ({} existing active/pending memories, {} project native memories)",
+        p.project_name, p.existing_memory_count, p.native_memory_count
     );
     println!(
         "  Scope: {} session(s), {} event(s), {} noise/tool excluded",

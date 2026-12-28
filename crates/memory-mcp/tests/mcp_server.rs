@@ -771,3 +771,80 @@ fn project_scope_hardening_and_outbound_redaction() {
     assert!(!ctx_str.contains("sk-l0rawsecret123456"));
     assert!(!ctx_str.contains("sk-l0sumsecret123456"));
 }
+
+#[test]
+fn mcp_feedback_search_l1_cold_context_similar_and_sql_warning() {
+    let tmp = TempDir::new().unwrap();
+    let home = MemoryHome::from_path(tmp.path().join("mem"));
+    home.ensure_dirs().unwrap();
+    let db = MemoryDb::open_home(&home).unwrap();
+    let server = McpServer::new(db, home, McpScope::Archive);
+
+    let (err, w1) = call_tool(
+        &server,
+        1,
+        "memory_l1_write",
+        json!({
+            "project": "zoe",
+            "title": "Node Grammar Rule",
+            "body": "Uses clsLoopNodeGrammar for parsing",
+            "auto_load": false
+        }),
+    );
+    assert!(!err);
+    assert_eq!(w1["similar_cards"].as_array().unwrap().len(), 0);
+
+    let (err, w2) = call_tool(
+        &server,
+        2,
+        "memory_l1_write",
+        json!({
+            "project": "zoe",
+            "title": "Node Grammar Rule v2",
+            "body": "Extra detail on clsLoopNodeGrammar",
+            "auto_load": false
+        }),
+    );
+    assert!(!err);
+    assert_eq!(w2["similar_cards"].as_array().unwrap().len(), 1);
+
+    let (err, sr) = call_tool(
+        &server,
+        3,
+        "memory_search",
+        json!({"project": "zoe", "query": "clsLoopNodeGrammar"}),
+    );
+    assert!(!err);
+    assert_eq!(sr["memory_count"], 2);
+    assert_eq!(sr["count"], 0);
+
+    let (err, ctx_default) = call_tool(
+        &server,
+        4,
+        "get_project_context",
+        json!({"project": "zoe", "budget_tokens": 2000}),
+    );
+    assert!(!err);
+    assert_eq!(ctx_default["cold_cards_count"], 2);
+    assert!(ctx_default["hint"].as_str().unwrap().contains("auto_load=false"));
+
+    let (err, ctx_cold) = call_tool(
+        &server,
+        5,
+        "get_project_context",
+        json!({"project": "zoe", "budget_tokens": 2000, "include_cold": true}),
+    );
+    assert!(!err);
+    assert_eq!(ctx_cold["l1_cards"].as_array().unwrap().len(), 2);
+
+    let (err, sql) = call_tool(
+        &server,
+        6,
+        "memory_sql_query",
+        json!({"sql": "SELECT id FROM memories", "limit": 1}),
+    );
+    assert!(!err);
+    assert_eq!(sql["truncated"], true);
+    assert_eq!(sql["row_limit"], 1);
+    assert!(sql["warning"].as_str().unwrap().contains("truncated"));
+}
