@@ -96,6 +96,7 @@ pub struct MemoryRecallApp {
     pub route_focus_event_id: Option<i64>,
     pub route_scrub_hour: Option<usize>,
     pub route_hover_target: Option<RouteCanvasTarget>,
+    pub route_l2_hover_bar: Option<usize>,
     pub route_pinned_target: Option<RouteCanvasTarget>,
     pub route_hub_flipped: bool,
     pub route_hub_flip_started_at: Option<Instant>,
@@ -742,6 +743,7 @@ impl MemoryRecallApp {
             route_focus_event_id: None,
             route_scrub_hour: None,
             route_hover_target: None,
+            route_l2_hover_bar: None,
             route_pinned_target: None,
             route_hub_flipped: init_cfg.route_hub_flipped_demo,
             route_hub_flip_started_at: None,
@@ -4015,6 +4017,26 @@ impl MemoryRecallApp {
         }
     }
 
+    pub fn set_route_l2_hover_bar(&mut self, bar: Option<usize>, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if self.route_l2_hover_bar != bar {
+            self.route_l2_hover_bar = bar;
+            changed = true;
+        }
+        if bar.is_some() {
+            if self.route_hover_target != Some(RouteCanvasTarget::L2Band) {
+                self.route_hover_target = Some(RouteCanvasTarget::L2Band);
+                changed = true;
+            }
+        } else if self.route_hover_target == Some(RouteCanvasTarget::L2Band) {
+            self.route_hover_target = None;
+            changed = true;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     pub fn toggle_route_pinned_target(
         &mut self,
         target: RouteCanvasTarget,
@@ -4042,10 +4064,14 @@ impl MemoryRecallApp {
         cx.notify();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn trigger_route_pulse(
         &mut self,
         agent_idx: Option<usize>,
         orb_idx: Option<usize>,
+        tier_idx: usize,
+        bar_idx: Option<usize>,
+        items_count: usize,
         is_write: bool,
         cx: &mut Context<Self>,
     ) {
@@ -4053,6 +4079,9 @@ impl MemoryRecallApp {
         self.route_pulse_burst = Some(RoutePulseBurst {
             agent_idx,
             orb_idx,
+            tier_idx,
+            bar_idx,
+            items_count: items_count.max(1),
             is_write,
             started_at: Instant::now(),
             gen: self.route_pulse_gen,

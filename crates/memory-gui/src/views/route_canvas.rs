@@ -176,6 +176,7 @@ struct ActiveSignal {
     /// 0 = L0, 1 = L1, 2 = L2
     tier_idx: usize,
     orb_idx: usize,
+    items_count: usize,
     is_write: bool,
     hit: bool,
     color: u32,
@@ -207,6 +208,7 @@ struct FlowModel {
     inspect: Option<RouteCanvasTarget>,
     hovered: Option<RouteCanvasTarget>,
     pinned: Option<RouteCanvasTarget>,
+    l2_hover_bar: Option<usize>,
     hub_flipped: bool,
 }
 
@@ -225,6 +227,9 @@ struct CoinPose {
 struct PulseBurstRender {
     agent_idx: Option<usize>,
     orb_idx: Option<usize>,
+    tier_idx: usize,
+    bar_idx: Option<usize>,
+    items_count: usize,
     from_l2: bool,
     is_write: bool,
     progress: f32,
@@ -235,12 +240,162 @@ struct PulseBurstRender {
 struct ActiveBurstDriver {
     agent_idx: Option<usize>,
     orb_idx: Option<usize>,
+    tier_idx: usize,
+    bar_idx: Option<usize>,
+    items_count: usize,
     from_l2: bool,
     is_write: bool,
     started_at: std::time::Instant,
     color: u32,
     manual_gen: u64,
     live_eid: i64,
+}
+
+#[derive(Clone, Copy)]
+struct HubPrismBezel {
+    sweep_ang: f32,
+    span: f32,
+    alpha: f32,
+    color: Hsla,
+    closure: f32,
+    ripple_q: Option<f32>,
+    ripple_color: Hsla,
+}
+
+#[derive(Clone, Copy, Default)]
+struct WriteResonanceEval {
+    ag_env: f32,
+    ag_ripple_q: Option<f32>,
+    bezel_env: f32,
+    bezel_t: f32,
+    bezel_span: f32,
+    wash_in_alpha: f32,
+    wash_out_alpha: f32,
+    land_q: Option<f32>,
+    hub_closure: f32,
+    orb_swell: f32,
+    orb_wobble_q: f32,
+    orb_wobble_env: f32,
+    orb_flash: f32,
+    orb_sat_boost: f32,
+    l2_wave_env: f32,
+    l2_wave_q: f32,
+}
+
+fn tier_write_color(tier_idx: usize, dark: bool) -> u32 {
+    let p = pal();
+    match tier_idx {
+        0 => p.indigo,
+        1 => p.teal,
+        _ => {
+            if dark {
+                p.ochre
+            } else {
+                p.ochre_border
+            }
+        }
+    }
+}
+
+fn shortest_angle_diff(from: f32, to: f32) -> f32 {
+    let mut d = (to - from) % TAU;
+    if d > PI {
+        d -= TAU;
+    } else if d < -PI {
+        d += TAU;
+    }
+    d
+}
+
+fn mix_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let u = t.clamp(0.0, 1.0);
+    let mut dh = b.h - a.h;
+    if dh > 0.5 {
+        dh -= 1.0;
+    } else if dh < -0.5 {
+        dh += 1.0;
+    }
+    Hsla {
+        h: (a.h + dh * u).rem_euclid(1.0),
+        s: a.s + (b.s - a.s) * u,
+        l: a.l + (b.l - a.l) * u,
+        a: a.a + (b.a - a.a) * u,
+    }
+}
+
+/// Pure 3-beat evaluator for Option C (`棱镜光韵`) write resonance.
+/// Strictly returns zero active energy at `prog <= 0.0` and `prog >= 1.0` for seamless wraps.
+fn eval_write_resonance(tier_idx: usize, prog: f32) -> WriteResonanceEval {
+    let p = prog.clamp(0.0, 1.0);
+    if p <= 0.0001 || p >= 0.9999 {
+        return WriteResonanceEval::default();
+    }
+    let mut out = WriteResonanceEval::default();
+
+    // Beat 1 (0.00..0.42): Source agent spring breath, aurora lean, acoustic rings
+    if p < 0.42 {
+        let b1 = (p / 0.42).clamp(0.0, 1.0);
+        out.ag_env = (b1 * PI).sin();
+        out.ag_ripple_q = Some(b1);
+    }
+
+    // Beat 2 (0.15..0.65): Dual-ring M prism bezel refraction sweep & faint caustic wash
+    if p > 0.15 && p < 0.65 {
+        let b2 = ((p - 0.15) / 0.50).clamp(0.0, 1.0);
+        let e2 = ease_in_out_cubic(b2);
+        out.bezel_env = (b2 * PI).sin();
+        out.bezel_t = e2;
+        out.bezel_span = if tier_idx == 0 {
+            0.55 + e2 * 0.95
+        } else {
+            0.58
+        };
+        if b2 < 0.52 {
+            out.wash_in_alpha = 0.042 * ((b2 / 0.52) * PI).sin();
+        }
+        if tier_idx >= 1 && b2 > 0.30 {
+            let w2 = ((b2 - 0.30) / 0.70).clamp(0.0, 1.0);
+            out.wash_out_alpha = 0.050 * (w2 * PI).sin();
+        }
+    }
+
+    // Beat 3 (0.38..1.00): Target tier tactile landing isolated strictly to `tier_idx`
+    if p > 0.38 {
+        let q = ((p - 0.38) / 0.62).clamp(0.0, 1.0);
+        let env = (q * PI).sin();
+        out.land_q = Some(q);
+        match tier_idx {
+            0 => {
+                out.hub_closure = env;
+            }
+            1 => {
+                out.orb_swell = env * 3.5;
+                out.orb_wobble_q = q;
+                out.orb_wobble_env = (-3.4 * q).exp() * (1.0 - q);
+                out.orb_flash = (1.0 - q).powf(1.4) * 0.50;
+                out.orb_sat_boost = env;
+            }
+            _ => {
+                out.l2_wave_env = env;
+                out.l2_wave_q = q;
+            }
+        }
+    }
+
+    out
+}
+
+fn l2_write_bar_wave(bar_idx: usize, target_bar: usize, q: f32, env: f32) -> f32 {
+    if env <= 0.001 {
+        return 0.0;
+    }
+    let d = (bar_idx as f32 - target_bar as f32).abs();
+    if d > 11.0 {
+        return 0.0;
+    }
+    let spatial = (-(d * d) / 18.0).exp();
+    let wave = ((d * 0.82 - q * 5.2).cos() * 0.55 + 0.65).max(0.0);
+    wave * spatial * env
 }
 
 fn format_event_summary(ev: &CacheEventRecord) -> String {
@@ -454,11 +609,7 @@ pub fn render_route_canvas(
         let elapsed_ms = b.started_at.elapsed().as_secs_f32() * 1000.0;
         if !app.is_demo_mode && elapsed_ms < PULSE_DRIVER_MS as f32 {
             let color = if b.is_write {
-                if is_dark_mode() {
-                    pal().ochre
-                } else {
-                    pal().ochre_border
-                }
+                tier_write_color(b.tier_idx, is_dark_mode())
             } else if let Some(ai) = b.agent_idx {
                 model
                     .agents
@@ -477,6 +628,9 @@ pub fn render_route_canvas(
             Some(ActiveBurstDriver {
                 agent_idx: b.agent_idx,
                 orb_idx: b.orb_idx,
+                tier_idx: b.tier_idx,
+                bar_idx: b.bar_idx,
+                items_count: b.items_count.max(1),
                 from_l2: false,
                 is_write: b.is_write,
                 started_at: b.started_at,
@@ -503,11 +657,7 @@ pub fn render_route_canvas(
             return None;
         }
         let color = if sig.is_write {
-            if is_dark_mode() {
-                pal().ochre
-            } else {
-                pal().ochre_border
-            }
+            tier_write_color(sig.tier_idx, is_dark_mode())
         } else if let Some(ai) = sig.agent_idx {
             model
                 .agents
@@ -518,10 +668,20 @@ pub fn render_route_canvas(
             sig.color
         };
         let orb_idx = (sig.tier_idx >= 1 && !model.l1_orbs.is_empty()).then_some(sig.orb_idx);
+        let bar_idx = (sig.tier_idx == 2).then(|| {
+            model
+                .l1_orbs
+                .get(sig.orb_idx)
+                .map(|o| o.l2_bar_idx.min(L2_BAR_COUNT - 1))
+                .unwrap_or(L2_BAR_COUNT / 2)
+        });
         let from_l2 = !sig.is_write && sig.tier_idx == 2;
         Some(ActiveBurstDriver {
             agent_idx: sig.agent_idx,
             orb_idx,
+            tier_idx: sig.tier_idx,
+            bar_idx,
+            items_count: sig.items_count.max(1),
             from_l2,
             is_write: sig.is_write,
             started_at,
@@ -610,7 +770,16 @@ pub fn render_route_canvas(
             this.clear_route_pinned_target(cx);
         }));
 
-    let l2_band_hit = div()
+    const L2_ZONES: usize = 16;
+    let active_write_agent = model
+        .signal
+        .as_ref()
+        .and_then(|s| s.agent_idx)
+        .or_else(|| match model.pinned {
+            Some(RouteCanvasTarget::Agent(ai)) => Some(ai),
+            _ => None,
+        });
+    let mut l2_band_hit = h_flex()
         .id("rc-l2-band")
         .absolute()
         .bottom(px(0.0))
@@ -619,15 +788,31 @@ pub fn render_route_canvas(
         .h(px(58.0))
         .cursor_pointer()
         .on_hover(cx.listener(|this, is_over: &bool, _, cx| {
-            if *is_over {
-                this.set_route_hover_target(Some(RouteCanvasTarget::L2Band), cx);
-            } else if this.route_hover_target == Some(RouteCanvasTarget::L2Band) {
-                this.set_route_hover_target(None, cx);
+            if !*is_over {
+                this.set_route_l2_hover_bar(None, cx);
             }
-        }))
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.toggle_route_pinned_target(RouteCanvasTarget::L2Band, cx);
         }));
+    for s in 0..L2_ZONES {
+        let bar_idx = ((((s as f32 + 0.5) / L2_ZONES as f32) * (L2_BAR_COUNT - 1) as f32)
+            .round() as usize)
+            .clamp(3, L2_BAR_COUNT - 4);
+        l2_band_hit = l2_band_hit.child(
+            div()
+                .id(SharedString::from(format!("rc-l2-strip-{s}")))
+                .flex_1()
+                .h_full()
+                .cursor_pointer()
+                .on_hover(cx.listener(move |this, is_over: &bool, _, cx| {
+                    if *is_over {
+                        this.set_route_l2_hover_bar(Some(bar_idx), cx);
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_route_pinned_target(RouteCanvasTarget::L2Band, cx);
+                    this.trigger_route_pulse(active_write_agent, None, 2, Some(bar_idx), 1, true, cx);
+                })),
+        );
+    }
 
     let droplets_hit_layer = render_l1_droplets_hit_overlay(&model, layout, compact, cx);
     let hub_hit_size = layout.coin_size + 18.0;
@@ -653,7 +838,8 @@ pub fn render_route_canvas(
 
     let agents_overlay = render_orbital_agents_overlay(&model, layout, compact, cx);
     let edge_pills = render_edge_tier_pills(&model, layout, compact, cx);
-    let tooltip_overlay = render_l1_hover_tooltip(&model, layout, compact);
+    let tooltip_overlay = render_l1_hover_tooltip(&model, layout, compact)
+        .or_else(|| render_agent_hover_tooltip(&model, layout, compact));
 
     let stage = div()
         .relative()
@@ -772,12 +958,18 @@ fn render_core_and_burst_layer(
                         (ems < PULSE_DRIVER_MS as f32).then_some(PulseBurstRender {
                             agent_idx: b.agent_idx,
                             orb_idx: b.orb_idx,
+                            tier_idx: b.tier_idx,
+                            bar_idx: b.bar_idx,
+                            items_count: b.items_count,
                             from_l2: b.from_l2,
                             is_write: b.is_write,
                             progress: prog,
                             color: b.color,
                         })
                     });
+                    let write_toast = burst
+                        .filter(|b| b.is_write && animate_live)
+                        .and_then(|b| build_write_toast(&m, layout, b));
                     let back_alpha = ((-pose.front_nz - 0.40) / 0.56).clamp(0.0, 1.0);
                     let mm = m.clone();
                     el.child(
@@ -800,6 +992,7 @@ fn render_core_and_burst_layer(
                         .inset_0(),
                     )
                     .child(build_back_text(back_alpha))
+                    .when_some(write_toast, |el, toast| el.child(toast))
                 },
             )
             .into_any_element()
@@ -948,7 +1141,7 @@ fn render_l1_droplets_hit_overlay(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_route_pinned_target(target, cx);
                     // Independent L1 -> L0 siphon burst (does not illuminate top Agents).
-                    this.trigger_route_pulse(None, Some(i), false, cx);
+                    this.trigger_route_pulse(None, Some(i), 1, None, 1, false, cx);
                 }))
                 .when(!compact, |el| {
                     el.when_some(orb.micro_label.clone(), |el, lbl| {
@@ -1101,6 +1294,119 @@ fn render_l1_hover_tooltip(
     )
 }
 
+fn render_agent_hover_tooltip(
+    model: &FlowModel,
+    layout: StageLayout,
+    compact: bool,
+) -> Option<AnyElement> {
+    let Some(RouteCanvasTarget::Agent(ai)) = model.hovered else {
+        return None;
+    };
+    let ag = model.agents.get(ai)?;
+    let p = pal();
+    let dark = is_dark_mode();
+    let (nx, base_y, dx, dy) = layout.agent_orbital_coords(ai, 1.0);
+    let tt_w = if compact { 208.0 } else { 236.0 };
+    let left_offset = if nx < 0.28 {
+        -tt_w * 0.22 + dx
+    } else if nx > 0.72 {
+        -tt_w * 0.78 + dx
+    } else {
+        -tt_w * 0.5 + dx
+    };
+    let top_y = base_y + dy + layout.medallion_size * 0.5 + 32.0;
+    let status_text = if ag.wired {
+        t!("route.agent_wired").into_owned()
+    } else if ag.detected {
+        t!("route.agent_detected").into_owned()
+    } else {
+        t!("route.agent_missing").into_owned()
+    };
+    let status_tone = if ag.wired {
+        PillTone::Ok
+    } else if ag.detected {
+        PillTone::Ochre
+    } else {
+        PillTone::Neutral
+    };
+    let mut stats = vec![t!(
+        "route.agent_sessions",
+        count = format_int_commas(ag.sessions_count)
+    )
+    .into_owned()];
+    if ag.calls_7d > 0 {
+        stats.push(t!("route.agent_reads_7d", count = ag.calls_7d).into_owned());
+    }
+    if ag.writes_7d > 0 {
+        stats.push(t!("route.agent_writes_7d", count = ag.writes_7d).into_owned());
+    }
+
+    Some(
+        div()
+            .id("rc-agent-tooltip")
+            .absolute()
+            .left(relative(nx))
+            .ml(px(left_offset))
+            .top(px(top_y))
+            .w(px(tt_w))
+            .p(px(SPACE_3))
+            .rounded(px(12.))
+            .bg(Hsla {
+                a: if dark { 0.94 } else { 0.96 },
+                ..Hsla::from(rgb(p.bg_card))
+            })
+            .border_1()
+            .border_color(rgb(p.border))
+            .shadow(modal_shadow())
+            .flex()
+            .flex_col()
+            .gap(px(SPACE_1))
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(SPACE_2))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(SPACE_INLINE))
+                            .child(agent_brand_icon(ag.id, 13.0, Hsla::from(rgb(ag.accent))))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_CAPTION))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.ink_focal))
+                                    .child(ag.label.clone()),
+                            ),
+                    )
+                    .child(pill(status_text, status_tone)),
+            )
+            .child(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(FONT_MONO_META))
+                    .text_color(rgb(p.ink_muted))
+                    .child(stats.join(" · ")),
+            )
+            .when(!ag.latest_session_title.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_size(px(FONT_MONO_META))
+                        .text_color(rgb(p.ink_2))
+                        .truncate()
+                        .child(
+                            t!(
+                                "route.agent_latest",
+                                title = truncate_chars(&ag.latest_session_title, 28)
+                            )
+                            .into_owned(),
+                        ),
+                )
+            })
+            .into_any_element(),
+    )
+}
+
 /// Official brand SVG medallions centered mathematically on `(pt.0, pt.1)` along the orbital arc.
 fn render_orbital_agents_overlay(
     model: &FlowModel,
@@ -1189,7 +1495,7 @@ fn render_orbital_agents_overlay(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_route_pinned_target(target, cx);
                     // Independent L0 <-> Agent recall burst (does not illuminate L1 or L2).
-                    this.trigger_route_pulse(Some(idx), None, false, cx);
+                    this.trigger_route_pulse(Some(idx), None, 0, None, 1, false, cx);
                 }))
                 // Circular brand medallion strictly centered at (pt.0, pt.1) on the orbital tick arc.
                 .child(
@@ -1464,18 +1770,48 @@ fn render_edge_tier_pills(
                 )),
         )
         // Right edge live readouts
-        .child(
+        .child({
+            let replay_spec = model.signal.as_ref().map(|sig| {
+                let orb_opt =
+                    (sig.tier_idx >= 1 && !model.l1_orbs.is_empty()).then_some(sig.orb_idx);
+                let bar_opt = (sig.tier_idx == 2).then(|| {
+                    model
+                        .l1_orbs
+                        .get(sig.orb_idx)
+                        .map(|o| o.l2_bar_idx.min(L2_BAR_COUNT - 1))
+                        .unwrap_or(L2_BAR_COUNT / 2)
+                });
+                (
+                    sig.agent_idx,
+                    orb_opt,
+                    sig.tier_idx,
+                    bar_opt,
+                    sig.items_count,
+                    sig.is_write,
+                )
+            });
             div()
+                .id("rc-pill-sig-replay")
                 .absolute()
                 .right(px(SPACE_4))
                 .top(px(layout.hub_y - 13.0))
+                .rounded_full()
+                .cursor_pointer()
+                .hover(|s| s.opacity(0.90))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some((ai, oi, ti, bi, cnt, is_w)) = replay_spec {
+                        this.trigger_route_pulse(ai, oi, ti, bi, cnt, is_w, cx);
+                    } else {
+                        this.trigger_route_pulse(None, None, 0, None, 1, true, cx);
+                    }
+                }))
                 .child(make_right_pill(
                     l0_right_dot,
                     l0_right_text,
                     l0_right_brd,
                     l0_right_fg,
-                )),
-        )
+                ))
+        })
         .child(
             div()
                 .absolute()
@@ -2470,6 +2806,7 @@ fn build_flow_model(
             agent_idx,
             tier_idx,
             orb_idx,
+            items_count: ev.items_returned.max(1) as usize,
             is_write,
             hit: ev.hit,
             color,
@@ -2497,6 +2834,7 @@ fn build_flow_model(
         inspect,
         hovered: app.route_hover_target,
         pinned: app.route_pinned_target,
+        l2_hover_bar: app.route_l2_hover_bar,
         hub_flipped: app.route_hub_flipped,
     }
 }
@@ -3147,20 +3485,31 @@ fn paint_l2_spectrum(
             }),
         );
 
-        // Glow dot appears ONLY when an actual archive write-back droplet lands here.
-        if b.archive_glow > 0.18 {
-            for (r, a) in [(9.0, 0.14), (4.8, 0.36), (2.2, 0.85)] {
-                paint_disc(
-                    window,
-                    b.cx,
-                    b.top_y,
-                    r,
-                    Hsla {
-                        a: a * b.archive_glow,
-                        ..amber
-                    },
-                );
-            }
+        // Sleek meniscus crown + pinpoint warm specular tip ONLY when a write wave crests here.
+        if b.archive_glow > 0.22 {
+            let cap_r = (b.bar_w * 0.34).clamp(1.2, 2.2);
+            paint_disc(
+                window,
+                b.cx,
+                b.top_y + 1.4,
+                cap_r * 2.1,
+                Hsla {
+                    a: 0.22 * b.archive_glow,
+                    ..amber
+                },
+            );
+            paint_disc(
+                window,
+                b.cx,
+                b.top_y + 1.4,
+                cap_r,
+                Hsla {
+                    h: amber.h,
+                    s: (amber.s * 0.45).min(1.0),
+                    l: if dark { 0.88 } else { 0.97 },
+                    a: 0.86 * b.archive_glow,
+                },
+            );
         }
     }
 }
@@ -3193,11 +3542,15 @@ fn paint_ambient_scene(
 
     // Strictly decoupled layer focus masks (Point 3.3).
     let mut focus_agent = [0.0_f32; 5];
+    let mut focus_agent_lean = [0.0_f32; 5];
     let mut focus_orb = vec![0.0_f32; model.l1_orbs.len()];
     let mut archive_glow = [0.0_f32; L2_BAR_COUNT];
     let mut read_l2_bar: Option<usize> = None;
     let mut emphasize_all_l2 = false;
     let mut sector_target: Option<(f32, u32)> = None;
+    let mut sector_span: f32 = 0.22;
+    let mut write_res: Option<WriteResonanceEval> = None;
+    let mut write_tier_hex: u32 = p.teal;
 
     match inspect {
         Some(RouteCanvasTarget::Agent(ai)) => {
@@ -3221,33 +3574,73 @@ fn paint_ambient_scene(
         }
         None => {
             if let Some(sig) = active_sig {
-                if let Some(ai) = sig.agent_idx {
-                    if ai < 5 {
-                        focus_agent[ai] = 1.0;
-                        if let Some(ag) = model.agents.get(ai) {
-                            let c = if sig.is_write {
-                                if dark { p.ochre } else { p.ochre_border }
-                            } else {
-                                ag.aurora
-                            };
-                            sector_target = Some((layout.agent_angle(ai), c));
+                if sig.is_write {
+                    let prog = if animate_live { t } else { DEMO_PHASE };
+                    let wr = eval_write_resonance(sig.tier_idx, prog);
+                    let tw_hex = tier_write_color(sig.tier_idx, dark);
+                    write_tier_hex = tw_hex;
+                    write_res = Some(wr);
+                    if let Some(ai) = sig.agent_idx {
+                        if ai < 5 {
+                            focus_agent[ai] = 0.28_f32.max(wr.ag_env);
+                            focus_agent_lean[ai] = wr.ag_env * 8.0;
+                            sector_span = 0.22 + wr.ag_env * 0.12;
+                            if let Some(ag) = model.agents.get(ai) {
+                                let blended = mix_hsla(
+                                    Hsla::from(rgb(ag.aurora)),
+                                    Hsla::from(rgb(tw_hex)),
+                                    (wr.ag_env * 0.72).clamp(0.0, 1.0),
+                                );
+                                sector_target = Some((layout.agent_angle(ai), hsla_to_u32_rgb(blended)));
+                            }
                         }
                     }
-                }
-                if sig.tier_idx >= 1 && sig.orb_idx < focus_orb.len() {
-                    focus_orb[sig.orb_idx] = 0.90;
-                }
-                if sig.tier_idx == 2 {
-                    let bi = if sig.orb_idx < model.l1_orbs.len() {
-                        model.l1_orbs[sig.orb_idx]
-                            .l2_bar_idx
-                            .min(L2_BAR_COUNT - 1)
-                    } else {
-                        L2_BAR_COUNT / 2
-                    };
-                    if sig.is_write {
-                        archive_glow[bi] = 0.90;
-                    } else {
+                    if sig.tier_idx == 1 && sig.orb_idx < focus_orb.len() {
+                        focus_orb[sig.orb_idx] = (wr.orb_sat_boost * 0.90).max(0.0);
+                        let target_cluster = model.l1_orbs[sig.orb_idx].cluster;
+                        for (j, orb) in model.l1_orbs.iter().enumerate() {
+                            if j != sig.orb_idx && orb.cluster == target_cluster {
+                                focus_orb[j] = focus_orb[j].max(wr.orb_sat_boost * 0.42);
+                            }
+                        }
+                    }
+                    if sig.tier_idx == 2 {
+                        let bi = if sig.orb_idx < model.l1_orbs.len() {
+                            model.l1_orbs[sig.orb_idx]
+                                .l2_bar_idx
+                                .min(L2_BAR_COUNT - 1)
+                        } else {
+                            L2_BAR_COUNT / 2
+                        };
+                        for (i, slot) in archive_glow.iter_mut().enumerate() {
+                            *slot = (*slot).max(l2_write_bar_wave(
+                                i,
+                                bi,
+                                wr.l2_wave_q,
+                                wr.l2_wave_env,
+                            ));
+                        }
+                    }
+                } else {
+                    if let Some(ai) = sig.agent_idx {
+                        if ai < 5 {
+                            focus_agent[ai] = 1.0;
+                            if let Some(ag) = model.agents.get(ai) {
+                                sector_target = Some((layout.agent_angle(ai), ag.aurora));
+                            }
+                        }
+                    }
+                    if sig.tier_idx >= 1 && sig.orb_idx < focus_orb.len() {
+                        focus_orb[sig.orb_idx] = 0.90;
+                    }
+                    if sig.tier_idx == 2 {
+                        let bi = if sig.orb_idx < model.l1_orbs.len() {
+                            model.l1_orbs[sig.orb_idx]
+                                .l2_bar_idx
+                                .min(L2_BAR_COUNT - 1)
+                        } else {
+                            L2_BAR_COUNT / 2
+                        };
                         read_l2_bar = Some(bi);
                     }
                 }
@@ -3255,12 +3648,25 @@ fn paint_ambient_scene(
         }
     }
 
-    // 1. Upper ceiling aurora watercolor light fields (10 soft concentric ellipses)
+    // Smooth magnetic meniscus lift across L2 bars when hovering L2 strip
+    if let Some(hb) = model.l2_hover_bar {
+        let hbf = hb.min(L2_BAR_COUNT - 1) as f32;
+        for (i, slot) in archive_glow.iter_mut().enumerate() {
+            let d = (i as f32 - hbf).abs();
+            if d <= 10.0 {
+                let mag = (-(d * d) / 14.0).exp() * 0.68;
+                *slot = (*slot).max(mag);
+            }
+        }
+    }
+
+    // 1. Upper ceiling aurora watercolor light fields (18 soft concentric ellipses)
     let aurora_bloom: f32 = if dark { 0.42 } else { 0.34 };
     let aurora_idle: f32 = if dark { 0.08 } else { 0.06 };
     for (idx, ag) in model.agents.iter().enumerate() {
         let base = g.agent_base_pos(idx);
         let intensity = aurora_idle.max(focus_agent[idx]);
+        let lean_y = focus_agent_lean[idx];
         let shimmer_x = if animate_live {
             (t * TAU + idx as f32 * 1.7).sin() * 7.0
         } else {
@@ -3276,7 +3682,7 @@ fn paint_ambient_scene(
             fill_ellipse(
                 window,
                 base.0 + shimmer_x,
-                base.1 - 12.0,
+                base.1 - 12.0 + lean_y,
                 rx_base * frac,
                 ry_base * frac,
                 Hsla { a, ..ag_hsla },
@@ -3348,8 +3754,8 @@ fn paint_ambient_scene(
             g.hub_y,
             g.orbit_rx,
             g.orbit_ry,
-            ang - 0.22,
-            ang + 0.22,
+            ang - sector_span,
+            ang + sector_span,
             16,
             2.4,
             Hsla {
@@ -3404,8 +3810,89 @@ fn paint_ambient_scene(
         .collect();
 
     // 4. Asynchronous Zero-G Condensation Drops & Metaball Fusion Pre-pass
-    let (drops, deforms) =
+    let (drops, mut deforms) =
         eval_condensation_streams(&model.l1_orbs, &orb_positions, &l2_bars, &slots);
+
+    // Inject Option C Beat 2 whisper caustic washes & Beat 3 L1 droplet resonance for ambient writes
+    if let (Some(sig), Some(wr)) = (active_sig, write_res) {
+        let tier_col = Hsla::from(rgb(write_tier_hex));
+        if wr.wash_in_alpha > 0.003 {
+            if let Some(ai) = sig.agent_idx {
+                let ag_pt = g.agent_pos(ai, 1.0);
+                let ag_col = model
+                    .agents
+                    .get(ai)
+                    .map(|a| Hsla::from(rgb(a.aurora)))
+                    .unwrap_or(tier_col);
+                paint_caustic_wash(
+                    window,
+                    ag_pt.0,
+                    ag_pt.1 + 18.0,
+                    g.cx,
+                    g.hub_y,
+                    ag_col,
+                    wr.wash_in_alpha,
+                    58.0,
+                );
+            }
+        }
+        if wr.wash_out_alpha > 0.003 && sig.tier_idx >= 1 {
+            let dest = if sig.tier_idx == 1 {
+                orb_positions.get(sig.orb_idx).copied()
+            } else {
+                let bi = model
+                    .l1_orbs
+                    .get(sig.orb_idx)
+                    .map(|o| o.l2_bar_idx.min(l2_bars.len().saturating_sub(1)))
+                    .unwrap_or(l2_bars.len() / 2);
+                l2_bars.get(bi).map(|b| (b.cx, b.top_y))
+            };
+            if let Some(d_pt) = dest {
+                paint_caustic_wash(
+                    window,
+                    g.cx,
+                    g.hub_y,
+                    d_pt.0,
+                    d_pt.1,
+                    tier_col,
+                    wr.wash_out_alpha,
+                    66.0,
+                );
+            }
+        }
+        if sig.tier_idx == 1 && sig.orb_idx < deforms.len() {
+            let target_oi = sig.orb_idx;
+            deforms[target_oi].swell_r = deforms[target_oi].swell_r.max(wr.orb_swell);
+            deforms[target_oi].flash = deforms[target_oi].flash.max(wr.orb_flash);
+            if wr.orb_wobble_env > deforms[target_oi].wobble_env {
+                deforms[target_oi].wobble_q = wr.orb_wobble_q;
+                deforms[target_oi].wobble_env = wr.orb_wobble_env;
+            }
+            let target_cluster = model.l1_orbs[target_oi].cluster;
+            for (j, orb) in model.l1_orbs.iter().enumerate() {
+                if j != target_oi && orb.cluster == target_cluster {
+                    deforms[j].swell_r += wr.orb_sat_boost * 1.1;
+                }
+            }
+            if wr.orb_sat_boost > 0.04 {
+                if let Some(&opt) = orb_positions.get(target_oi) {
+                    let r = model.l1_orbs[target_oi].radius;
+                    for (mul, a) in [(2.15, 0.045), (1.45, 0.065)] {
+                        paint_disc(
+                            window,
+                            opt.0,
+                            opt.1 + 4.0,
+                            r * mul,
+                            Hsla {
+                                a: a * wr.orb_sat_boost * if dark { 1.35 } else { 1.0 },
+                                ..tier_col
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     // Render rising water droplets & concave metaball fusion bridges underneath host droplets.
     for drop in &drops {
@@ -3490,33 +3977,43 @@ fn paint_ambient_scene(
         );
     }
 
-    // 7. Ambient live flow beam (strictly respects signal tier!)
+    // 7. Ambient live flow layer: Option C write resonance vs untouched recall aurora beam!
     if let Some(sig) = active_sig {
-        let prog = if animate_live { t } else { DEMO_PHASE };
-        let color = if sig.is_write {
-            if dark { p.ochre } else { p.ochre_border }
-        } else if let Some(ai) = sig.agent_idx {
-            model
-                .agents
-                .get(ai)
-                .map(|a| a.aurora)
-                .unwrap_or(sig.color)
-        } else {
-            sig.color
-        };
         if sig.is_write {
-            paint_archive_gravity_drop(
-                window,
-                &g,
-                &model.l1_orbs,
-                &orb_positions,
-                &l2_bars,
-                sig.agent_idx,
-                Some(sig.orb_idx),
-                prog,
-                color,
-            );
+            if let Some(wr) = write_res {
+                let tier_col = Hsla::from(rgb(write_tier_hex));
+                if let (Some(ai), Some(rq)) = (sig.agent_idx, wr.ag_ripple_q) {
+                    let ag_pt = g.agent_pos(ai, 1.0);
+                    paint_agent_acoustic_rings(
+                        window,
+                        ag_pt.0,
+                        ag_pt.1,
+                        layout.medallion_size * 0.5 + 4.0,
+                        rq,
+                        tier_col,
+                    );
+                }
+                if sig.tier_idx == 1 {
+                    if let (Some(rq), Some(&opt), Some(orb)) = (
+                        wr.land_q,
+                        orb_positions.get(sig.orb_idx),
+                        model.l1_orbs.get(sig.orb_idx),
+                    ) {
+                        paint_l1_water_rings(window, opt.0, opt.1, orb.radius, rq, tier_col);
+                    }
+                }
+            }
         } else {
+            let prog = if animate_live { t } else { DEMO_PHASE };
+            let color = if let Some(ai) = sig.agent_idx {
+                model
+                    .agents
+                    .get(ai)
+                    .map(|a| a.aurora)
+                    .unwrap_or(sig.color)
+            } else {
+                sig.color
+            };
             let orb_opt = if sig.tier_idx == 0 {
                 None
             } else if !model.l1_orbs.is_empty() {
@@ -4334,113 +4831,357 @@ fn paint_recall_aurora_beam(
     }
 }
 
-/// 3-stage amber write-back gravity droplet: Top Agent -> L0 -> L1 Droplet -> L2 bar.
+fn hsla_to_u32_rgb(c: Hsla) -> u32 {
+    let rgba: gpui_kit::Rgba = c.into();
+    let r = (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let g = (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let b = (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (r << 16) | (g << 8) | b
+}
+
+/// Whisper-faint directional caustic wash drawn via stacked soft translucent discs (zero hard lines).
 #[allow(clippy::too_many_arguments)]
-fn paint_archive_gravity_drop(
+fn paint_caustic_wash(
     window: &mut Window,
-    g: &StageGeom,
-    l1_orbs: &[L1Orb],
-    orb_positions: &[(f32, f32)],
-    l2_bars: &[L2BarGeom],
-    agent_idx: Option<usize>,
-    orb_idx: Option<usize>,
-    prog: f32,
-    color_hex: u32,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    color: Hsla,
+    max_alpha: f32,
+    radius: f32,
 ) {
-    let col = Hsla::from(rgb(color_hex));
-    if l1_orbs.is_empty() || orb_positions.is_empty() || l2_bars.is_empty() {
-        if let Some(ai) = agent_idx {
-            let ag_pt = g.agent_pos(ai, 0.8);
-            let start = (ag_pt.0, ag_pt.1 + g.layout.medallion_size * 0.5 + 4.0);
-            let end = (g.cx, g.hub_y - g.layout.coin_size * 0.34);
-            let bend = if ag_pt.0 < g.cx { 18.0 } else { -18.0 };
-            let p = ease_in_out_cubic(prog.clamp(0.0, 1.0));
-            for k in (1..=5).rev() {
-                let u = (p - k as f32 * 0.032).max(0.0);
-                let tx = start.0 + (end.0 - start.0) * u + (u * PI).sin() * bend;
-                let ty = start.1 + (end.1 - start.1) * u;
-                paint_disc(
-                    window,
-                    tx,
-                    ty,
-                    (3.4 - k as f32 * 0.45).max(1.0),
-                    Hsla {
-                        a: (1.0 - k as f32 / 6.0) * 0.48,
-                        ..col
-                    },
-                );
-            }
-            let hx = start.0 + (end.0 - start.0) * p + (p * PI).sin() * bend;
-            let hy = start.1 + (end.1 - start.1) * p;
-            fill_ellipse(window, hx, hy, 3.6, 5.2, Hsla { a: 0.94, ..col });
-        }
+    if max_alpha <= 0.003 {
         return;
     }
-    let oi = orb_idx.unwrap_or(0).min(orb_positions.len().saturating_sub(1));
-    let Some(&orb_pt) = orb_positions.get(oi) else {
+    const STEPS: usize = 5;
+    for i in 0..STEPS {
+        let f = (i as f32 + 0.5) / STEPS as f32;
+        let bell = (f * PI).sin();
+        let px_ = x0 + (x1 - x0) * f;
+        let py_ = y0 + (y1 - y0) * f;
+        let r = radius * (0.68 + bell * 0.36);
+        let a = max_alpha * (0.42 + bell * 0.58) * 0.46;
+        paint_disc(window, px_, py_, r, Hsla { a, ..color });
+    }
+}
+
+/// Dual staggered whisper-thin concentric glass rings around the writing Agent medallion.
+fn paint_agent_acoustic_rings(
+    window: &mut Window,
+    cx: f32,
+    cy: f32,
+    base_r: f32,
+    q: f32,
+    color: Hsla,
+) {
+    let q = q.clamp(0.0, 1.0);
+    if q <= 0.01 || q >= 0.99 {
         return;
-    };
-    let bar = l2_bars[l1_orbs[oi].l2_bar_idx.min(l2_bars.len().saturating_sub(1))];
-
-    let (start, end, bend, local_u) = if let Some(ai) = agent_idx {
-        let ag_pt = g.agent_pos(ai, 0.8);
-        if prog < 0.34 {
-            (
-                (ag_pt.0, ag_pt.1 + g.layout.medallion_size * 0.5 + 4.0),
-                (g.cx, g.hub_y - g.layout.coin_size * 0.34),
-                if ag_pt.0 < g.cx { 18.0 } else { -18.0 },
-                (prog / 0.34).clamp(0.0, 1.0),
-            )
-        } else if prog < 0.67 {
-            (
-                (g.cx, g.hub_y + g.layout.coin_size * 0.34),
-                orb_pt,
-                if orb_pt.0 < g.cx { -22.0 } else { 22.0 },
-                ((prog - 0.34) / 0.33).clamp(0.0, 1.0),
-            )
-        } else {
-            (
-                (orb_pt.0, orb_pt.1 + 12.0),
-                (bar.cx, bar.top_y - 4.0),
-                0.0,
-                ((prog - 0.67) / 0.33).clamp(0.0, 1.0),
-            )
-        }
-    } else if prog < 0.50 {
-        (
-            (bar.cx, bar.top_y - 4.0),
-            orb_pt,
-            0.0,
-            (prog / 0.50).clamp(0.0, 1.0),
-        )
-    } else {
-        (
-            orb_pt,
-            (g.cx, g.hub_y + g.layout.coin_size * 0.34),
-            if orb_pt.0 < g.cx { -18.0 } else { 18.0 },
-            ((prog - 0.50) / 0.50).clamp(0.0, 1.0),
-        )
-    };
-
-    let p = ease_in_out_cubic(local_u);
-    for k in (1..=5).rev() {
-        let u = (p - k as f32 * 0.032).max(0.0);
-        let tx = start.0 + (end.0 - start.0) * u + (u * PI).sin() * bend;
-        let ty = start.1 + (end.1 - start.1) * u;
-        paint_disc(
+    }
+    stroke_ellipse_arc(
+        window,
+        cx,
+        cy,
+        base_r + q * 24.0,
+        base_r + q * 24.0,
+        0.0,
+        TAU,
+        36,
+        1.1,
+        Hsla {
+            a: (1.0 - q).powf(1.75) * 0.46,
+            ..color
+        },
+    );
+    if q > 0.22 {
+        let q2 = (q - 0.22) / 0.78;
+        stroke_ellipse_arc(
             window,
-            tx,
-            ty,
-            (3.4 - k as f32 * 0.45).max(1.0),
+            cx,
+            cy,
+            base_r + q2 * 18.0,
+            base_r + q2 * 18.0,
+            0.0,
+            TAU,
+            32,
+            0.85,
             Hsla {
-                a: (1.0 - k as f32 / 6.0) * 0.48,
-                ..col
+                a: (1.0 - q2).powf(1.9) * 0.28,
+                ..color
             },
         );
     }
-    let hx = start.0 + (end.0 - start.0) * p + (p * PI).sin() * bend;
-    let hy = start.1 + (end.1 - start.1) * p;
-    fill_ellipse(window, hx, hy, 3.6, 5.2, Hsla { a: 0.94, ..col });
+}
+
+/// Dual staggered concentric elliptical water rings matching organic L1 droplet aspect ratio (`0.89`).
+fn paint_l1_water_rings(
+    window: &mut Window,
+    cx: f32,
+    cy: f32,
+    base_r: f32,
+    q: f32,
+    color: Hsla,
+) {
+    let q = q.clamp(0.0, 1.0);
+    if q <= 0.01 || q >= 0.99 {
+        return;
+    }
+    let r1 = base_r * 0.96 + q * base_r * 1.25;
+    stroke_ellipse_arc(
+        window,
+        cx,
+        cy,
+        r1,
+        r1 * 0.89,
+        0.0,
+        TAU,
+        36,
+        1.2,
+        Hsla {
+            a: (1.0 - q).powf(1.75) * 0.54,
+            ..color
+        },
+    );
+    if q > 0.18 {
+        let q2 = (q - 0.18) / 0.82;
+        let r2 = base_r * 0.96 + q2 * base_r * 0.98;
+        stroke_ellipse_arc(
+            window,
+            cx,
+            cy,
+            r2,
+            r2 * 0.89,
+            0.0,
+            TAU,
+            32,
+            0.95,
+            Hsla {
+                a: (1.0 - q2).powf(1.85) * 0.32,
+                ..color
+            },
+        );
+    }
+}
+
+fn compute_hub_prism_bezel(
+    g: &StageGeom,
+    model: &FlowModel,
+    orb_positions: &[(f32, f32)],
+    l2_bars: &[L2BarGeom],
+    burst: Option<PulseBurstRender>,
+    t: f32,
+    animate_live: bool,
+    dark: bool,
+) -> Option<HubPrismBezel> {
+    let resolve_write_bezel = |agent_idx: Option<usize>,
+                               tier_idx: usize,
+                               orb_idx: Option<usize>,
+                               bar_idx: Option<usize>,
+                               prog: f32|
+     -> Option<HubPrismBezel> {
+        let wr = eval_write_resonance(tier_idx, prog);
+        let tier_col = Hsla::from(rgb(tier_write_color(tier_idx, dark)));
+        let ag_pt = agent_idx.map(|ai| g.agent_pos(ai, 1.0));
+        let from_ang = ag_pt
+            .map(|p| (p.1 - g.hub_y).atan2(p.0 - g.cx))
+            .unwrap_or(-FRAC_PI_2);
+        let ag_col = agent_idx
+            .and_then(|ai| model.agents.get(ai))
+            .map(|a| Hsla::from(rgb(a.aurora)))
+            .unwrap_or(tier_col);
+        let to_ang = match tier_idx {
+            0 => from_ang + wr.bezel_t * 0.15,
+            1 => orb_idx
+                .and_then(|oi| orb_positions.get(oi).copied())
+                .map(|p| (p.1 - g.hub_y).atan2(p.0 - g.cx))
+                .unwrap_or(FRAC_PI_2),
+            _ => {
+                let bi = bar_idx
+                    .or_else(|| {
+                        orb_idx
+                            .and_then(|oi| model.l1_orbs.get(oi))
+                            .map(|o| o.l2_bar_idx)
+                    })
+                    .unwrap_or(L2_BAR_COUNT / 2)
+                    .min(l2_bars.len().saturating_sub(1));
+                l2_bars
+                    .get(bi)
+                    .map(|b| (b.top_y - g.hub_y).atan2(b.cx - g.cx))
+                    .unwrap_or(FRAC_PI_2)
+            }
+        };
+        let sweep_ang = if tier_idx == 0 {
+            to_ang
+        } else {
+            from_ang + shortest_angle_diff(from_ang, to_ang) * wr.bezel_t
+        };
+        let sweep_col = mix_hsla(ag_col, tier_col, (wr.bezel_t * 1.25).clamp(0.0, 1.0));
+        let ripple_q = if tier_idx == 0 { wr.land_q } else { None };
+        (wr.bezel_env > 0.01 || wr.hub_closure > 0.01 || ripple_q.is_some()).then_some(
+            HubPrismBezel {
+                sweep_ang,
+                span: wr.bezel_span,
+                alpha: wr.bezel_env * 0.90,
+                color: sweep_col,
+                closure: wr.hub_closure,
+                ripple_q,
+                ripple_color: tier_col,
+            },
+        )
+    };
+
+    if let Some(b) = burst {
+        if b.is_write {
+            return resolve_write_bezel(b.agent_idx, b.tier_idx, b.orb_idx, b.bar_idx, b.progress);
+        }
+    } else if animate_live {
+        if let Some(sig) = model.signal.as_ref().filter(|s| s.is_write) {
+            return resolve_write_bezel(sig.agent_idx, sig.tier_idx, Some(sig.orb_idx), None, t);
+        }
+    }
+
+    // Subtle directional bezel echo when hovering an Agent or L1 droplet
+    match model.hovered {
+        Some(RouteCanvasTarget::Agent(ai)) => {
+            let ag = model.agents.get(ai)?;
+            let pt = g.agent_pos(ai, 1.0);
+            let col = Hsla::from(rgb(ag.aurora));
+            Some(HubPrismBezel {
+                sweep_ang: (pt.1 - g.hub_y).atan2(pt.0 - g.cx),
+                span: 0.46,
+                alpha: 0.44,
+                color: col,
+                closure: 0.0,
+                ripple_q: None,
+                ripple_color: col,
+            })
+        }
+        Some(RouteCanvasTarget::Orb(oi)) => {
+            let orb = model.l1_orbs.get(oi)?;
+            let pt = orb_positions.get(oi).copied()?;
+            let col = Hsla::from(rgb(orb.color));
+            Some(HubPrismBezel {
+                sweep_ang: (pt.1 - g.hub_y).atan2(pt.0 - g.cx),
+                span: 0.46,
+                alpha: 0.44,
+                color: col,
+                closure: 0.0,
+                ripple_q: None,
+                ripple_color: col,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Floating frosted semantic micro-toast rendered during Beat 3 (`0.38..0.99`) of write bursts.
+fn build_write_toast(
+    model: &FlowModel,
+    layout: StageLayout,
+    b: PulseBurstRender,
+) -> Option<AnyElement> {
+    let wr = eval_write_resonance(b.tier_idx, b.progress);
+    let q = wr.land_q?;
+    if q <= 0.01 || q >= 0.96 {
+        return None;
+    }
+    let alpha = ((q / 0.88).min(1.0) * PI).sin().clamp(0.0, 1.0);
+    if alpha <= 0.04 {
+        return None;
+    }
+    let rise = ease_out_cubic((q * 1.15).min(1.0)) * 16.0;
+    let dark = is_dark_mode();
+    let p = pal();
+    let tier_hsla = Hsla::from(rgb(tier_write_color(b.tier_idx, dark)));
+    let text_col = if dark {
+        Hsla {
+            l: (tier_hsla.l + 0.16).min(0.92),
+            a: alpha,
+            ..tier_hsla
+        }
+    } else {
+        Hsla {
+            a: alpha,
+            ..tier_hsla
+        }
+    };
+    let (label, nx, base_y): (String, f32, f32) = match b.tier_idx {
+        0 => (
+            t!("route.write_toast_l0", count = b.items_count).into_owned(),
+            0.5,
+            layout.hub_y - layout.coin_size * 0.56 - 24.0,
+        ),
+        1 => {
+            let orb = b.orb_idx.and_then(|oi| model.l1_orbs.get(oi))?;
+            let kind_short = l1_kind_short_label(&orb.kind_key);
+            (
+                t!(
+                    "route.write_toast_l1",
+                    count = b.items_count,
+                    kind = kind_short
+                )
+                .into_owned(),
+                orb.nx,
+                layout.l1_y + orb.dy - orb.radius - 26.0,
+            )
+        }
+        _ => {
+            let bi = b
+                .bar_idx
+                .or_else(|| {
+                    b.orb_idx
+                        .and_then(|oi| model.l1_orbs.get(oi))
+                        .map(|o| o.l2_bar_idx)
+                })
+                .unwrap_or(L2_BAR_COUNT / 2)
+                .min(L2_BAR_COUNT - 1);
+            let frac = 0.04 + 0.92 * ((bi as f32 + 0.5) / L2_BAR_COUNT as f32);
+            (
+                t!("route.write_toast_l2", count = b.items_count).into_owned(),
+                frac,
+                layout.hub_y * 2.0 - 18.0,
+            )
+        }
+    };
+
+    let top_y = (base_y - rise).max(12.0);
+    let container_w = 104.0;
+    Some(
+        div()
+            .absolute()
+            .left(relative(nx))
+            .ml(px(-container_w * 0.5))
+            .top(px(top_y))
+            .w(px(container_w))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .h(px(20.))
+                    .px(px(SPACE_2))
+                    .rounded_full()
+                    .bg(Hsla {
+                        a: if dark { 0.90 * alpha } else { 0.92 * alpha },
+                        ..Hsla::from(rgb(p.bg_card))
+                    })
+                    .border_1()
+                    .border_color(Hsla {
+                        a: 0.52 * alpha,
+                        ..tier_hsla
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .font_family(MONO_FONT)
+                    .text_size(px(FONT_MONO_META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(text_col)
+                    .whitespace_nowrap()
+                    .child(label),
+            )
+            .into_any_element(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -4461,48 +5202,169 @@ fn paint_core_and_burst_scene(
     let g = StageGeom::from_bounds(bounds, layout);
     let dark = is_dark_mode();
     let t = phase.clamp(0.0, 1.0);
+    let orb_positions: Vec<(f32, f32)> = model
+        .l1_orbs
+        .iter()
+        .map(|o| g.droplet_pos(o, t, animate_live))
+        .collect();
+    let need_bars = burst.is_some_and(|b| b.is_write || b.from_l2)
+        || model.signal.as_ref().is_some_and(|s| s.is_write && s.tier_idx == 2);
+    let l2_bars = if need_bars {
+        compute_l2_bars(
+            &g,
+            model,
+            t,
+            animate_live,
+            dark,
+            &[0.0; L2_BAR_COUNT],
+            &[0.0; L2_BAR_COUNT],
+        )
+    } else {
+        Vec::new()
+    };
 
     if let Some(b) = burst {
-        let orb_positions: Vec<(f32, f32)> = model
-            .l1_orbs
-            .iter()
-            .map(|o| g.droplet_pos(o, t, animate_live))
-            .collect();
         if b.is_write {
-            let l2_bars = compute_l2_bars(
-                &g,
-                model,
-                t,
-                animate_live,
-                dark,
-                &[0.0; L2_BAR_COUNT],
-                &[0.0; L2_BAR_COUNT],
-            );
-            paint_archive_gravity_drop(
-                window,
-                &g,
-                &model.l1_orbs,
-                &orb_positions,
-                &l2_bars,
-                b.agent_idx,
-                b.orb_idx,
-                b.progress,
-                b.color,
-            );
+            let wr = eval_write_resonance(b.tier_idx, b.progress);
+            let tier_col = Hsla::from(rgb(tier_write_color(b.tier_idx, dark)));
+            // Beat 2 whisper caustic wash under M Core
+            if wr.wash_in_alpha > 0.003 {
+                if let Some(ai) = b.agent_idx {
+                    let ag_pt = g.agent_pos(ai, 1.0);
+                    let ag_col = model
+                        .agents
+                        .get(ai)
+                        .map(|a| Hsla::from(rgb(a.aurora)))
+                        .unwrap_or(tier_col);
+                    paint_caustic_wash(
+                        window,
+                        ag_pt.0,
+                        ag_pt.1 + 18.0,
+                        g.cx,
+                        g.hub_y,
+                        ag_col,
+                        wr.wash_in_alpha,
+                        58.0,
+                    );
+                }
+            }
+            if wr.wash_out_alpha > 0.003 && b.tier_idx >= 1 {
+                let dest = match b.tier_idx {
+                    1 => b.orb_idx.and_then(|oi| orb_positions.get(oi).copied()),
+                    _ => {
+                        let bi = b
+                            .bar_idx
+                            .or_else(|| {
+                                b.orb_idx
+                                    .and_then(|oi| model.l1_orbs.get(oi))
+                                    .map(|o| o.l2_bar_idx)
+                            })
+                            .unwrap_or(L2_BAR_COUNT / 2)
+                            .min(l2_bars.len().saturating_sub(1));
+                        l2_bars.get(bi).map(|bar| (bar.cx, bar.top_y))
+                    }
+                };
+                if let Some(d_pt) = dest {
+                    paint_caustic_wash(
+                        window,
+                        g.cx,
+                        g.hub_y,
+                        d_pt.0,
+                        d_pt.1,
+                        tier_col,
+                        wr.wash_out_alpha,
+                        66.0,
+                    );
+                }
+            }
+            // Beat 1 expanding acoustic glass rings around source Agent
+            if let (Some(ai), Some(rq)) = (b.agent_idx, wr.ag_ripple_q) {
+                let ag_pt = g.agent_pos(ai, 1.0);
+                paint_agent_acoustic_rings(
+                    window,
+                    ag_pt.0,
+                    ag_pt.1,
+                    layout.medallion_size * 0.5 + 4.0,
+                    rq,
+                    tier_col,
+                );
+            }
+            // Beat 3 target-tier landing rings & subtle wave glint
+            match b.tier_idx {
+                1 => {
+                    if let (Some(oi), Some(rq)) = (b.orb_idx, wr.land_q) {
+                        if let (Some(&opt), Some(orb)) = (orb_positions.get(oi), model.l1_orbs.get(oi)) {
+                            for (mul, a) in [(2.05, 0.045), (1.38, 0.070)] {
+                                paint_disc(
+                                    window,
+                                    opt.0,
+                                    opt.1 + 4.0,
+                                    orb.radius * mul,
+                                    Hsla {
+                                        a: a * wr.orb_sat_boost * if dark { 1.35 } else { 1.0 },
+                                        ..tier_col
+                                    },
+                                );
+                            }
+                            paint_l1_water_rings(window, opt.0, opt.1, orb.radius, rq, tier_col);
+                        }
+                    }
+                }
+                2 => {
+                    if wr.l2_wave_env > 0.02 && !l2_bars.is_empty() {
+                        let bi = b
+                            .bar_idx
+                            .or_else(|| {
+                                b.orb_idx
+                                    .and_then(|oi| model.l1_orbs.get(oi))
+                                    .map(|o| o.l2_bar_idx)
+                            })
+                            .unwrap_or(L2_BAR_COUNT / 2)
+                            .min(l2_bars.len().saturating_sub(1));
+                        for (i, bar) in l2_bars.iter().enumerate() {
+                            let wv = l2_write_bar_wave(i, bi, wr.l2_wave_q, wr.l2_wave_env);
+                            if wv > 0.10 {
+                                let lift = wv * 11.0;
+                                let top_y = bar.top_y - lift;
+                                window.paint_quad(
+                                    fill(
+                                        Bounds::new(
+                                            point(px(bar.cx - bar.bar_w * 0.5), px(top_y)),
+                                            size(px(bar.bar_w), px(bar.bar_h + lift)),
+                                        ),
+                                        Hsla {
+                                            a: (0.28 + wv * 0.52).min(0.86),
+                                            ..tier_col
+                                        },
+                                    )
+                                    .corner_radii(Corners {
+                                        top_left: px(3.5),
+                                        top_right: px(3.5),
+                                        bottom_right: px(0.0),
+                                        bottom_left: px(0.0),
+                                    }),
+                                );
+                                if wv > 0.28 {
+                                    paint_disc(
+                                        window,
+                                        bar.cx,
+                                        top_y + 1.4,
+                                        (bar.bar_w * 0.34).clamp(1.2, 2.2),
+                                        Hsla {
+                                            h: tier_col.h,
+                                            s: tier_col.s * 0.45,
+                                            l: if dark { 0.90 } else { 0.97 },
+                                            a: 0.85 * wv,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
         } else {
-            let l2_bars = if b.from_l2 {
-                compute_l2_bars(
-                    &g,
-                    model,
-                    t,
-                    animate_live,
-                    dark,
-                    &[0.0; L2_BAR_COUNT],
-                    &[0.0; L2_BAR_COUNT],
-                )
-            } else {
-                Vec::new()
-            };
             paint_recall_aurora_beam(
                 window,
                 &g,
@@ -4520,13 +5382,16 @@ fn paint_core_and_burst_scene(
         }
     }
 
-    paint_3d_m_core(&g, model, coin_pose, t, animate_live, dark, window);
+    let bezel = compute_hub_prism_bezel(&g, model, &orb_positions, &l2_bars, burst, t, animate_live, dark);
+    paint_3d_m_core(&g, model, coin_pose, bezel, t, animate_live, dark, window);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_3d_m_core(
     g: &StageGeom,
     model: &FlowModel,
     pose: CoinPose,
+    bezel: Option<HubPrismBezel>,
     t: f32,
     animate_live: bool,
     dark: bool,
@@ -4541,8 +5406,71 @@ fn paint_3d_m_core(
         0.4
     };
 
-    // 1. Outer slow dashed ring (36 dashes rotating by exact TAU / 36 for zero-seam wrap)
     let r_out = g.layout.ring_r_outer;
+    let r_prism = r_out + 7.5;
+    let base_ring_col = Hsla::from(rgb(if dark { p.border_strong } else { 0x94a3b8 }));
+
+    // 0. Faint outer prism bezel track + directional sweeping refraction crescent
+    stroke_ellipse_arc(
+        window,
+        g.cx,
+        g.hub_y,
+        r_prism,
+        r_prism,
+        0.0,
+        TAU,
+        56,
+        1.0,
+        Hsla {
+            a: if dark { 0.16 } else { 0.14 },
+            ..base_ring_col
+        },
+    );
+    if let Some(bz) = bezel {
+        if bz.alpha > 0.02 {
+            stroke_ellipse_arc(
+                window,
+                g.cx,
+                g.hub_y,
+                r_prism,
+                r_prism,
+                bz.sweep_ang - bz.span,
+                bz.sweep_ang + bz.span,
+                20,
+                4.2,
+                Hsla {
+                    a: bz.alpha * 0.22,
+                    ..bz.color
+                },
+            );
+            let core_col = if dark {
+                Hsla {
+                    l: (bz.color.l + 0.16).min(0.92),
+                    a: bz.alpha * 0.86,
+                    ..bz.color
+                }
+            } else {
+                Hsla {
+                    a: bz.alpha * 0.86,
+                    ..bz.color
+                }
+            };
+            stroke_ellipse_arc(
+                window,
+                g.cx,
+                g.hub_y,
+                r_prism,
+                r_prism,
+                bz.sweep_ang - bz.span * 0.76,
+                bz.sweep_ang + bz.span * 0.76,
+                20,
+                1.45,
+                core_col,
+            );
+        }
+    }
+
+    // 1. Outer slow dashed ring (36 dashes rotating by exact TAU / 36 for zero-seam wrap)
     let dash_count = 36usize;
     let spin_off = if animate_live {
         t * (TAU / dash_count as f32)
@@ -4551,16 +5479,47 @@ fn paint_3d_m_core(
     };
     let dash_col = Hsla {
         a: if dark { 0.28 } else { 0.24 },
-        ..Hsla::from(rgb(if dark { p.border_strong } else { 0x94a3b8 }))
+        ..base_ring_col
     };
     for i in 0..dash_count {
         let a0 = (i as f32 / dash_count as f32) * TAU + spin_off;
         let a1 = a0 + (TAU / dash_count as f32) * 0.44;
-        stroke_ellipse_arc(window, g.cx, g.hub_y, r_out, r_out, a0, a1, 3, 1.0, dash_col);
+        let a_mid = (a0 + a1) * 0.5;
+        let (col, width) = if let Some(bz) = bezel.filter(|b| b.alpha > 0.02) {
+            let d = shortest_angle_diff(a_mid, bz.sweep_ang).abs();
+            let range = bz.span * 1.15;
+            if d < range {
+                let boost = (1.0 - d / range).powf(1.6) * bz.alpha * 0.76;
+                (
+                    Hsla {
+                        a: (dash_col.a + boost * 0.72).min(0.96),
+                        ..bz.color
+                    },
+                    1.0 + boost * 1.0,
+                )
+            } else {
+                (dash_col, 1.0)
+            }
+        } else {
+            (dash_col, 1.0)
+        };
+        stroke_ellipse_arc(window, g.cx, g.hub_y, r_out, r_out, a0, a1, 3, width, col);
     }
 
-    // 2. Inner breathing ring
+    // 2. Inner breathing ring (closes into full 360° halo on L0 write arrival)
+    let bz_closure = bezel.map(|b| b.closure).unwrap_or(0.0);
     let r_in = g.layout.ring_r_inner * (0.97 + 0.06 * breath);
+    let inner_col = if bz_closure > 0.02 {
+        Hsla {
+            a: 0.24 + bz_closure * 0.56,
+            ..bezel.map(|b| b.ripple_color).unwrap_or(indigo)
+        }
+    } else {
+        Hsla {
+            a: if hub_boost { 0.48 } else { 0.16 + 0.14 * breath },
+            ..indigo
+        }
+    };
     stroke_ellipse_arc(
         window,
         g.cx,
@@ -4570,12 +5529,52 @@ fn paint_3d_m_core(
         0.0,
         TAU,
         44,
-        if hub_boost { 1.5 } else { 1.1 },
-        Hsla {
-            a: if hub_boost { 0.48 } else { 0.16 + 0.14 * breath },
-            ..indigo
-        },
+        if hub_boost || bz_closure > 0.02 { 1.5 } else { 1.1 },
+        inner_col,
     );
+
+    // Dual staggered harmonic glass ripples for L0 write arrival
+    if let Some(bz) = bezel {
+        if let Some(rq) = bz.ripple_q {
+            if rq > 0.01 && rq < 0.99 {
+                let rr1 = g.layout.coin_size * 0.56 + rq * g.layout.coin_size * 0.92;
+                stroke_ellipse_arc(
+                    window,
+                    g.cx,
+                    g.hub_y,
+                    rr1,
+                    rr1,
+                    0.0,
+                    TAU,
+                    48,
+                    1.25,
+                    Hsla {
+                        a: (1.0 - rq).powf(1.75) * 0.56,
+                        ..bz.ripple_color
+                    },
+                );
+                if rq > 0.17 {
+                    let q2 = (rq - 0.17) / 0.83;
+                    let rr2 = g.layout.coin_size * 0.56 + q2 * g.layout.coin_size * 0.74;
+                    stroke_ellipse_arc(
+                        window,
+                        g.cx,
+                        g.hub_y,
+                        rr2,
+                        rr2,
+                        0.0,
+                        TAU,
+                        44,
+                        0.95,
+                        Hsla {
+                            a: (1.0 - q2).powf(1.9) * 0.34,
+                            ..bz.ripple_color
+                        },
+                    );
+                }
+            }
+        }
+    }
 
     // 3. Subtle recessed glass halo disc + machined hairline ring (keeps coin rim razor-sharp)
     let halo_r = g.layout.coin_size * 0.70;
@@ -5242,8 +6241,10 @@ fn render_recent_ticker(
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !in_scrub && this.route_focus_event_id == Some(eid) {
                             this.route_focus_event_id = None;
+                            this.route_live_event_pulse = None;
                         } else {
                             this.route_focus_event_id = Some(eid);
+                            this.route_live_event_pulse = Some((eid, std::time::Instant::now()));
                             this.route_replay_enabled = true;
                         }
                         cx.notify();
@@ -5278,12 +6279,14 @@ fn render_recent_ticker(
 mod tests {
     use super::{
         build_l1_orbs, compute_coin_pose, compute_l2_bars, eval_condensation_streams,
-        format_compact_count, format_int_commas, hub_ripple_progress, is_event_live,
-        l2_bar_height, l2_traveling_crest, normalize_agent_id, project_3d,
-        resolve_signal_orb_idx, sample_condensation_slots, ActiveCondensationSlot, FlowModel,
-        StageGeom, StageLayout, AMBIENT_CONDENSATION_SEED, CANVAS_H, L2_BAR_COUNT,
-        LIVE_SIGNAL_WINDOW_SECS, TOP_AGENTS,
+        eval_write_resonance, format_compact_count, format_int_commas, hub_ripple_progress,
+        is_event_live, l2_bar_height, l2_traveling_crest, normalize_agent_id, project_3d,
+        resolve_signal_orb_idx, sample_condensation_slots, shortest_angle_diff, tier_write_color,
+        ActiveCondensationSlot, FlowModel, StageGeom, StageLayout, AMBIENT_CONDENSATION_SEED,
+        CANVAS_H, L2_BAR_COUNT, LIVE_SIGNAL_WINDOW_SECS, TOP_AGENTS,
     };
+    use crate::theme::pal;
+    use std::f32::consts::PI;
     use gpui_kit::{point, px, size, Bounds};
     use memory_core::{CacheEventRecord, MemoryRecord, NativeMemoryRecord};
 
@@ -5561,6 +6564,7 @@ mod tests {
             inspect: None,
             hovered: None,
             pinned: None,
+            l2_hover_bar: None,
             hub_flipped: false,
         };
         let bars = compute_l2_bars(
@@ -5682,6 +6686,55 @@ mod tests {
                 .zip(volatile_b.iter())
                 .any(|(a, b)| a.orb_idx != b.orb_idx || a.src_bar_idx != b.src_bar_idx)
         );
+    }
+
+    #[test]
+    fn write_prism_resonance_zero_seam_and_tier_isolation() {
+        for tier in 0..=2 {
+            let z0 = eval_write_resonance(tier, 0.0);
+            let z1 = eval_write_resonance(tier, 1.0);
+            assert_eq!(z0.ag_env, 0.0);
+            assert_eq!(z0.bezel_env, 0.0);
+            assert!(z0.land_q.is_none());
+            assert_eq!(z1.ag_env, 0.0);
+            assert_eq!(z1.bezel_env, 0.0);
+            assert!(z1.land_q.is_none());
+
+            let mid_land = eval_write_resonance(tier, 0.68);
+            match tier {
+                0 => {
+                    assert!(mid_land.hub_closure > 0.5);
+                    assert_eq!(mid_land.orb_swell, 0.0);
+                    assert_eq!(mid_land.l2_wave_env, 0.0);
+                }
+                1 => {
+                    assert_eq!(mid_land.hub_closure, 0.0);
+                    assert!(mid_land.orb_swell > 1.5);
+                    assert_eq!(mid_land.l2_wave_env, 0.0);
+                }
+                _ => {
+                    assert_eq!(mid_land.hub_closure, 0.0);
+                    assert_eq!(mid_land.orb_swell, 0.0);
+                    assert!(mid_land.l2_wave_env > 0.5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tier_write_color_follows_three_tier_grammar() {
+        let p = pal();
+        assert_eq!(tier_write_color(0, false), p.indigo);
+        assert_eq!(tier_write_color(1, false), p.teal);
+        assert_eq!(tier_write_color(2, false), p.ochre_border);
+        assert_eq!(tier_write_color(2, true), p.ochre);
+    }
+
+    #[test]
+    fn shortest_angle_diff_wraps_into_pi() {
+        assert!((shortest_angle_diff(0.1, -0.1) + 0.2).abs() < 1e-4);
+        assert!((shortest_angle_diff(PI - 0.1, -PI + 0.1) - 0.2).abs() < 1e-4);
+        assert!((shortest_angle_diff(-PI + 0.1, PI - 0.1) + 0.2).abs() < 1e-4);
     }
 
     #[test]

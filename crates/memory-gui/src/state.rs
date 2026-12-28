@@ -41,6 +41,9 @@ pub enum RouteCanvasTarget {
 pub struct RoutePulseBurst {
     pub agent_idx: Option<usize>,
     pub orb_idx: Option<usize>,
+    pub tier_idx: usize,
+    pub bar_idx: Option<usize>,
+    pub items_count: usize,
     pub is_write: bool,
     pub started_at: std::time::Instant,
     pub gen: u64,
