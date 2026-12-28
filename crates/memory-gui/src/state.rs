@@ -1972,6 +1972,410 @@ pub fn overall_cache_readiness(
     (label, connected, populated)
 }
 
+fn parse_local_date(ts: &str) -> Option<chrono::NaiveDate> {
+    parse_local_datetime(ts).map(|dt| dt.date_naive()).or_else(|| {
+        let s = ts.trim();
+        if s.len() >= 10 {
+            chrono::NaiveDate::parse_from_str(&s[..10], "%Y-%m-%d").ok()
+        } else {
+            None
+        }
+    })
+}
+
+/// Group header label for session cards (Today / Yesterday / MM-DD / YYYY-MM-DD).
+pub fn session_date_group_label(ts: &str, today: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    let Some(date) = parse_local_date(ts) else {
+        return short_date(ts);
+    };
+    let mm_dd = date.format("%m-%d").to_string();
+    if date == today {
+        t!("conversations.group_today", date = mm_dd.as_str()).into_owned()
+    } else if today.pred_opt() == Some(date) {
+        t!("conversations.group_yesterday", date = mm_dd.as_str()).into_owned()
+    } else if date.year() == today.year() {
+        mm_dd
+    } else {
+        date.format("%Y-%m-%d").to_string()
+    }
+}
+
+/// Short time label shown on the right of a session card (`HH:MM` today, `MM-DD` otherwise).
+pub fn session_card_time_label(ts: &str, today: chrono::NaiveDate) -> String {
+    if parse_local_date(ts) == Some(today) {
+        short_hhmm(ts)
+    } else {
+        short_date(ts)
+    }
+}
+
+/// Normalized one-line snippet for a session card, hiding duplicates of the title
+/// and stripping common inline markdown markers so previews read cleanly.
+pub fn session_card_snippet(title: &str, summary: &str) -> Option<String> {
+    let raw = summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    let stripped = raw
+        .trim_start_matches('#')
+        .trim_start()
+        .replace('`', "")
+        .replace("**", "")
+        .replace("__", "");
+    let norm = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    if norm.is_empty() {
+        return None;
+    }
+    let t_norm = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if norm.eq_ignore_ascii_case(&t_norm) {
+        return None;
+    }
+    let t_low = t_norm.to_lowercase();
+    let n_low = norm.to_lowercase();
+    if !n_low.is_empty() && t_low.starts_with(&n_low) {
+        return None;
+    }
+    Some(memory_core::truncate_chars(&norm, 120))
+}
+
+/// Replace a matching home-directory prefix with `~` for compact display while preserving full paths for copy.
+pub fn shorten_display_path_with_home(path: &str, home: Option<&str>) -> String {
+    let trimmed = path.trim();
+    if let Some(h_raw) = home {
+        let h = h_raw.trim().trim_end_matches(['/', '\\']);
+        if !h.is_empty() {
+            if trimmed == h {
+                return "~".to_string();
+            }
+            if let Some(rest) = trimmed.strip_prefix(h) {
+                if rest.starts_with('/') || rest.starts_with('\\') {
+                    return format!("~{rest}");
+                }
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+pub fn shorten_display_path(path: &str) -> String {
+    let home = dirs::home_dir();
+    shorten_display_path_with_home(path, home.as_deref().and_then(|p| p.to_str()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolStepKind {
+    Git,
+    Edit,
+    Test,
+    Read,
+    Cmd,
+    Notice,
+    Message,
+}
+
+/// Classify a folded turn step event for semantic badge display.
+pub fn classify_tool_step(ev: &EventRecord, is_tool: bool, is_synth: bool) -> (ToolStepKind, &'static str) {
+    if is_synth {
+        return (ToolStepKind::Notice, "NOTE");
+    }
+    if !is_tool {
+        return (ToolStepKind::Message, "STEP");
+    }
+    let first_line = ev
+        .content
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    let hay = format!("{} {}", ev.raw_tool_summary, first_line).to_ascii_lowercase();
+    if hay.contains("git ") || hay.contains("git_") {
+        (ToolStepKind::Git, "GIT")
+    } else if hay.contains("cargo test")
+        || hay.contains("pytest")
+        || hay.contains("vitest")
+        || hay.contains("jest")
+        || hay.contains("npm test")
+        || hay.contains("go test")
+        || hay.contains(" test")
+    {
+        (ToolStepKind::Test, "TEST")
+    } else if hay.contains("edit")
+        || hay.contains("write")
+        || hay.contains("patch")
+        || hay.contains("apply_patch")
+        || hay.contains("create")
+        || hay.contains("delete")
+        || hay.contains("rename")
+    {
+        (ToolStepKind::Edit, "EDIT")
+    } else if hay.contains("read")
+        || hay.contains("grep")
+        || hay.contains("rg ")
+        || hay.contains("find")
+        || hay.contains("search")
+        || hay.contains("list")
+        || hay.contains("ls ")
+        || hay.contains("glob")
+        || hay.contains("view")
+    {
+        (ToolStepKind::Read, "READ")
+    } else {
+        (ToolStepKind::Cmd, "TOOL")
+    }
+}
+
+/// Concise summary of up to 3 distinct steps inside a folded turn divider.
+pub fn summarize_turn_steps(steps: &[&EventRecord]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for ev in steps {
+        let raw = if !ev.raw_tool_summary.trim().is_empty() {
+            ev.raw_tool_summary.trim()
+        } else {
+            ev.content
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim()
+        };
+        if raw.is_empty() {
+            continue;
+        }
+        let norm = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        let short = memory_core::truncate_chars(&norm, 36);
+        if !parts.iter().any(|p| p == &short) {
+            parts.push(short);
+            if parts.len() >= 3 {
+                break;
+            }
+        }
+    }
+    parts.join(" · ")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RichSpanKind {
+    InlineCode,
+    SearchHit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RichTextLayout {
+    pub highlights: Vec<(std::ops::Range<usize>, RichSpanKind)>,
+    pub mono_ranges: Vec<std::ops::Range<usize>>,
+    pub hit_count: usize,
+}
+
+/// Case-insensitive, UTF-8 char-boundary-safe search returning non-overlapping byte ranges of `haystack`.
+pub fn find_ci_match_ranges(haystack: &str, query: &str) -> Vec<std::ops::Range<usize>> {
+    let text = haystack;
+    let mut hit_ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return hit_ranges;
+    }
+    let mut folded = String::with_capacity(text.len());
+    let mut byte_map: Vec<(usize, usize)> = Vec::with_capacity(text.len());
+    for (b_start, ch) in text.char_indices() {
+        let b_end = b_start + ch.len_utf8();
+        for lc in ch.to_lowercase() {
+            for _ in 0..lc.len_utf8() {
+                byte_map.push((b_start, b_end));
+            }
+            folded.push(lc);
+        }
+    }
+    let mut pos = 0usize;
+    while pos < folded.len() {
+        let Some(rel) = folded[pos..].find(&needle) else {
+            break;
+        };
+        let match_start = pos + rel;
+        let match_end = match_start + needle.len();
+        if match_start < byte_map.len() && match_end <= byte_map.len() && match_end > match_start {
+            let orig_start = byte_map[match_start].0;
+            let orig_end = byte_map[match_end - 1].1;
+            if orig_start < orig_end
+                && text.is_char_boundary(orig_start)
+                && text.is_char_boundary(orig_end)
+            {
+                hit_ranges.push(orig_start..orig_end);
+            }
+            let mut next_pos = match_end;
+            while next_pos < byte_map.len() && byte_map[next_pos].0 < orig_end {
+                next_pos += 1;
+            }
+            pos = next_pos;
+        } else {
+            break;
+        }
+    }
+    hit_ranges
+}
+
+/// Parse a `file://` link into `(clean_url_without_fragment, decoded_filesystem_path)`.
+pub fn parse_file_link_target(url: &str) -> Option<(String, String)> {
+    let trimmed = url.trim();
+    let rest = trimmed.strip_prefix("file://")?;
+    let without_frag = rest.split('#').next().unwrap_or(rest);
+    let without_frag = without_frag.split('?').next().unwrap_or(without_frag);
+    let bytes = without_frag.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+            if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let mut path = String::from_utf8_lossy(&out).into_owned();
+    // Strip optional authority (`file://localhost/...`).
+    if let Some(p) = path.strip_prefix("localhost") {
+        path = p.to_string();
+    }
+    // Windows drive path: `/C:/Users/...` -> `C:/Users/...`.
+    let b = path.as_bytes();
+    if b.len() >= 3 && b[0] == b'/' && b[2] == b':' && b[1].is_ascii_alphabetic() {
+        path = path[1..].to_string();
+    }
+    if path.is_empty() {
+        return None;
+    }
+    Some((format!("file://{without_frag}"), path))
+}
+
+/// UTF-8-safe span analyzer for single-line inline `` `code` `` and case-insensitive search hits.
+pub fn analyze_message_text(text: &str, query: &str) -> RichTextLayout {
+    let mut code_ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut line_offset = 0usize;
+    let mut in_fence = false;
+    for chunk in text.split_inclusive('\n') {
+        let line = chunk.strip_suffix('\n').unwrap_or(chunk);
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            line_offset += chunk.len();
+            continue;
+        }
+        if !in_fence {
+            let bytes = line.as_bytes();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                if bytes[i] == b'`' {
+                    let mut ticks = 1usize;
+                    while i + ticks < bytes.len() && bytes[i + ticks] == b'`' {
+                        ticks += 1;
+                    }
+                    if ticks == 1 {
+                        let start = i;
+                        let mut j = i + 1;
+                        let mut closed = None;
+                        while j < bytes.len() {
+                            if bytes[j] == b'`' {
+                                let mut end_ticks = 1usize;
+                                while j + end_ticks < bytes.len() && bytes[j + end_ticks] == b'`' {
+                                    end_ticks += 1;
+                                }
+                                if end_ticks == 1 {
+                                    if j > start + 1 {
+                                        closed = Some(j + 1);
+                                    }
+                                    break;
+                                }
+                                j += end_ticks;
+                            } else {
+                                j += 1;
+                            }
+                        }
+                        if let Some(end) = closed {
+                            let s = line_offset + start;
+                            let e = line_offset + end;
+                            if text.is_char_boundary(s) && text.is_char_boundary(e) {
+                                code_ranges.push(s..e);
+                            }
+                            i = end;
+                            continue;
+                        }
+                        i += 1;
+                    } else {
+                        i += ticks;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        line_offset += chunk.len();
+    }
+
+    let hit_ranges = find_ci_match_ranges(text, query);
+
+    if code_ranges.is_empty() && hit_ranges.is_empty() {
+        return RichTextLayout {
+            highlights: Vec::new(),
+            mono_ranges: Vec::new(),
+            hit_count: 0,
+        };
+    }
+
+    let mut bounds: Vec<usize> = Vec::with_capacity((code_ranges.len() + hit_ranges.len()) * 2);
+    for r in code_ranges.iter().chain(hit_ranges.iter()) {
+        bounds.push(r.start);
+        bounds.push(r.end);
+    }
+    bounds.sort_unstable();
+    bounds.dedup();
+
+    let mut highlights: Vec<(std::ops::Range<usize>, RichSpanKind)> = Vec::new();
+    let mut mono_ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    for pair in bounds.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        if a >= b {
+            continue;
+        }
+        let in_code = code_ranges.iter().any(|r| r.start <= a && r.end >= b);
+        let in_hit = hit_ranges.iter().any(|r| r.start <= a && r.end >= b);
+        if in_code {
+            if let Some(last) = mono_ranges.last_mut() {
+                if last.end == a {
+                    last.end = b;
+                } else {
+                    mono_ranges.push(a..b);
+                }
+            } else {
+                mono_ranges.push(a..b);
+            }
+        }
+        if in_hit {
+            if let Some((last_r, last_k)) = highlights.last_mut() {
+                if *last_k == RichSpanKind::SearchHit && last_r.end == a {
+                    last_r.end = b;
+                    continue;
+                }
+            }
+            highlights.push((a..b, RichSpanKind::SearchHit));
+        } else if in_code {
+            if let Some((last_r, last_k)) = highlights.last_mut() {
+                if *last_k == RichSpanKind::InlineCode && last_r.end == a {
+                    last_r.end = b;
+                    continue;
+                }
+            }
+            highlights.push((a..b, RichSpanKind::InlineCode));
+        }
+    }
+
+    RichTextLayout {
+        highlights,
+        mono_ranges,
+        hit_count: hit_ranges.len(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3145,5 +3549,156 @@ mod tests {
         assert!(ai_view.transfer_draft_ai_demo);
 
         crate::i18n::apply_locale(prev);
+    }
+
+    #[test]
+    fn session_date_grouping_and_snippet_helpers() {
+        let _guard = crate::i18n::TEST_LOCALE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = memory_core::current_app_locale();
+        crate::i18n::apply_locale(memory_core::AppLocale::ZhCn);
+
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        assert_eq!(session_date_group_label("2026-12-28 16:40", today), "今天 · 12-28");
+        assert_eq!(session_date_group_label("2026-12-27 09:15", today), "昨天 · 12-27");
+        assert_eq!(session_date_group_label("2026-12-20 11:00", today), "12-20");
+        assert_eq!(session_date_group_label("2025-11-05 11:00", today), "2025-11-05");
+        assert_eq!(session_card_time_label("2026-12-28 16:40", today), "16:40");
+        assert_eq!(session_card_time_label("2026-12-27 09:15", today), "12-27");
+
+        crate::i18n::apply_locale(memory_core::AppLocale::En);
+        assert_eq!(session_date_group_label("2026-12-28 16:40", today), "Today · 12-28");
+        assert_eq!(session_date_group_label("2026-12-27 09:15", today), "Yesterday · 12-27");
+
+        assert_eq!(session_card_snippet("Fix bug", ""), None);
+        assert_eq!(session_card_snippet("Fix bug", "  fix   bug "), None);
+        assert_eq!(session_card_snippet("Fix bug in router", "Fix bug"), None);
+        assert_eq!(
+            session_card_snippet("Fix bug", "Updated router validation and added tests"),
+            Some("Updated router validation and added tests".into())
+        );
+        assert_eq!(
+            session_card_snippet("Fix DSH", "### 避坑：按 `28 b5 2f fd` **逐帧** __切分__"),
+            Some("避坑：按 28 b5 2f fd 逐帧 切分".into())
+        );
+        assert_eq!(
+            shorten_display_path_with_home("/Users/alice/Dev/memory-recall", Some("/Users/alice")),
+            "~/Dev/memory-recall"
+        );
+        assert_eq!(
+            shorten_display_path_with_home("/Users/alice", Some("/Users/alice/")),
+            "~"
+        );
+        assert_eq!(
+            shorten_display_path_with_home("/Users/alice2/Dev/app", Some("/Users/alice")),
+            "/Users/alice2/Dev/app"
+        );
+        assert_eq!(
+            shorten_display_path_with_home(r"C:\Users\alice\repo", Some(r"C:\Users\alice")),
+            r"~\repo"
+        );
+
+        crate::i18n::apply_locale(prev);
+    }
+
+    #[test]
+    fn classify_and_summarize_tool_steps() {
+        let mk_ev = |id: i64, role: &str, content: &str, summary: &str| EventRecord {
+            id,
+            event_uid: format!("u{id}"),
+            source: "codex".into(),
+            session_id: "s1".into(),
+            project: "p".into(),
+            project_path: "/p".into(),
+            title: "t".into(),
+            role: role.into(),
+            content: content.into(),
+            raw_tool_summary: summary.into(),
+            ts: "2026-12-28T10:00:00Z".into(),
+            ts_epoch: id,
+            meta_json: "{}".into(),
+        };
+        let e_git = mk_ev(1, "tool", "git status -sb", "git status");
+        let e_test = mk_ev(2, "tool", "cargo test --workspace", "");
+        let e_edit = mk_ev(3, "tool", "apply_patch connect.rs", "edit connect.rs");
+        let e_read = mk_ev(4, "tool", "rg --files", "read src/");
+        let e_cmd = mk_ev(5, "tool", "ls", "python3 script.py");
+        let e_note = mk_ev(6, "user", "system reminder", "");
+        let e_msg = mk_ev(7, "assistant", "checking now", "");
+
+        assert_eq!(classify_tool_step(&e_git, true, false), (ToolStepKind::Git, "GIT"));
+        assert_eq!(classify_tool_step(&e_test, true, false), (ToolStepKind::Test, "TEST"));
+        assert_eq!(classify_tool_step(&e_edit, true, false), (ToolStepKind::Edit, "EDIT"));
+        assert_eq!(classify_tool_step(&e_read, true, false), (ToolStepKind::Read, "READ"));
+        assert_eq!(classify_tool_step(&e_cmd, true, false), (ToolStepKind::Cmd, "TOOL"));
+        assert_eq!(classify_tool_step(&e_note, false, true), (ToolStepKind::Notice, "NOTE"));
+        assert_eq!(classify_tool_step(&e_msg, false, false), (ToolStepKind::Message, "STEP"));
+
+        let summary = summarize_turn_steps(&[&e_git, &e_test, &e_edit, &e_read]);
+        assert_eq!(summary, "git status · cargo test --workspace · edit connect.rs");
+    }
+
+    #[test]
+    fn analyze_message_text_utf8_and_overlaps() {
+        let empty = analyze_message_text("plain text", "");
+        assert!(empty.highlights.is_empty());
+        assert!(empty.mono_ranges.is_empty());
+        assert_eq!(empty.hit_count, 0);
+
+        let sample = "检查 `connect.rs` 与 `SPACE_WELL`，还有 İstanbul 的 İ 字符";
+        let layout = analyze_message_text(sample, "connect");
+        assert_eq!(layout.hit_count, 1);
+        assert_eq!(layout.mono_ranges.len(), 2);
+        assert!(layout
+            .highlights
+            .iter()
+            .any(|(r, k)| *k == RichSpanKind::SearchHit && &sample[r.clone()] == "connect"));
+        for (r, _) in &layout.highlights {
+            assert!(sample.is_char_boundary(r.start) && sample.is_char_boundary(r.end));
+        }
+
+        // Multi-byte Unicode case-expansion (`İ` -> `i\u{307}`) must never panic or slice mid-char.
+        let turk_text = "İstanbul İZMİR";
+        let turk_after = analyze_message_text(turk_text, "stan");
+        assert_eq!(turk_after.hit_count, 1);
+        assert_eq!(&turk_text[turk_after.highlights[0].0.clone()], "stan");
+        let turk_exact = analyze_message_text(turk_text, "İZMİR");
+        assert_eq!(turk_exact.hit_count, 1);
+        assert_eq!(&turk_text[turk_exact.highlights[0].0.clone()], "İZMİR");
+        let turk_partial = analyze_message_text(turk_text, "i");
+        assert_eq!(turk_partial.hit_count, 3);
+        for (r, _) in &turk_partial.highlights {
+            assert!(turk_text.is_char_boundary(r.start));
+            assert!(turk_text.is_char_boundary(r.end));
+        }
+
+        // Fenced code blocks should not be treated as inline backtick spans.
+        let fenced = "```rust\nlet x = `ignored`;\n```\n外部 `kept` 文本";
+        let fenced_layout = analyze_message_text(fenced, "kept");
+        assert_eq!(fenced_layout.mono_ranges.len(), 1);
+        assert_eq!(&fenced[fenced_layout.mono_ranges[0].clone()], "`kept`");
+        assert_eq!(fenced_layout.hit_count, 1);
+
+        // Shared range finder + file link parsing.
+        assert_eq!(find_ci_match_ranges("Foo foo FOO", "foo"), vec![0..3, 4..7, 8..11]);
+        assert!(find_ci_match_ranges("abc", "  ").is_empty());
+        assert_eq!(
+            parse_file_link_target("file:///Users/a/My%20Dir/x.rs#L10-L20"),
+            Some(("file:///Users/a/My%20Dir/x.rs".to_string(), "/Users/a/My Dir/x.rs".to_string()))
+        );
+        assert_eq!(
+            parse_file_link_target("file:///Users/a/%E4%BA%A4%E6%8E%A5.md").map(|t| t.1),
+            Some("/Users/a/交接.md".to_string())
+        );
+        assert_eq!(
+            parse_file_link_target("file:///C:/Users/a/x.rs").map(|t| t.1),
+            Some("C:/Users/a/x.rs".to_string())
+        );
+        assert_eq!(parse_file_link_target("https://example.com"), None);
+
+        // CJK search hit.
+        let cjk = analyze_message_text("跨项目交接上下文", "交接");
+        assert_eq!(cjk.hit_count, 1);
+        assert_eq!(cjk.highlights.len(), 1);
+        assert_eq!(&"跨项目交接上下文"[cjk.highlights[0].0.clone()], "交接");
     }
 }

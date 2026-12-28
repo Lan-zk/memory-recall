@@ -27,7 +27,7 @@ use crate::state::{
     CacheScope, ProjectTab, SettingsTab, UpdateUiState,
 };
 use crate::theme::{
-    agent_chip_colors, agent_compact_name, agent_dot_color, agent_short_name, is_dark_mode, pal,
+    agent_brand_icon, agent_compact_name, agent_dot_color, agent_short_name, is_dark_mode, pal,
     status_dot, status_ring, FONT_CAPTION, FONT_MONO_META, FONT_UI_SM, MONO_FONT, SPACE_1,
     SPACE_2, SPACE_3, SPACE_INLINE, SPACE_SECTION,
 };
@@ -795,6 +795,94 @@ fn render_cache_projects_section(
     v_flex().gap(px(SPACE_1)).child(header).child(body).into_any_element()
 }
 
+fn collapsible_filter_header(
+    toggle_id: &'static str,
+    title: impl Into<SharedString>,
+    open: bool,
+    idle_right: String,
+    reset_id: Option<&'static str>,
+    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_reset: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
+) -> AnyElement {
+    let toggle_btn = div()
+        .id(toggle_id)
+        .flex_1()
+        .min_w_0()
+        .h(px(24.))
+        .px(px(SPACE_2))
+        .rounded(px(6.))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(SPACE_INLINE))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(pal().bg_hover)))
+        .on_click(on_toggle)
+        .child(
+            Icon::new(if open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .xsmall()
+            .text_color(rgb(pal().ink_muted)),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(FONT_CAPTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(pal().ink_muted))
+                .child(title.into()),
+        );
+
+    let right_el: AnyElement = if let (Some(rid), Some(reset_fn)) = (reset_id, on_reset) {
+        div()
+            .id(rid)
+            .h(px(20.))
+            .px(px(SPACE_2))
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .text_size(px(FONT_MONO_META))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(pal().indigo_active))
+            .hover(|s| s.bg(rgb(pal().indigo_soft)))
+            .on_click(reset_fn)
+            .child(t!("common.reset").into_owned())
+            .into_any_element()
+    } else {
+        div()
+            .pr(px(SPACE_2))
+            .font_family(MONO_FONT)
+            .text_size(px(FONT_MONO_META))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(pal().ink_muted))
+            .flex_shrink_0()
+            .child(idle_right)
+            .into_any_element()
+    };
+
+    h_flex()
+        .w_full()
+        .h(px(24.))
+        .items_center()
+        .justify_between()
+        .gap(px(SPACE_1))
+        .child(toggle_btn)
+        .child(right_el)
+        .into_any_element()
+}
+
+fn brand_tile_bg(dot_hex: u32, dark: bool) -> Hsla {
+    let mut c = Hsla::from(rgb(dot_hex));
+    c.a = if dark { 0.18 } else { 0.13 };
+    c
+}
+
 fn render_conv_filters_section(
     app: &MemoryRecallApp,
     all_merged: &[memory_core::ProjectSummary],
@@ -806,21 +894,24 @@ fn render_conv_filters_section(
     let total_projects = all_merged.len();
     let sources_open = app.sidebar_sources_open;
     let projects_open = app.sidebar_projects_open;
+    let query = app.sidebar_project_query.trim().to_lowercase();
+    let dark = is_dark_mode();
 
-    let src_right = if app.conv_source_filter.is_some() {
-        t!("nav.selected_one").into_owned()
-    } else {
-        t!("nav.active_count", count = active_sources_cnt).into_owned()
-    };
-    let sources_header = collapsible_header(
+    let sources_header = collapsible_filter_header(
         "sb-toggle-sources",
         t!("nav.filter_by_source").into_owned(),
         sources_open,
-        src_right,
-        app.conv_source_filter.is_some(),
+        t!("nav.active_count", count = active_sources_cnt).into_owned(),
+        app.conv_source_filter.as_ref().map(|_| "sb-src-reset"),
         cx.listener(|this, _, _, cx| {
             this.sidebar_sources_open = !this.sidebar_sources_open;
             cx.notify();
+        }),
+        app.conv_source_filter.as_ref().map(|_| {
+            cx.listener(|this, _, _, cx| {
+                this.conv_source_filter = None;
+                this.reload_snapshot(cx);
+            })
         }),
     );
 
@@ -842,7 +933,9 @@ fn render_conv_filters_section(
                 let mut slice: Vec<_> = sources.iter().copied().take(8).collect();
                 if let Some(ref active_src) = app.conv_source_filter {
                     if !slice.iter().any(|s| s.0 == active_src.as_str()) {
-                        if let Some(extra) = sources.iter().copied().find(|s| s.0 == active_src.as_str()) {
+                        if let Some(extra) =
+                            sources.iter().copied().find(|s| s.0 == active_src.as_str())
+                        {
                             slice.push(extra);
                         }
                     }
@@ -850,22 +943,21 @@ fn render_conv_filters_section(
                 slice
             };
 
-            let dark = is_dark_mode();
             let mut cloud = v_flex().gap(px(SPACE_1));
             for pair in shown.chunks(2) {
                 let mut row = h_flex().w_full().gap(px(SPACE_1));
                 for &(src_id, sess_cnt, wired, _, _) in pair {
                     let selected = app.conv_source_filter.as_deref() == Some(src_id);
-                    let (chip_bg, chip_fg, chip_brd) = agent_chip_colors(src_id);
                     let dot_hex = agent_dot_color(src_id);
                     let sid = src_id.to_string();
-                    let dot_el = if wired {
-                        status_dot(dot_hex).size(px(6.5)).into_any_element()
-                    } else {
-                        status_ring(dot_hex).size(px(6.5)).into_any_element()
-                    };
-                    let (bg_col, bd_col, hover_bg, hover_bd): (Rgba, Rgba, Rgba, Rgba) = if selected {
-                        (rgb(chip_bg), rgb(chip_brd), rgb(chip_bg), rgb(chip_brd))
+                    let (bg_col, bd_col, hover_bg, hover_bd): (Rgba, Rgba, Rgba, Rgba) = if selected
+                    {
+                        (
+                            rgb(pal().bg_card),
+                            rgb(pal().border_selected),
+                            rgb(pal().bg_card),
+                            rgb(pal().border_selected),
+                        )
                     } else if dark {
                         (
                             rgba(0xffffff0d),
@@ -875,19 +967,27 @@ fn render_conv_filters_section(
                         )
                     } else {
                         (
-                            rgba(0x0f172a0b),
-                            rgba(0x0f172a16),
-                            rgb(pal().bg_hover),
+                            rgba(0xffffff8a),
+                            rgba(0x11161d18),
+                            rgba(0xffffffdc),
                             rgb(pal().border),
                         )
                     };
-                    let count_col: Hsla = if selected {
-                        Hsla {
-                            a: 0.80,
-                            ..Hsla::from(rgb(chip_fg))
-                        }
+                    let brand_tile = div()
+                        .size(px(16.))
+                        .rounded(px(5.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .bg(brand_tile_bg(dot_hex, dark))
+                        .opacity(if wired || selected { 1.0 } else { 0.78 })
+                        .child(agent_brand_icon(src_id, 10.5, Hsla::from(rgb(dot_hex))));
+
+                    let count_col = if selected {
+                        pal().indigo_active
                     } else {
-                        Hsla::from(rgb(pal().ink_muted))
+                        pal().ink_muted
                     };
 
                     row = row.child(
@@ -895,16 +995,16 @@ fn render_conv_filters_section(
                             .id(SharedString::from(format!("sb-src-chip-{src_id}")))
                             .flex_1()
                             .min_w_0()
-                            .h(px(26.))
-                            .px(px(SPACE_2))
-                            .rounded(px(7.))
+                            .h(px(28.))
+                            .px(px(SPACE_1))
+                            .rounded(px(8.))
                             .border_1()
                             .bg(bg_col)
                             .border_color(bd_col)
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(SPACE_INLINE))
+                            .gap(px(SPACE_1))
                             .cursor_pointer()
                             .hover(move |s| {
                                 if selected {
@@ -916,7 +1016,7 @@ fn render_conv_filters_section(
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_source_filter(sid.clone(), cx);
                             }))
-                            .child(dot_el)
+                            .child(brand_tile)
                             .child(
                                 div()
                                     .flex_1()
@@ -928,14 +1028,18 @@ fn render_conv_filters_section(
                                     } else {
                                         FontWeight::MEDIUM
                                     })
-                                    .text_color(rgb(if selected { chip_fg } else { pal().ink_2 }))
+                                    .text_color(rgb(if selected {
+                                        pal().indigo_active
+                                    } else {
+                                        pal().ink_2
+                                    }))
                                     .child(agent_compact_name(src_id)),
                             )
                             .child(
                                 div()
                                     .font_family(MONO_FONT)
                                     .text_size(px(FONT_MONO_META))
-                                    .text_color(count_col)
+                                    .text_color(rgb(count_col))
                                     .flex_shrink_0()
                                     .child(sess_cnt.to_string()),
                             ),
@@ -978,46 +1082,97 @@ fn render_conv_filters_section(
         }
     }
 
-    let proj_right = if app.conv_project_filter.is_some() {
-        t!("nav.selected_one").into_owned()
-    } else {
-        format!("{}/{}", curated_pool.len(), total_projects)
-    };
-    let projects_header = collapsible_header(
+    let projects_header = collapsible_filter_header(
         "sb-toggle-projects",
         t!("nav.filter_by_project").into_owned(),
         projects_open,
-        proj_right,
-        app.conv_project_filter.is_some(),
+        format!("{}/{}", curated_pool.len(), total_projects),
+        app.conv_project_filter.as_ref().map(|_| "sb-proj-reset"),
         cx.listener(|this, _, _, cx| {
             this.sidebar_projects_open = !this.sidebar_projects_open;
             cx.notify();
+        }),
+        app.conv_project_filter.as_ref().map(|_| {
+            cx.listener(|this, _, _, cx| {
+                this.conv_project_filter = None;
+                this.reload_snapshot(cx);
+            })
         }),
     );
 
     let mut projects_section = v_flex().gap(px(SPACE_1)).child(projects_header);
     if projects_open {
-        let mut visible_projects: Vec<&memory_core::ProjectSummary> = curated_pool
-            .iter()
-            .copied()
-            .filter(|p| !memory_core::is_orca_bot_project(&p.project, &p.project_path))
-            .take(8)
-            .collect();
-        if let Some(ref pf) = app.conv_project_filter {
-            if pf != memory_core::ORCA_BOTS_GROUP_FILTER
-                && !memory_core::is_orca_bot_project(pf, "")
-                && !visible_projects.iter().any(|p| p.project == *pf)
-            {
-                if let Some(extra) = all_merged.iter().find(|p| p.project == *pf) {
-                    visible_projects.push(extra);
+        projects_section = projects_section.child(
+            div().pb(px(SPACE_1)).child(
+                Input::new(&app.sidebar_project_search_input)
+                    .h(px(26.))
+                    .cleanable(true)
+                    .aria_label(t!("nav.filter_projects_aria").into_owned())
+                    .prefix(
+                        Icon::new(IconName::Search)
+                            .xsmall()
+                            .text_color(rgb(pal().ink_muted)),
+                    ),
+            ),
+        );
+
+        let mut visible_projects: Vec<&memory_core::ProjectSummary> = if !query.is_empty() {
+            all_merged
+                .iter()
+                .filter(|p| !is_hidden_project(&p.project, &app.snapshot.config))
+                .filter(|p| !memory_core::is_orca_bot_project(&p.project, &p.project_path))
+                .filter(|p| {
+                    p.project.to_lowercase().contains(&query)
+                        || p.project_path.to_lowercase().contains(&query)
+                })
+                .take(12)
+                .collect()
+        } else {
+            let mut list: Vec<&memory_core::ProjectSummary> = curated_pool
+                .iter()
+                .copied()
+                .filter(|p| !memory_core::is_orca_bot_project(&p.project, &p.project_path))
+                .take(8)
+                .collect();
+            if let Some(ref pf) = app.conv_project_filter {
+                if pf != memory_core::ORCA_BOTS_GROUP_FILTER
+                    && !memory_core::is_orca_bot_project(pf, "")
+                    && !list.iter().any(|p| p.project == *pf)
+                {
+                    if let Some(extra) = all_merged.iter().find(|p| p.project == *pf) {
+                        list.push(extra);
+                    }
                 }
             }
-        }
+            list
+        };
         let orca_bots: Vec<&memory_core::ProjectSummary> = all_merged
             .iter()
             .filter(|p| !is_hidden_project(&p.project, &app.snapshot.config))
             .filter(|p| memory_core::is_orca_bot_project(&p.project, &p.project_path))
+            .filter(|p| {
+                if query.is_empty() {
+                    return true;
+                }
+                let label = crate::state::display_project_label(
+                    &p.project,
+                    &app.snapshot.orca_bot_names,
+                )
+                .to_lowercase();
+                label.contains(&query)
+                    || p.project.to_lowercase().contains(&query)
+                    || p.project_path.to_lowercase().contains(&query)
+                    || "orca".contains(&query)
+            })
             .collect();
+
+        let max_proj_count = visible_projects
+            .iter()
+            .map(|p| p.session_count)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let bar_fill: u32 = if dark { 0x6ca3de1e } else { 0x2563a813 };
 
         if visible_projects.is_empty() && orca_bots.is_empty() {
             projects_section = projects_section.child(
@@ -1026,15 +1181,20 @@ fn render_conv_filters_section(
                     .py(px(SPACE_1))
                     .text_size(px(FONT_CAPTION))
                     .text_color(rgb(pal().ink_muted))
-                    .child(t!("nav.no_curated_projects").into_owned()),
+                    .child(if query.is_empty() {
+                        t!("nav.no_curated_projects").into_owned()
+                    } else {
+                        t!("nav.no_matching_projects").into_owned()
+                    }),
             );
         } else {
-            for proj in visible_projects {
+            for proj in visible_projects.drain(..) {
                 let pid = proj.project.clone();
                 let pid_click = pid.clone();
                 let pinned = is_pinned_project(&proj.project, &app.snapshot.config);
                 let has_active_sess = app.snapshot.active_session_projects.contains(&proj.project);
                 let active = app.conv_project_filter.as_deref() == Some(proj.project.as_str());
+                let pct = (proj.session_count as f32 / max_proj_count as f32).clamp(0.08, 1.0);
 
                 let leading = if has_active_sess {
                     status_dot(pal().ok_dot).into_any_element()
@@ -1053,28 +1213,91 @@ fn render_conv_filters_section(
                     .into_any_element()
                 };
 
-                projects_section = projects_section.child(sub_nav_row(
-                    SharedString::from(format!("sb-conv-proj-{pid}")),
-                    active,
-                    false,
-                    leading,
-                    pid,
-                    true,
-                    Some(quiet_count(
-                        proj.session_count.to_string(),
-                        proj.session_count == 0,
-                    )),
-                    cx.listener(move |this, _, _, cx| {
+                let mut row_outer = div()
+                    .id(SharedString::from(format!("sb-conv-proj-{pid}")))
+                    .relative()
+                    .overflow_hidden()
+                    .w_full()
+                    .min_w_0()
+                    .h(px(28.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .bg(if active {
+                        rgb(pal().bg_card).into()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .border_color(if active {
+                        rgb(pal().border_selected).into()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if active {
+                            s
+                        } else {
+                            s.bg(rgb(pal().bg_hover))
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_conv_project_filter(pid_click.clone(), cx);
-                    }),
-                ));
+                    }));
+
+                if !active && proj.session_count > 0 {
+                    row_outer = row_outer.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left_0()
+                            .w(relative(pct))
+                            .rounded(px(6.))
+                            .bg(rgba(bar_fill)),
+                    );
+                }
+
+                row_outer = row_outer.child(
+                    h_flex()
+                        .relative()
+                        .size_full()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .px(px(SPACE_2))
+                        .child(leading)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(MONO_FONT)
+                                .text_size(px(FONT_CAPTION))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(rgb(if active {
+                                    pal().indigo_active
+                                } else {
+                                    pal().ink_2
+                                }))
+                                .child(pid),
+                        )
+                        .child(quiet_count(
+                            proj.session_count.to_string(),
+                            proj.session_count == 0,
+                        )),
+                );
+
+                projects_section = projects_section.child(row_outer);
             }
 
             if !orca_bots.is_empty() {
                 let total_bot_sessions: i64 = orca_bots.iter().map(|b| b.session_count).sum();
                 let group_active = app.conv_project_filter.as_deref()
                     == Some(memory_core::ORCA_BOTS_GROUP_FILTER);
-                let bots_open = app.sidebar_orca_bots_open;
+                let bots_open = app.sidebar_orca_bots_open || !query.is_empty();
                 let chev_btn = div()
                     .id("sb-conv-orca-bots-toggle")
                     .cursor_pointer()
@@ -1098,7 +1321,7 @@ fn render_conv_filters_section(
                     false,
                     h_flex()
                         .items_center()
-                        .gap(px(2.))
+                        .gap(px(SPACE_INLINE))
                         .flex_shrink_0()
                         .child(chev_btn)
                         .child(status_dot(agent_dot_color("orca_bot")))
@@ -1127,7 +1350,8 @@ fn render_conv_filters_section(
                         );
                         let has_active_sess =
                             app.snapshot.active_session_projects.contains(&bot.project);
-                        let active = app.conv_project_filter.as_deref() == Some(bot.project.as_str());
+                        let active =
+                            app.conv_project_filter.as_deref() == Some(bot.project.as_str());
                         let leading = if has_active_sess {
                             status_dot(pal().ok_dot).into_any_element()
                         } else {
@@ -1160,22 +1384,40 @@ fn render_conv_filters_section(
             }
         }
 
-        projects_section = projects_section.child(nav_row(
-            "sb-conv-proj-all",
-            false,
-            false,
-            Icon::new(IconName::Folder)
-                .xsmall()
-                .text_color(rgb(pal().ink_muted))
-                .flex_shrink_0()
-                .into_any_element(),
-            t!("nav.filter_all_projects", count = total_projects).into_owned(),
-            false,
-            None,
-            cx.listener(|this, _, window, cx| {
-                this.open_project_picker(window, cx);
-            }),
-        ));
+        projects_section = projects_section.child(
+            div()
+                .id("sb-conv-proj-all")
+                .w_full()
+                .min_w_0()
+                .h(px(28.))
+                .px(px(SPACE_2))
+                .rounded(px(7.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(SPACE_2))
+                .cursor_pointer()
+                .text_size(px(FONT_CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(pal().indigo_active))
+                .hover(|s| s.bg(rgb(pal().bg_hover)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_project_picker(window, cx);
+                }))
+                .child(
+                    Icon::new(IconName::Folder)
+                        .xsmall()
+                        .text_color(rgb(pal().indigo_active))
+                        .flex_shrink_0(),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(t!("nav.filter_all_projects", count = total_projects).into_owned()),
+                ),
+        );
     }
 
     v_flex()
@@ -1306,7 +1548,24 @@ pub fn render_sidebar(
                         .into_any_element(),
                     t!("nav.conversations").into_owned(),
                     false,
-                    Some(quiet_count(all_conv_cnt.to_string(), false)),
+                    Some(if is_conv_active {
+                        div()
+                            .h(px(18.))
+                            .px(px(SPACE_1))
+                            .rounded(px(5.))
+                            .bg(rgb(pal().indigo_soft))
+                            .flex()
+                            .items_center()
+                            .font_family(MONO_FONT)
+                            .text_size(px(FONT_MONO_META))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(pal().indigo_active))
+                            .flex_shrink_0()
+                            .child(all_conv_cnt.to_string())
+                            .into_any_element()
+                    } else {
+                        quiet_count(all_conv_cnt.to_string(), false)
+                    }),
                     cx.listener(|this, _, _, cx| {
                         this.conv_starred_only = false;
                         this.conv_source_filter = None;

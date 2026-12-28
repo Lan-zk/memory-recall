@@ -129,6 +129,7 @@ pub struct MemoryRecallApp {
     pub highlight_event_id: Option<i64>,
     pub in_thread_query: String,
     pub show_tool_calls: bool,
+    pub conv_only_remembered: bool,
     /// Turn folds opened by the reader; key is `<session_id>#<turn_index>`.
     pub open_turns: BTreeSet<String>,
     /// Loaded event window for the active session (first N events, chronological).
@@ -800,6 +801,7 @@ impl MemoryRecallApp {
             highlight_event_id: None,
             in_thread_query: String::new(),
             show_tool_calls: init_cfg.show_tool_calls,
+            conv_only_remembered: false,
             open_turns: BTreeSet::new(),
             conv_event_limit: CONV_EVENT_PAGE,
             transfer_mode: init_cfg.transfer_mode.unwrap_or(TransferMode::Native),
@@ -1854,6 +1856,7 @@ impl MemoryRecallApp {
         self.active_session_id = Some(sid);
         self.highlight_event_id = highlight;
         self.conv_event_limit = CONV_EVENT_PAGE;
+        self.conv_only_remembered = false;
         self.reset_transfer_state_for_session_change();
         self.reload_snapshot(cx);
     }
@@ -2134,6 +2137,35 @@ impl MemoryRecallApp {
                 .collect();
         }
         self.set_view(ActiveView::Transfer);
+        cx.notify();
+    }
+
+    pub fn open_transfer_for_active_with_target(
+        &mut self,
+        target_agent: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.transfer_target_agent = target_agent.clone();
+        self.transfer_mode = if matches!(target_agent.as_str(), "trae_cn" | "grok_bot") {
+            TransferMode::Draft
+        } else {
+            TransferMode::Native
+        };
+        self.open_transfer_for_active(cx);
+    }
+
+    pub fn open_transfer_from_event(&mut self, up_to_event_id: i64, cx: &mut Context<Self>) {
+        self.open_transfer_for_active(cx);
+        let filtered: BTreeSet<i64> = self
+            .transfer_picked_events
+            .iter()
+            .copied()
+            .filter(|id| *id <= up_to_event_id)
+            .collect();
+        if !filtered.is_empty() {
+            self.transfer_picked_events = filtered;
+        }
+        self.transfer_mode = TransferMode::Draft;
         cx.notify();
     }
 
@@ -4569,6 +4601,7 @@ impl MemoryRecallApp {
             self.active_session_id = Some(sid);
             self.highlight_event_id = None;
             self.conv_event_limit = CONV_EVENT_PAGE;
+            self.conv_only_remembered = false;
             self.reset_transfer_state_for_session_change();
         }
         self.set_view(ActiveView::Conversations);
@@ -6805,7 +6838,7 @@ impl Render for MemoryRecallApp {
                 overview::render_overview_view(self, compact, cx).into_any_element()
             }
             ActiveView::Conversations => {
-                conversations::render_conversations_view(self, compact, short, cx).into_any_element()
+                conversations::render_conversations_view(self, compact, short, window, cx).into_any_element()
             }
             ActiveView::Transfer => {
                 transfer::render_transfer_view(self, compact, cx).into_any_element()
