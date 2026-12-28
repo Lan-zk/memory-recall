@@ -849,7 +849,7 @@ pub fn agent_chip_colors(agent: &str) -> (u32, u32, u32) {
             "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => (0x271e36, 0xc4abe0, 0x523e73),
             "trae_cn" | "trae-cn" | "trae" | "traecn" => (0x30181d, 0xe09aa4, 0x6b2c37),
             "grok_bot" | "grok-bot" | "grokbot" => (0x1e242c, 0xd8dee7, 0x3e4754),
-            "orca_bot" | "orca-bot" | "orcabot" => (0x0f2636, 0x7dd3fc, 0x1e4b6b),
+            "orca_bot" | "orca-bot" | "orcabot" => (0x122142, 0x7fb2ff, 0x284680),
             s if s == "builtin" || s.starts_with("builtin:") => {
                 (p.indigo_soft, p.indigo_meta, p.indigo_border)
             }
@@ -872,7 +872,7 @@ pub fn agent_chip_colors(agent: &str) -> (u32, u32, u32) {
             "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => (0xf3e8ff, 0x6b21a8, 0xd8b4fe),
             "trae_cn" | "trae-cn" | "trae" | "traecn" => (0xffe4e6, 0xbe123c, 0xfda4af),
             "grok_bot" | "grok-bot" | "grokbot" => (0xf1f5f9, 0x334155, 0xcbd5e1),
-            "orca_bot" | "orca-bot" | "orcabot" => (0xe0f2fe, 0x0369a1, 0x7dd3fc),
+            "orca_bot" | "orca-bot" | "orcabot" => (0xe4edff, 0x0f4bd8, 0x9cbcff),
             s if s == "builtin" || s.starts_with("builtin:") => {
                 (p.indigo_soft, p.indigo_active, p.indigo_border)
             }
@@ -983,7 +983,7 @@ pub fn agent_dot_color(agent: &str) -> u32 {
             "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => 0x8b87f5,
             "trae_cn" | "trae-cn" | "trae" | "traecn" => 0x32f08c,
             "grok_bot" | "grok-bot" | "grokbot" => 0xf1f5f9,
-            "orca_bot" | "orca-bot" | "orcabot" => 0x38bdf8,
+            "orca_bot" | "orca-bot" | "orcabot" => 0x4d8dff,
             s if s == "builtin" || s.starts_with("builtin:") => 0x5891cc,
             _ => pal().dot_idle,
         }
@@ -1004,7 +1004,7 @@ pub fn agent_dot_color(agent: &str) -> u32 {
             "qwen_work" | "qwen-work" | "qwenwork" | "qwenworkcn" => 0x615ced,
             "trae_cn" | "trae-cn" | "trae" | "traecn" => 0x10b968,
             "grok_bot" | "grok-bot" | "grokbot" => 0x18181b,
-            "orca_bot" | "orca-bot" | "orcabot" => 0x0284c7,
+            "orca_bot" | "orca-bot" | "orcabot" => 0x1c6cff,
             s if s == "builtin" || s.starts_with("builtin:") => 0x2563a8,
             _ => pal().dot_idle,
         }

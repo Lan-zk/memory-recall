@@ -1074,12 +1074,7 @@ fn render_conv_filters_section(
                 let total_bot_sessions: i64 = orca_bots.iter().map(|b| b.session_count).sum();
                 let group_active = app.conv_project_filter.as_deref()
                     == Some(memory_core::ORCA_BOTS_GROUP_FILTER);
-                let bots_open = app.sidebar_orca_bots_open
-                    || group_active
-                    || app
-                        .conv_project_filter
-                        .as_deref()
-                        .is_some_and(|pf| memory_core::is_orca_bot_project(pf, ""));
+                let bots_open = app.sidebar_orca_bots_open;
                 let chev_btn = div()
                     .id("sb-conv-orca-bots-toggle")
                     .cursor_pointer()
@@ -1115,7 +1110,7 @@ fn render_conv_filters_section(
                         total_bot_sessions == 0,
                     )),
                     cx.listener(|this, _, _, cx| {
-                        this.sidebar_orca_bots_open = true;
+                        this.sidebar_orca_bots_open = !this.sidebar_orca_bots_open;
                         this.toggle_conv_project_filter(
                             memory_core::ORCA_BOTS_GROUP_FILTER.to_string(),
                             cx,
