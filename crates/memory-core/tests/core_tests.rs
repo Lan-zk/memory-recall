@@ -4416,3 +4416,69 @@ fn core_feedback_mr_f2_f3_f5_f6_f7_end_to_end() {
     assert_eq!(sql_res.row_limit, 1);
     assert!(sql_res.warning.as_deref().unwrap().contains("truncated"));
 }
+
+#[test]
+fn search_per_session_cap_breaks_long_session_flooding() {
+    let db = MemoryDb::open_in_memory().unwrap();
+    let mut events = Vec::new();
+    for i in 0..20 {
+        events.push(memory_core::NewEvent {
+            event_uid: format!("long-{i}"),
+            source: "zcode".into(),
+            session_id: "long-session".into(),
+            project: "p".into(),
+            project_path: String::new(),
+            title: "long".into(),
+            role: "user".into(),
+            content: format!("needle alpha {i}"),
+            raw_tool_summary: String::new(),
+            ts: "2026-12-20T10:00:00Z".into(),
+            ts_epoch: 1000 + i as i64,
+            origin_path: String::new(),
+            meta_json: "{}".into(),
+        });
+    }
+    events.push(memory_core::NewEvent {
+        event_uid: "short-0".into(),
+        source: "claude".into(),
+        session_id: "short-session".into(),
+        project: "p".into(),
+        project_path: String::new(),
+        title: "short".into(),
+        role: "user".into(),
+        content: "needle alpha short".into(),
+        raw_tool_summary: String::new(),
+        ts: "2026-12-20T09:00:00Z".into(),
+        ts_epoch: 900,
+        origin_path: String::new(),
+        meta_json: "{}".into(),
+    });
+    db.insert_events_batch(&events).unwrap();
+
+    let capped = db
+        .search_events(&SearchQuery {
+            text: "needle".into(),
+            limit: Some(10),
+            per_session: Some(2),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(capped.len(), 3);
+    assert_eq!(
+        capped.iter().filter(|h| h.session_id == "long-session").count(),
+        2
+    );
+    assert!(capped.iter().any(|h| h.session_id == "short-session"));
+
+    let unlimited = db
+        .search_events(&SearchQuery {
+            text: "needle".into(),
+            limit: Some(10),
+            per_session: Some(0),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(unlimited.len(), 10);
+    assert!(!unlimited.iter().any(|h| h.session_id == "short-session"));
+}
+

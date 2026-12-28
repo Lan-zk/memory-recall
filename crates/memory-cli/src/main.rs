@@ -537,6 +537,7 @@ fn cmd_search(
             include_private: sub.get_flag("include-private"),
             limit: Some(limit),
             sort_by_time,
+            per_session: sub.get_one::<usize>("per-session").copied(),
         };
         db.search_events(&q)?
     } else {

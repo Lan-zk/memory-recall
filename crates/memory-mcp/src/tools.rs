@@ -49,6 +49,7 @@ pub fn list_tools_json(scope: &McpScope) -> Value {
                         "project": { "type": "string", "description": "Optional project filter (must match pinned project in project-scoped mode; supports orca/* for all Orca Bots)." },
                         "role": { "type": "string", "description": "Optional role filter (user, assistant, summary, tool)." },
                         "limit": { "type": "integer", "minimum": 1, "maximum": 500, "description": "Max L2 hits to return (default: 20; L1 memory_hits capped at 20)." },
+                        "per_session": { "type": "integer", "minimum": 0, "maximum": 50, "description": "Max hits returned per session (default: 2, 0 = unlimited)." },
                         "include_private": { "type": "boolean", "description": "Include sessions marked private (default: false)." }
                     }
                 }
@@ -557,6 +558,7 @@ fn tool_search(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutcome {
             role: opt_str(args, "role").map(str::to_string),
             include_private: opt_bool(args, "include_private", false),
             limit: Some(limit),
+            per_session: Some(opt_usize(args, "per_session", 2)),
             ..Default::default()
         };
         db.search_events(&q)

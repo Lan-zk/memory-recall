@@ -731,18 +731,20 @@ impl MemoryDb {
 
     pub fn search_events(&self, q: &SearchQuery) -> Result<Vec<SearchHit>> {
         let limit = q.limit.unwrap_or(50).clamp(1, 500) as i64;
+        // 0 or None = unlimited per-session
+        let per_session = q.per_session.unwrap_or(0) as i64;
         let fts_match = build_fts_query(&q.text);
 
-        let mut sql = String::new();
         let mut param_values: Vec<rusqlite::types::Value> = Vec::new();
+        let mut inner_sql = String::new();
 
         if let Some(ref fts) = fts_match {
-            sql.push_str(
+            inner_sql.push_str(
                 "SELECT
                     e.id, e.event_uid, e.session_id, e.source, e.project, e.project_path,
-                    COALESCE(NULLIF(s.title, ''), e.title), e.role, e.content, e.ts, e.ts_epoch,
+                    COALESCE(NULLIF(s.title, ''), e.title) AS title, e.role, e.content, e.ts, e.ts_epoch,
                     bm25(events_fts, 1.0, 3.0, 0.5) AS rank_score,
-                    COALESCE(s.is_starred, 0),
+                    COALESCE(s.is_starred, 0) AS is_starred,
                     e.raw_tool_summary
                  FROM events_fts
                  JOIN events e ON e.id = events_fts.rowid
@@ -751,12 +753,12 @@ impl MemoryDb {
             );
             param_values.push(rusqlite::types::Value::Text(fts.clone()));
         } else {
-            sql.push_str(
+            inner_sql.push_str(
                 "SELECT
                     e.id, e.event_uid, e.session_id, e.source, e.project, e.project_path,
-                    COALESCE(NULLIF(s.title, ''), e.title), e.role, e.content, e.ts, e.ts_epoch,
+                    COALESCE(NULLIF(s.title, ''), e.title) AS title, e.role, e.content, e.ts, e.ts_epoch,
                     0.0 AS rank_score,
-                    COALESCE(s.is_starred, 0),
+                    COALESCE(s.is_starred, 0) AS is_starred,
                     e.raw_tool_summary
                  FROM events e
                  LEFT JOIN sessions s ON s.session_id = e.session_id
@@ -765,42 +767,64 @@ impl MemoryDb {
         }
 
         if !q.include_private {
-            sql.push_str(" AND COALESCE(s.is_private, 0) = 0");
+            inner_sql.push_str(" AND COALESCE(s.is_private, 0) = 0");
         }
         if let Some(ref src) = q.source.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             param_values.push(rusqlite::types::Value::Text(src.to_ascii_lowercase()));
-            sql.push_str(&format!(" AND e.source = ?{}", param_values.len()));
+            inner_sql.push_str(&format!(" AND e.source = ?{}", param_values.len()));
         }
         if let Some(ref proj) = q.project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             if *proj == ORCA_BOTS_GROUP_FILTER {
-                sql.push_str(
+                inner_sql.push_str(
                     " AND (e.project LIKE 'orca/%' OR LOWER(REPLACE(e.project_path, '\\', '/')) LIKE '%/.orca/bots/%')",
                 );
             } else {
                 param_values.push(rusqlite::types::Value::Text((*proj).to_string()));
-                sql.push_str(&format!(" AND e.project = ?{}", param_values.len()));
+                inner_sql.push_str(&format!(" AND e.project = ?{}", param_values.len()));
             }
         }
         if let Some(ref role) = q.role.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             param_values.push(rusqlite::types::Value::Text(role.to_ascii_lowercase()));
-            sql.push_str(&format!(" AND e.role = ?{}", param_values.len()));
+            inner_sql.push_str(&format!(" AND e.role = ?{}", param_values.len()));
         }
         if let Some(since) = q.since_epoch {
             param_values.push(rusqlite::types::Value::Integer(since));
-            sql.push_str(&format!(" AND e.ts_epoch >= ?{}", param_values.len()));
+            inner_sql.push_str(&format!(" AND e.ts_epoch >= ?{}", param_values.len()));
         }
         if let Some(until) = q.until_epoch {
             param_values.push(rusqlite::types::Value::Integer(until));
-            sql.push_str(&format!(" AND e.ts_epoch <= ?{}", param_values.len()));
+            inner_sql.push_str(&format!(" AND e.ts_epoch <= ?{}", param_values.len()));
         }
 
-        if fts_match.is_some() && !q.sort_by_time {
-            sql.push_str(" ORDER BY rank_score ASC, e.ts_epoch DESC, e.id DESC");
+        let relevance_order = fts_match.is_some() && !q.sort_by_time;
+        let order_by = if relevance_order {
+            "rank_score ASC, ts_epoch DESC, id DESC"
         } else {
-            sql.push_str(" ORDER BY e.ts_epoch DESC, e.id DESC");
-        }
-        param_values.push(rusqlite::types::Value::Integer(limit));
-        sql.push_str(&format!(" LIMIT ?{}", param_values.len()));
+            "ts_epoch DESC, id DESC"
+        };
+
+        let sql = if per_session > 0 {
+            let rn_param = param_values.len() + 1;
+            let limit_param = param_values.len() + 2;
+            param_values.push(rusqlite::types::Value::Integer(per_session));
+            param_values.push(rusqlite::types::Value::Integer(limit));
+            format!(
+                "SELECT id, event_uid, session_id, source, project, project_path, title, role,
+                        content, ts, ts_epoch, rank_score, is_starred, raw_tool_summary
+                 FROM (
+                    SELECT scored.*,
+                           ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY {order_by}) AS rn
+                    FROM ({inner_sql}) scored
+                 )
+                 WHERE rn <= ?{rn_param}
+                 ORDER BY {order_by}
+                 LIMIT ?{limit_param}"
+            )
+        } else {
+            let limit_param = param_values.len() + 1;
+            param_values.push(rusqlite::types::Value::Integer(limit));
+            format!("{inner_sql} ORDER BY {order_by} LIMIT ?{limit_param}")
+        };
 
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(param_values), |row| {

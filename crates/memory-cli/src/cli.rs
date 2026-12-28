@@ -180,6 +180,14 @@ pub fn build_cli() -> Command {
                         .default_value("20"),
                 )
                 .arg(
+                    Arg::new("per-session")
+                        .long("per-session")
+                        .value_name("N")
+                        .value_parser(clap::value_parser!(usize))
+                        .default_value("2")
+                        .help("Max hits returned per session (0 = unlimited)"),
+                )
+                .arg(
                     Arg::new("include-private")
                         .long("include-private")
                         .action(ArgAction::SetTrue),

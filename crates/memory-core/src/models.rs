@@ -207,6 +207,9 @@ pub struct SearchQuery {
     pub limit: Option<usize>,
     #[serde(default)]
     pub sort_by_time: bool,
+    /// Maximum hits returned per session (None or Some(0) = unlimited).
+    #[serde(default)]
+    pub per_session: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

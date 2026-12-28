@@ -7282,6 +7282,7 @@ fn load_snapshot_blocking(
             include_private: true,
             limit: Some(100),
             sort_by_time: false,
+            per_session: Some(2),
         })?;
         let mut seen = BTreeSet::new();
         let mut matched = Vec::new();
