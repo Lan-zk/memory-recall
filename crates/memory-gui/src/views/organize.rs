@@ -19,7 +19,8 @@ use memory_core::{mask_api_key, OrganizeStage, OrganizeWriteMode};
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    effort_label_zh, format_elapsed_s, organize_step_index, OrganizeModalPhase,
+    effort_label_zh, format_elapsed_s, organize_card_counts, organize_result_awaits_review,
+    organize_step_index, OrganizeModalPhase,
 };
 use crate::theme::{
     action_btn, agent_short_name, code_well, ease_out_expo, memory_kind_label, memory_kind_tone,
@@ -823,19 +824,19 @@ fn render_config_body(
                         .gap(px(SPACE_2))
                         .flex_shrink_0()
                         .child(select_chip(
-                            "org-mode-pending",
-                            t!("organize.mode_pending"),
-                            req.write_mode == OrganizeWriteMode::PendingReview,
-                            cx.listener(|this, _, _, cx| {
-                                this.set_organize_write_mode(OrganizeWriteMode::PendingReview, cx);
-                            }),
-                        ))
-                        .child(select_chip(
                             "org-mode-direct",
                             t!("organize.mode_direct"),
                             req.write_mode == OrganizeWriteMode::DirectApply,
                             cx.listener(|this, _, _, cx| {
                                 this.set_organize_write_mode(OrganizeWriteMode::DirectApply, cx);
+                            }),
+                        ))
+                        .child(select_chip(
+                            "org-mode-pending",
+                            t!("organize.mode_pending"),
+                            req.write_mode == OrganizeWriteMode::PendingReview,
+                            cx.listener(|this, _, _, cx| {
+                                this.set_organize_write_mode(OrganizeWriteMode::PendingReview, cx);
                             }),
                         )),
                 ),
@@ -1436,9 +1437,75 @@ fn render_result_body(
         .into_owned(),
     };
 
+    let rolled_back = app.organize_modal_brief_rolled_back;
+    let (active_cards, pending_cards, conflict_cards) = organize_card_counts(&res.cards);
+    let brief_effective = res.brief_applied && !rolled_back;
+    let brief_pending = res.proposed_brief.is_some() && !res.brief_applied && !rolled_back;
+    let has_applied = brief_effective || active_cards > 0 || res.obsolete_marked_count > 0;
+
+    let agent_label = if let Some(prov) = res.agent_id.strip_prefix("builtin:") {
+        t!("organize.builtin_api_prov", prov = prov).into_owned()
+    } else {
+        agent_short_name(&res.agent_id)
+    };
+    let status_meta = format!("{agent_label} · {tok_line}");
+
+    let mut parts: Vec<String> = Vec::new();
+    let (banner_tone, banner_icon, status_title): (PillTone, IconName, String) = if rolled_back {
+        parts.push(t!("organize.result_reverted").into_owned());
+        if active_cards > 0 {
+            parts.push(t!("organize.result_part_cards_kept", count = active_cards).into_owned());
+        }
+        (PillTone::Neutral, IconName::RefreshCw, parts.join(" · "))
+    } else if has_applied {
+        parts.push(t!("organize.result_state_applied").into_owned());
+        if brief_effective {
+            parts.push(t!("organize.result_part_brief_updated").into_owned());
+        }
+        if active_cards > 0 {
+            parts.push(t!("organize.result_part_cards_added", count = active_cards).into_owned());
+        }
+        if res.obsolete_marked_count > 0 {
+            parts.push(
+                t!("organize.result_part_obsolete", count = res.obsolete_marked_count).into_owned(),
+            );
+        }
+        if pending_cards > 0 {
+            parts.push(t!("organize.result_part_cards_pending", count = pending_cards).into_owned());
+        }
+        if conflict_cards > 0 {
+            parts.push(t!("organize.result_part_cards_conflict", count = conflict_cards).into_owned());
+        }
+        (PillTone::Ok, IconName::CircleCheck, parts.join(" · "))
+    } else if organize_result_awaits_review(res, rolled_back) {
+        parts.push(t!("organize.result_state_pending").into_owned());
+        if pending_cards > 0 {
+            parts.push(t!("organize.result_part_cards_pending", count = pending_cards).into_owned());
+        }
+        if conflict_cards > 0 {
+            parts.push(t!("organize.result_part_cards_conflict", count = conflict_cards).into_owned());
+        }
+        if brief_pending {
+            parts.push(t!("organize.result_part_brief_pending").into_owned());
+        }
+        (PillTone::Ochre, IconName::TriangleAlert, parts.join(" · "))
+    } else {
+        (
+            PillTone::Neutral,
+            IconName::Clock,
+            t!("organize.result_state_noop").into_owned(),
+        )
+    };
+    let (banner_bg, banner_fg, banner_border) = banner_tone.colors();
+
     let mut body = v_flex().w_full().gap(px(SPACE_SECTION)).child(
-        tonal_well()
-            .bg(rgb(pal().ok_soft))
+        v_flex()
+            .bg(rgb(banner_bg))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(banner_border))
+            .px(px(SPACE_3))
+            .py(px(SPACE_2))
             .gap(px(SPACE_1))
             .child(
                 h_flex()
@@ -1450,29 +1517,21 @@ fn render_result_body(
                         h_flex()
                             .items_center()
                             .gap(px(SPACE_INLINE))
-                            .child(Icon::new(IconName::CircleCheck).small().text_color(rgb(pal().ok)))
+                            .child(Icon::new(banner_icon).small().text_color(rgb(banner_fg)))
                             .child(
                                 div()
                                     .text_size(px(FONT_UI_SM))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(pal().ok))
-                                    .child(t!(
-                                        "organize.result_done",
-                                        agent = if let Some(prov) = res.agent_id.strip_prefix("builtin:") {
-                                            t!("organize.builtin_api_prov", prov = prov).into_owned()
-                                        } else {
-                                            agent_short_name(&res.agent_id)
-                                        },
-                                        count = res.cards.len()
-                                    )),
+                                    .text_color(rgb(banner_fg))
+                                    .child(status_title),
                             ),
                     )
                     .child(
                         div()
                             .font_family(MONO_FONT)
                             .text_size(px(FONT_MONO_META))
-                            .text_color(rgb(pal().ok))
-                            .child(tok_line),
+                            .text_color(rgb(banner_fg))
+                            .child(status_meta),
                     ),
             ),
     );
@@ -1492,22 +1551,33 @@ fn render_result_body(
                 .bg(rgb(pal().bg_soft))
                 .border_1()
                 .border_color(rgb(pal().border_soft))
-                .p(px(12.))
-                .gap(px(8.))
+                .p(px(SPACE_WELL))
+                .gap(px(SPACE_GROUP))
                 .child(
                     h_flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.))
+                        .gap(px(SPACE_GROUP))
                         .flex_wrap()
                         .child(
                             div()
                                 .text_size(px(FONT_CARD_TITLE))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(pal().ink_focal))
-                                .child(t!("organize.proposed_l0_title")),
+                                .child(if brief_effective {
+                                    t!("organize.brief_title")
+                                } else {
+                                    t!("organize.proposed_l0_title")
+                                }),
                         )
-                        .child(if res.brief_applied {
+                        .child(if rolled_back {
+                            pill_with_icon(
+                                IconName::RefreshCw,
+                                t!("organize.brief_reverted"),
+                                PillTone::Neutral,
+                            )
+                            .into_any_element()
+                        } else if res.brief_applied {
                             pill_with_icon(IconName::Check, t!("organize.brief_applied"), PillTone::Ok)
                                 .into_any_element()
                         } else {
@@ -1606,26 +1676,147 @@ fn render_result_body(
     body
 }
 
+fn result_done_btn(cx: &mut Context<MemoryRecallApp>, kind: BtnKind) -> impl IntoElement {
+    action_btn(
+        "org-res-done",
+        t!("organize.footer_done"),
+        kind,
+        Some(IconName::Check),
+        false,
+        false,
+        cx.listener(|this, _, _, cx| {
+            this.close_organize_modal(cx);
+        }),
+    )
+}
+
 fn render_result_footer(
-    _app: &MemoryRecallApp,
+    app: &MemoryRecallApp,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
+    let Some(ref res) = app.organize_result else {
+        return h_flex()
+            .w_full()
+            .items_center()
+            .justify_end()
+            .gap(px(SPACE_GROUP))
+            .child(result_done_btn(cx, BtnKind::Primary));
+    };
+
+    let rolled_back = app.organize_modal_brief_rolled_back;
+    let (_, pending_cards, conflict_cards) = organize_card_counts(&res.cards);
+    let review_count = pending_cards + conflict_cards;
+    let pending_mode = app.organize_req.write_mode == OrganizeWriteMode::PendingReview;
+    let awaits_review = organize_result_awaits_review(res, rolled_back);
+
+    if pending_mode && awaits_review {
+        let mut right = h_flex()
+            .items_center()
+            .gap(px(SPACE_GROUP))
+            .flex_wrap()
+            .child(action_btn(
+                "org-res-later",
+                t!("organize.footer_later"),
+                BtnKind::Ghost,
+                None,
+                false,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.close_organize_modal(cx);
+                }),
+            ));
+        if review_count > 0 {
+            right = right.child(action_btn(
+                "org-res-review",
+                t!("organize.footer_review", count = review_count),
+                BtnKind::Secondary,
+                Some(IconName::ChevronRight),
+                false,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.open_project_review_from_organize(cx);
+                }),
+            ));
+        }
+        return h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(SPACE_GROUP))
+            .flex_wrap()
+            .child(action_btn(
+                "org-pref-direct",
+                t!("organize.footer_prefer_direct"),
+                BtnKind::Ghost,
+                None,
+                true,
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.prefer_direct_organize_mode(cx);
+                }),
+            ))
+            .child(right);
+    }
+
+    let can_undo = res.brief_applied
+        && !rolled_back
+        && !app.organize_modal_brief_manual
+        && res.run_id.is_some();
+
+    let mut left = h_flex().items_center().gap(px(SPACE_GROUP)).flex_wrap();
+    if rolled_back {
+        left = left.child(action_btn(
+            "org-undo-brief",
+            t!("organize.footer_reverted"),
+            BtnKind::Ghost,
+            None,
+            true,
+            true,
+            cx.listener(|_, _, _, _| {}),
+        ));
+    } else if can_undo {
+        let run_id = res.run_id.clone().unwrap_or_default();
+        let project = app.active_project.clone();
+        left = left.child(action_btn(
+            "org-undo-brief",
+            t!("organize.footer_undo_brief"),
+            BtnKind::Ghost,
+            Some(IconName::RefreshCw),
+            true,
+            false,
+            cx.listener(move |this, _, _, cx| {
+                this.rollback_organize_modal_brief(run_id.clone(), project.clone(), cx);
+            }),
+        ));
+    }
+    if review_count > 0 {
+        left = left.child(action_btn(
+            "org-res-review",
+            t!("organize.footer_review", count = review_count),
+            BtnKind::Secondary,
+            Some(IconName::ChevronRight),
+            true,
+            false,
+            cx.listener(|this, _, _, cx| {
+                this.open_project_review_from_organize(cx);
+            }),
+        ));
+    }
+
+    let brief_pending = res.proposed_brief.is_some() && !res.brief_applied && !rolled_back;
+    let done_kind = if brief_pending {
+        BtnKind::Secondary
+    } else {
+        BtnKind::Primary
+    };
+
     h_flex()
         .w_full()
         .items_center()
-        .justify_end()
-        .gap(px(8.))
-        .child(action_btn(
-            "org-res-done",
-            t!("organize.done_auto_applied"),
-            BtnKind::Primary,
-            Some(IconName::Check),
-            false,
-            false,
-            cx.listener(|this, _, _, cx| {
-                this.close_organize_modal(cx);
-            }),
-        ))
+        .justify_between()
+        .gap(px(SPACE_GROUP))
+        .child(left)
+        .child(result_done_btn(cx, done_kind))
 }
 
 fn section_label(text: impl Into<SharedString>) -> Div {

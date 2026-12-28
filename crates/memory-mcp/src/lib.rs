@@ -179,10 +179,10 @@ impl McpServer {
 
         let instructions = match &self.scope {
             McpScope::Archive => {
-                "memory-recall MCP (full archive mode). Progressive retrieval: get_project_context / memory_overview -> memory_search -> memory_sql_query (read-only) -> memory_session_read -> memory_handoff / propose_project_memory."
+                "memory-recall MCP (full archive). Use progressive retrieval and skip earlier steps when you already have a session_id or target:\n- Orient: `get_project_context` (project L0/L1) or `memory_overview` (cross-project/time-window recap)\n- Search: `memory_search` (keyword/semantic) or `memory_sql_query` (read-only SQL for structured filtering)\n- Drill down: `memory_session_read` (full turns of a specific session)\n- Write back: `memory_handoff` (package handoff) or `propose_project_memory` (durable L1 proposals)"
             }
             McpScope::Project(_) => {
-                "memory-recall MCP (project-scoped mode). Progressive retrieval: get_project_context -> memory_search -> memory_session_read -> memory_handoff / propose_project_memory. Arbitrary SQL (memory_sql_query) is disabled in project-scoped mode."
+                "memory-recall MCP (project-scoped; `memory_sql_query` disabled). Use progressive retrieval and skip earlier steps when you already have a session_id:\n- Orient: `get_project_context`\n- Search: `memory_search`\n- Drill down: `memory_session_read`\n- Write back: `memory_handoff` or `propose_project_memory`"
             }
         };
 

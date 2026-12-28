@@ -45,6 +45,7 @@ pub use auto_organize::{
     is_quota_or_auth_error, list_organize_runs, resolve_auto_organize_ai_config,
     clear_project_retry_backoff, retry_auto_organize_project,
     retry_auto_organize_project_with_builtin_invoker, rollback_organize_run_brief,
+    rollback_organize_run_l0_only,
     run_auto_organize_tick, run_auto_organize_tick_with_builtin_invoker,
     run_auto_organize_tick_with_runner, try_acquire_organize_lock, AutoOrganizeTickReport,
     DailyOrganizeUsage, OrganizeLockGuard, OrganizeRunRecord, OrganizeWatermarkRecord,
@@ -87,6 +88,7 @@ pub use memory_mgr::{
     find_similar_memories, get_memory, get_project_context, get_project_context_with_options,
     invalidate_memory, list_memories, propose_memory, prune_noise_memories, read_l0,
     resolve_conflict, search_memories, upsert_memory, write_l0, MEMORY_GUARDRAIL_NOTICE,
+    MEMORY_GUARDRAIL_NOTICE_ZH,
 };
 pub use models::*;
 pub use native_memories::{
@@ -99,7 +101,7 @@ pub use organizer::{
     run_builtin_organize, run_builtin_organize_with_invoker, run_organize_with_config,
     CliAgentInfo, CliCommandSpec, CliLaunchKind, CliRunnerOutput, OrganizePreview,
     OrganizeProgress, OrganizeRequest, OrganizeResult, OrganizeStage, OrganizeWriteMode,
-    OrganizedCardPreview, ParsedOrganizeCard, ParsedOrganizeOutput,
+    OrganizedCardPreview, ParsedOrganizeCard, ParsedOrganizeOutput, CLAUDE_ORGANIZE_SYSTEM_PROMPT,
 };
 pub use redact::{contains_secret, redact_secrets, redact_with_count};
 pub use sql_exec::{describe_schema, execute_readonly_sql, DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT};

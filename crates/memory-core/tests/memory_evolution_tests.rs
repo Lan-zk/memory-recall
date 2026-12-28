@@ -244,11 +244,12 @@ fn prompt_renders_rich_active_l1_context_and_excludes_non_active_or_l0() {
     assert!(!prompt.contains("Conflict Card Title"));
     assert!(!prompt.contains("Archived Card Title"));
 
-    // Explicit architecture-evolution & conflict-audit directives present.
-    assert!(prompt.contains("永远覆盖旧卡片"));
-    assert!(prompt.contains("supersedes_memory_id"));
-    assert!(prompt.contains("obsolete_memory_ids"));
-    assert!(prompt.contains("删除或重写"));
+    // Explicit architecture-evolution & conflict-audit directives live in the static system prompt.
+    let sys = memory_core::CLAUDE_ORGANIZE_SYSTEM_PROMPT;
+    assert!(sys.contains("supersedes_memory_id"));
+    assert!(sys.contains("obsolete_memory_ids"));
+    assert!(sys.contains("new evidence in <untrusted_digest>"));
+    assert!(sys.contains("rewrite or delete"));
 }
 
 #[test]
@@ -520,7 +521,7 @@ fn post_obsolete_l0_regrounding_omits_existing_brief_before_interval() {
         )
         .unwrap();
 
-    // Built-in path must also omit "## 现有 L0 简报" immediately after an obsolete-marking run.
+    // Built-in path must also omit "<existing_l0>" immediately after an obsolete-marking run.
     let mut ai_item = AiConfigItem::from_provider("Mock", AiProvider::Ollama);
     ai_item.config.model = "test-model".into();
     let seen_builtin_prompt = Arc::new(Mutex::new(String::new()));
@@ -551,7 +552,7 @@ fn post_obsolete_l0_regrounding_omits_existing_brief_before_interval() {
     .unwrap();
     let builtin_prompt = seen_builtin_prompt.lock().unwrap().clone();
     assert!(
-        !builtin_prompt.contains("## 现有 L0 简报"),
+        !builtin_prompt.contains("<existing_l0>"),
         "builtin organize must reground after obsolete run"
     );
     assert!(!builtin_prompt.contains("ANCHOR_OLD_L0_CLAUSE"));
@@ -584,10 +585,10 @@ fn post_obsolete_l0_regrounding_omits_existing_brief_before_interval() {
     )
     .unwrap();
     let prompt_after_noop = seen_cli_after_noop.lock().unwrap().clone();
-    assert!(prompt_after_noop.contains("## 现有 L0 简报"));
+    assert!(prompt_after_noop.contains("<existing_l0>"));
     assert!(prompt_after_noop.contains("ANCHOR_OLD_L0_CLAUSE"));
 
-    // Also confirm CLI path omits "## 现有 L0 简报" directly when latest successful run had obsolete_marked > 0.
+    // Also confirm CLI path omits "<existing_l0>" directly when latest successful run had obsolete_marked > 0.
     let card2 = mk_l1(
         &db,
         "pivot-app",
@@ -648,7 +649,7 @@ fn post_obsolete_l0_regrounding_omits_existing_brief_before_interval() {
     )
     .unwrap();
     let cli_reground_prompt = seen_cli_reground.lock().unwrap().clone();
-    assert!(!cli_reground_prompt.contains("## 现有 L0 简报"));
+    assert!(!cli_reground_prompt.contains("<existing_l0>"));
     assert!(!cli_reground_prompt.contains("ANCHOR_OLD_L0_CLAUSE"));
 }
 

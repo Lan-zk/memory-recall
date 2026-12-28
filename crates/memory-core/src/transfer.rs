@@ -953,16 +953,18 @@ fn build_l0_opening_context(
     session_id: &str,
 ) -> String {
     let mut out = format!(
-        "[memory-recall handoff] This session was migrated from `{source}` session `{session_id}` (\"{title}\", project `{project}`). The full prior conversation follows; continue from where it left off.\n"
+        "<memory-recall-handoff source=\"{source}\" session_id=\"{session_id}\" project=\"{project}\">\n\
+This session was migrated from `{source}` session `{session_id}` (\"{title}\"). The prior conversation follows; verify assumptions against current repo/git state and continue from where it left off.\n"
     );
-    match l0_body {
-        Some(body) => {
-            out.push_str("\n## Project L0 brief\n\n");
-            out.push_str(body.trim());
-            out.push('\n');
+    if let Some(body) = l0_body {
+        let trimmed = body.trim();
+        if !trimmed.is_empty() {
+            out.push_str("<project_brief>\n");
+            out.push_str(trimmed);
+            out.push_str("\n</project_brief>\n");
         }
-        None => out.push_str("\n(No active L0 brief exists for this project.)\n"),
     }
+    out.push_str("</memory-recall-handoff>\n");
     out
 }
 
@@ -2035,9 +2037,8 @@ pub fn build_handoff_draft(db: &MemoryDb, req: &HandoffDraftRequest) -> Result<H
         }
     }
 
-    if req.include_open_questions {
-        md.push_str("## Open Questions\n\n- Confirm any assumptions before editing production files.\n");
-    }
+    // Open Questions is omitted unless concrete unresolved questions exist; do not
+    // emit an empty placeholder section.
 
     let token_estimate = estimate_tokens(&md);
     Ok(HandoffDraft {

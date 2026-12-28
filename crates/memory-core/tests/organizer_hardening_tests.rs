@@ -611,8 +611,9 @@ fn periodic_regrounding_omits_existing_brief_every_eighth_update() {
         Some(old_brief),
         &[],
     );
-    assert!(direct_prompt.contains("真相源"));
+    assert!(direct_prompt.contains("<existing_l0>"));
     assert!(direct_prompt.contains("OLD_ANCHOR_TEXT"));
+    assert!(memory_core::CLAUDE_ORGANIZE_SYSTEM_PROMPT.contains("Truth hierarchy"));
 
     // Seed 7 prior brief_updated = 1 runs -> next run (count = 7) MUST include existing_brief
     for i in 0..7 {
@@ -698,7 +699,7 @@ fn periodic_regrounding_omits_existing_brief_every_eighth_update() {
     )
     .unwrap();
     assert!(
-        !seen_prompt_8.contains("## 现有 L0 简报"),
+        !seen_prompt_8.contains("<existing_l0>"),
         "8th brief update run must omit existing_brief for clean re-grounding"
     );
     assert!(!seen_prompt_8.contains("JDK 17 与 settings.xml [ev:"));
@@ -733,7 +734,7 @@ fn periodic_regrounding_omits_existing_brief_every_eighth_update() {
         |_| {},
     )
     .unwrap();
-    assert!(seen_prompt_9.contains("## 现有 L0 简报"));
+    assert!(seen_prompt_9.contains("<existing_l0>"));
     assert!(seen_prompt_9.contains("重新锚定简报"));
 }
 

@@ -11,8 +11,11 @@ use crate::redact::redact_secrets;
 use crate::text::{estimate_tokens, now_iso_and_epoch, truncate_chars};
 use crate::tokenizer::tokenize_for_fts;
 
-/// Anti-anchoring notice attached to recalled memory context for coding agents.
-pub const MEMORY_GUARDRAIL_NOTICE: &str = "以下记忆为历史工作参考，可能随代码演进过期；如与当前仓库代码或 git 状态冲突，请以当前代码为准，并调用 memory_l1_write(status=\"stale\") / memory_l0_invalidate / propose_project_memory（或 mrecall memory invalidate <id>）修正。";
+/// Anti-anchoring notice attached to recalled memory context for coding agents (English default).
+pub const MEMORY_GUARDRAIL_NOTICE: &str = "Hot summary only; current repo code and git state always take precedence. Drill down via `memory_search` / `memory_session_read` (or `mrecall search`) only when debugging unfamiliar errors, making architectural trade-offs, or checking past context. Update or invalidate stale entries only if a conflict directly affects the current task.";
+
+/// Chinese variant of [`MEMORY_GUARDRAIL_NOTICE`] used when the host/project locale is `zh`.
+pub const MEMORY_GUARDRAIL_NOTICE_ZH: &str = "以下仅为项目热摘要，可能随代码演进过期，一切以当前仓库代码和 git 状态为准。仅在遇到陌生报错、涉及架构取舍或需要核对历史背景时，调用 `memory_search` / `memory_session_read`（或 `mrecall search`）按需下钻；仅当确认记忆与当前任务直接冲突时，再按需更新或废止过期条目。";
 
 /// Upsert a memory record directly (without overlap conflict gating).
 pub fn upsert_memory(db: &MemoryDb, input: &MemoryInput) -> Result<MemoryRecord> {

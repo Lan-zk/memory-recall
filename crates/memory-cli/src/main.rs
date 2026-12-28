@@ -2023,6 +2023,66 @@ fn looks_like_recap(prompt: &str) -> bool {
     false
 }
 
+fn assemble_session_start_summary(
+    project: &str,
+    guardrail: &str,
+    l0_body: Option<&str>,
+    ho_title: Option<&str>,
+    l1_items: &[String],
+    pending_count: usize,
+    conflict_count: usize,
+) -> String {
+    let has_status = pending_count > 0 || conflict_count > 0;
+    if l0_body.is_none() && ho_title.is_none() && l1_items.is_empty() && !has_status {
+        return String::new();
+    }
+    let mut lines = Vec::new();
+    lines.push(format!("<memory-recall-context project=\"{project}\">"));
+    lines.push("<guardrail>".to_string());
+    lines.push(guardrail.to_string());
+    lines.push("</guardrail>".to_string());
+    if let Some(body) = l0_body {
+        lines.push(format!("<project_brief>{body}</project_brief>"));
+    }
+    if let Some(title) = ho_title {
+        lines.push(format!("<active_handoff>{title}</active_handoff>"));
+    }
+    if !l1_items.is_empty() {
+        lines.push("<key_memories>".to_string());
+        for item in l1_items {
+            lines.push(format!("- {item}"));
+        }
+        lines.push("</key_memories>".to_string());
+    }
+    if has_status {
+        lines.push(format!(
+            "<status pending_proposals=\"{pending_count}\" conflicts=\"{conflict_count}\" />"
+        ));
+    }
+    lines.push("</memory-recall-context>".to_string());
+    lines.join("\n")
+}
+
+fn hook_prefers_zh(home: &MemoryHome) -> bool {
+    if let Ok(raw) = std::env::var("MEMORY_RECALL_LANG") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return matches!(
+                memory_core::parse_language_preference(trimmed),
+                memory_core::LanguagePreference::ZhCn
+            );
+        }
+    }
+    home.load_config()
+        .map(|cfg| {
+            matches!(
+                memory_core::parse_language_preference(&cfg.ui.language),
+                memory_core::LanguagePreference::ZhCn
+            )
+        })
+        .unwrap_or(false)
+}
+
 fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -> Result<()> {
     let raw_bytes = read_hook_stdin_bytes();
     if let Some(("trae-capture", _)) = sub.subcommand() {
@@ -2099,42 +2159,32 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
             let start = Instant::now();
             let ctx = get_project_context(&db, &project, SESSION_START_BUDGET)?;
             let elapsed = start.elapsed().as_millis() as i64;
+            let guardrail = if hook_prefers_zh(home) {
+                memory_core::MEMORY_GUARDRAIL_NOTICE_ZH
+            } else {
+                MEMORY_GUARDRAIL_NOTICE
+            };
 
-            let l0_line = ctx
+            let l0_body = ctx
                 .l0_summary
                 .as_ref()
-                .map(|l0| format!("Project brief ({project}): {}", redact_secrets(&l0.summary)));
-            let ho_line = ctx
+                .map(|l0| redact_secrets(&l0.summary));
+            let ho_title = ctx
                 .active_handoff
                 .as_ref()
-                .map(|ho| format!("Active handoff: {}", redact_secrets(&ho.title)));
-            let status_line = (ctx.pending_count > 0 || ctx.conflict_count > 0).then(|| {
-                format!(
-                    "Pending proposals: {}, conflicts: {}",
-                    ctx.pending_count, ctx.conflict_count
-                )
-            });
+                .map(|ho| redact_secrets(&ho.title));
+            let has_status = ctx.pending_count > 0 || ctx.conflict_count > 0;
 
             let assemble_summary = |l1_items: &[String]| -> String {
-                let has_context =
-                    l0_line.is_some() || ho_line.is_some() || !l1_items.is_empty();
-                let mut lines = Vec::new();
-                if has_context {
-                    lines.push(MEMORY_GUARDRAIL_NOTICE.to_string());
-                }
-                if let Some(ref line) = l0_line {
-                    lines.push(line.clone());
-                }
-                if let Some(ref line) = ho_line {
-                    lines.push(line.clone());
-                }
-                if !l1_items.is_empty() {
-                    lines.push(format!("Key memories: {}", l1_items.join("; ")));
-                }
-                if let Some(ref line) = status_line {
-                    lines.push(line.clone());
-                }
-                lines.join("\n")
+                assemble_session_start_summary(
+                    &project,
+                    guardrail,
+                    l0_body.as_deref(),
+                    ho_title.as_deref(),
+                    l1_items,
+                    ctx.pending_count,
+                    ctx.conflict_count,
+                )
             };
 
             let mut emitted_l1_items: Vec<String> = Vec::new();
@@ -2170,10 +2220,12 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
 
             let summary = assemble_summary(&emitted_l1_items);
             let total_tokens_served = estimate_tokens(&summary);
-            let l0_hit = l0_line.is_some();
-            let l0_tokens_served = l0_line
-                .as_deref()
-                .map(|s| estimate_tokens(s) as i64)
+            let l0_hit = l0_body.is_some();
+            let l0_tokens_served = l0_body
+                .as_ref()
+                .map(|body| {
+                    estimate_tokens(&format!("<project_brief>{body}</project_brief>")) as i64
+                })
                 .unwrap_or(0);
             let _ = db.record_cache_event(&NewCacheEvent {
                 tier: "l0".into(),
@@ -2191,14 +2243,21 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 detail: if l0_hit { "brief injected" } else { "no brief" }.into(),
             });
 
-            let l1_emitted_items = emitted_l1_items.len() + usize::from(ho_line.is_some());
+            let l1_emitted_items = emitted_l1_items.len() + usize::from(ho_title.is_some());
             if l1_emitted_items > 0 {
                 let mut l1_parts = Vec::new();
-                if let Some(ref line) = ho_line {
-                    l1_parts.push(line.clone());
+                if let Some(ref title) = ho_title {
+                    l1_parts.push(format!("<active_handoff>{title}</active_handoff>"));
                 }
                 if !emitted_l1_items.is_empty() {
-                    l1_parts.push(format!("Key memories: {}", emitted_l1_items.join("; ")));
+                    let mut block = String::from("<key_memories>\n");
+                    for item in &emitted_l1_items {
+                        block.push_str("- ");
+                        block.push_str(item);
+                        block.push('\n');
+                    }
+                    block.push_str("</key_memories>");
+                    l1_parts.push(block);
                 }
                 let l1_tokens_served = estimate_tokens(&l1_parts.join("\n")) as i64;
                 let _ = db.record_cache_event(&NewCacheEvent {
@@ -2217,7 +2276,7 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                     detail: format!(
                         "cards={} handoff={}",
                         emitted_l1_items.len(),
-                        ho_line.is_some()
+                        ho_title.is_some()
                     ),
                 });
             }
@@ -2240,7 +2299,7 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                     "project": project,
                     "tokens": total_tokens_served,
                     "summary": summary,
-                    "has_active_handoff": ho_line.is_some(),
+                    "has_active_handoff": ho_title.is_some(),
                     "pending_count": ctx.pending_count,
                     "conflict_count": ctx.conflict_count,
                 });
@@ -2392,7 +2451,7 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                     .iter()
                     .map(|h| {
                         format!(
-                            "[{}] {} | {} (session: {})",
+                            "- [{}] {} | {} (session_id: {})",
                             h["source"].as_str().unwrap_or(""),
                             h["title"].as_str().unwrap_or(""),
                             h["snippet"].as_str().unwrap_or(""),
@@ -2401,13 +2460,13 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                     })
                     .collect();
                 reminder_parts.push(format!(
-                    "[memory-recall] Related history (verify against current code — hints may be stale):\n{}",
+                    "<memory-recall-hints note=\"verify against current code before relying on these\">\n{}\n</memory-recall-hints>",
                     lines.join("\n")
                 ));
             }
             if looks_like_recap(prompt) {
                 reminder_parts.push(
-                    "[memory-recall] Recap request detected: run `mrecall overview --since ... --until ...` before drilling into `mrecall session`/`handoff`."
+                    "<memory-recall-hint>\nRecap request detected: get the time-window overview first via `memory_overview` (MCP) or `mrecall overview --since ... --until ...` (CLI) before drilling into individual sessions.\n</memory-recall-hint>"
                         .to_string(),
                 );
             }
@@ -2516,17 +2575,26 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                     detail: format!("cards={}", ctx.l1_cards.len()),
                 });
             }
-            let mut reminder = format!("[memory-recall] Project `{project}`");
+            let mut reminder_lines = vec![format!(
+                "<memory-recall-anchor project=\"{project}\" note=\"preserve these pointers during compaction\">"
+            )];
             if let Some(ref l0) = ctx.l0_summary {
-                reminder.push_str(&format!(" | Brief: {}", l0.summary));
+                reminder_lines.push(format!("Brief: {}", redact_secrets(&l0.summary)));
             }
             if let Some(ref ho) = ctx.active_handoff {
-                reminder.push_str(&format!(" | Active handoff: {}", ho.title));
+                reminder_lines.push(format!("Active handoff: {}", redact_secrets(&ho.title)));
             }
             if !ctx.l1_cards.is_empty() {
-                let titles: Vec<&str> = ctx.l1_cards.iter().take(5).map(|c| c.title.as_str()).collect();
-                reminder.push_str(&format!(" | Key cards: {}", titles.join("; ")));
+                let titles: Vec<String> = ctx
+                    .l1_cards
+                    .iter()
+                    .take(5)
+                    .map(|c| redact_secrets(&c.title))
+                    .collect();
+                reminder_lines.push(format!("Key cards: {}", titles.join("; ")));
             }
+            reminder_lines.push("</memory-recall-anchor>".to_string());
+            let reminder = reminder_lines.join("\n");
             output::print_json(&json!({
                 "hook": "compact",
                 "project": project,
@@ -3086,6 +3154,31 @@ mod tests {
         assert!(terms.iter().any(|t| t == "分页报错"));
         assert!(terms.iter().any(|t| t == "bm25"));
         assert!(!terms.iter().any(|t| t == "the" || t == "and" || t == "上次"));
+    }
+
+    #[test]
+    fn session_start_guardrail_points_to_on_demand_retrieval() {
+        let summary = assemble_session_start_summary(
+            "myrepo",
+            memory_core::MEMORY_GUARDRAIL_NOTICE,
+            Some("Canonical brief"),
+            None,
+            &[],
+            3,
+            0,
+        );
+        assert!(summary.starts_with("<memory-recall-context project=\"myrepo\">"));
+        assert!(summary.contains("<guardrail>\n"));
+        assert!(summary.contains("memory_search"));
+        assert!(summary.contains("memory_session_read"));
+        assert!(summary.contains("<status pending_proposals=\"3\" conflicts=\"0\" />"));
+        assert!(summary.ends_with("</memory-recall-context>"));
+
+        let zh = memory_core::MEMORY_GUARDRAIL_NOTICE_ZH;
+        assert!(zh.contains("以下仅为项目热摘要"));
+        assert!(zh.contains("memory_search"));
+        assert!(zh.contains("memory_session_read"));
+        assert!(zh.contains("mrecall search"));
     }
 
     #[test]

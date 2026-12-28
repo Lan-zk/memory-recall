@@ -895,7 +895,14 @@ pub fn detect_agents(paths: &HomePaths) -> Vec<AgentConnectStatus> {
                 || hook_binary_path
                     .as_deref()
                     .is_some_and(|b| is_configured_binary_valid(paths, b));
-            let hook_prereq_warning = if spec.id == "codex"
+            let hook_prereq_warning = if hook_enabled
+                && hook_cfg_path_opt
+                    .as_deref()
+                    .and_then(first_managed_hook_command)
+                    .is_some_and(|cmd| hook_command_shell_unsafe(&cmd))
+            {
+                Some("hook_command_unquoted_backslash".to_string())
+            } else if spec.id == "codex"
                 && hook_enabled
                 && !codex_hooks_feature_enabled(&paths.codex_home().join("config.toml"))
             {
@@ -1312,13 +1319,18 @@ pub fn list_hooks(paths: &HomePaths) -> Vec<HookStatus> {
 }
 
 /// Format a hook command string for `session-start`, quoting executable paths that contain
-/// whitespace or quotes.
+/// whitespace, quotes, or backslashes.
 pub fn format_hook_command(binary_path: &str) -> String {
     format_hook_command_for(binary_path, "session-start")
 }
 
 /// Format a hook command string for a specific `mrecall hook <subcommand>`, quoting executable
-/// paths that contain whitespace or quotes.
+/// paths that contain whitespace, quotes, or backslashes.
+///
+/// Windows paths use backslashes, and some agents (e.g. Claude Code on Windows) execute hook
+/// command strings through a POSIX shell where an unquoted backslash is an escape character:
+/// `C:\Users\...\mrecall.exe` collapses to `C:Users...mrecall.exe` and exits 127. Quoting keeps
+/// the path intact for POSIX shells, `cmd.exe`, and PowerShell.
 pub fn format_hook_command_for(binary_path: &str, hook_subcmd: &str) -> String {
     let trimmed = binary_path.trim();
     let bin = if trimmed.is_empty() {
@@ -1327,7 +1339,10 @@ pub fn format_hook_command_for(binary_path: &str, hook_subcmd: &str) -> String {
         trimmed
     };
     let already_quoted = bin.len() >= 2 && bin.starts_with('"') && bin.ends_with('"');
-    if !already_quoted && (bin.chars().any(char::is_whitespace) || bin.contains('"')) {
+    let needs_quoting = bin.chars().any(char::is_whitespace)
+        || bin.contains('"')
+        || bin.contains('\\');
+    if !already_quoted && needs_quoting {
         let escaped = bin.replace('"', "\\\"");
         format!("\"{escaped}\" hook {hook_subcmd}")
     } else {
@@ -1811,7 +1826,7 @@ fn extract_command_executable(cmd: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn first_managed_hook_binary(cfg_path: &Path) -> Option<String> {
+fn first_managed_hook_command(cfg_path: &Path) -> Option<String> {
     let raw = fs::read_to_string(cfg_path).ok()?;
     let doc = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok()?;
     if let Some(agy_obj) = doc.get(HOOK_MARKER).and_then(Value::as_object) {
@@ -1821,9 +1836,7 @@ fn first_managed_hook_binary(cfg_path: &Path) -> Option<String> {
             };
             for handler in arr {
                 if let Some(cmd) = handler.get("command").and_then(Value::as_str) {
-                    if let Some(bin) = extract_command_executable(cmd) {
-                        return Some(bin);
-                    }
+                    return Some(cmd.to_string());
                 }
             }
         }
@@ -1851,21 +1864,36 @@ fn first_managed_hook_binary(cfg_path: &Path) -> Option<String> {
                             .unwrap_or(false);
                     if is_managed_inner {
                         if let Some(cmd) = h.get("command").and_then(Value::as_str) {
-                            if let Some(bin) = extract_command_executable(cmd) {
-                                return Some(bin);
-                            }
+                            return Some(cmd.to_string());
                         }
                     }
                 }
             }
             if let Some(cmd) = entry.get("command").and_then(Value::as_str) {
-                if let Some(bin) = extract_command_executable(cmd) {
-                    return Some(bin);
-                }
+                return Some(cmd.to_string());
             }
         }
     }
     None
+}
+
+/// POSIX shells treat an unquoted backslash as an escape character, so a Windows executable
+/// path like `C:\Users\...\mrecall.exe` loses its separators (`C:Users...mrecall.exe`, exit 127).
+/// Agents that launch hook commands through a shell fail silently; flag the command at health
+/// check time so repair runs before the user notices missing memory injection.
+fn hook_command_shell_unsafe(cmd: &str) -> bool {
+    let trimmed = cmd.trim_start();
+    if trimmed.is_empty() || trimmed.starts_with('"') || trimmed.starts_with('\'') {
+        return false;
+    }
+    trimmed
+        .split_whitespace()
+        .next()
+        .is_some_and(|first| first.contains('\\'))
+}
+
+fn first_managed_hook_binary(cfg_path: &Path) -> Option<String> {
+    first_managed_hook_command(cfg_path).and_then(|cmd| extract_command_executable(&cmd))
 }
 
 fn parse_toml_or_yaml_string(raw: &str) -> Option<String> {

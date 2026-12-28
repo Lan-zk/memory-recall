@@ -378,6 +378,55 @@ fn codex_hooks_feature_detection_and_auto_patching() {
 }
 
 #[test]
+fn detect_flags_unquoted_backslash_hook_command_and_repair_requotes_it() {
+    let tmp = TempDir::new().unwrap();
+    let backups = tmp.path().join("backups");
+    let paths = HomePaths::from_root(tmp.path());
+    let settings = tmp.path().join(".claude/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let legacy_bin = r"C:\Users\lzk\.memory-recall\bin\mrecall.exe";
+    fs::write(
+        &settings,
+        serde_json::to_string_pretty(&json!({
+            "hooks": {
+                "SessionStart": [{
+                    "matcher": "",
+                    "hooks": [{
+                        "type": "command",
+                        "command": format!("{legacy_bin} hook session-start --agent claude"),
+                        "_managed_by": "memory-recall"
+                    }]
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let claude = detect_agents(&paths)
+        .into_iter()
+        .find(|a| a.agent == "claude")
+        .unwrap();
+    assert!(claude.hook_enabled);
+    assert_eq!(
+        claude.hook_prereq_warning.as_deref(),
+        Some("hook_command_unquoted_backslash")
+    );
+
+    assert!(refresh_agent_hook_binary(&paths, &backups, "claude", legacy_bin).unwrap());
+    let claude = detect_agents(&paths)
+        .into_iter()
+        .find(|a| a.agent == "claude")
+        .unwrap();
+    assert!(claude.hook_prereq_warning.is_none());
+    let rewritten: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(
+        rewritten["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str(),
+        Some(r#""C:\Users\lzk\.memory-recall\bin\mrecall.exe" hook session-start --agent claude"#)
+    );
+}
+
+#[test]
 fn cache_daily_writes_and_latest_event_id() {
     let db = MemoryDb::open_in_memory().unwrap();
     assert_eq!(db.latest_event_id().unwrap(), 0);

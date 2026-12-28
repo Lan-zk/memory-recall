@@ -769,13 +769,14 @@ fn cli_hooks_trae_single_stdin_stop_fail_closed_session_start_and_recall_snr() {
     let summary = ss_json["summary"].as_str().unwrap();
     let expected_date = &l1_card.updated_at[..10];
     let expected_l1_line = format!(
-        "Key memories: [decision {expected_date} id:{}] Use WAL SQLite backups: Use online backup API",
+        "<key_memories>\n- [decision {expected_date} id:{}] Use WAL SQLite backups: Use online backup API\n</key_memories>",
         l1_card.id
     );
-    assert!(summary.starts_with(memory_core::MEMORY_GUARDRAIL_NOTICE));
-    assert!(summary.contains(expected_date));
+    assert!(summary.starts_with("<memory-recall-context project=\"myrepo\">\n<guardrail>\n"));
+    assert!(summary.contains(memory_core::MEMORY_GUARDRAIL_NOTICE));
+    assert!(summary.contains("<project_brief>Canonical brief for myrepo.</project_brief>"));
+    assert!(summary.contains(&expected_l1_line));
     assert!(summary.contains(&format!("id:{}", l1_card.id)));
-    assert!(summary.contains("Use WAL SQLite backups: Use online backup API"));
     assert_eq!(ss_json["hookSpecificOutput"]["hookEventName"], "SessionStart");
     assert_eq!(ss_json["hookSpecificOutput"]["additionalContext"], summary);
     assert_eq!(

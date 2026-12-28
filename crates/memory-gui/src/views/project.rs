@@ -364,7 +364,8 @@ pub fn render_project_view(
 
     let body = match app.project_tab {
         ProjectTab::Handoff => render_handoff_tab(app, compact, cx).into_any_element(),
-        ProjectTab::Context | ProjectTab::Review => match app.cache_drill {
+        ProjectTab::Review => render_review_tab(app, compact, cx).into_any_element(),
+        ProjectTab::Context => match app.cache_drill {
             CacheDrillLevel::Overview => {
                 render_strata_landing(app, compact, cx).into_any_element()
             }
@@ -4428,7 +4429,6 @@ fn render_handoff_tab(
     root.child(list)
 }
 
-#[allow(dead_code)]
 fn render_review_tab(
     app: &MemoryRecallApp,
     compact: bool,
@@ -4514,7 +4514,43 @@ fn render_review_tab(
             .child(t!("project.review_all_proj", count = all_items.len()).into_owned()),
     );
 
-    let mut wrap = v_flex().gap(px(SPACE_SECTION)).child(scope_bar);
+    let mut wrap = v_flex()
+        .w_full()
+        .max_w(px(1180.))
+        .mx_auto()
+        .gap(px(SPACE_SECTION))
+        .child(
+            v_flex()
+                .gap(px(SPACE_GROUP))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(SPACE_GROUP))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(pal().ink_2))
+                                .child(t!("project.review_title")),
+                        )
+                        .child(action_btn(
+                            "rv-back-cache",
+                            t!("project.review_back"),
+                            BtnKind::Ghost,
+                            None,
+                            true,
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.project_tab = ProjectTab::Context;
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(scope_bar),
+        );
 
     if filtered.is_empty() {
         wrap = wrap.child(empty_state_card(

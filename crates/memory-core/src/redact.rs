@@ -90,6 +90,25 @@ pub fn contains_secret(input: &str) -> bool {
     rules().iter().any(|rule| rule.re.is_match(input))
 }
 
+/// Replace a closing XML tag inside untrusted text with escaped text so the
+/// payload cannot break out of its surrounding prompt boundary.
+pub fn neutralize_xml_closing_tag(input: &str, tag: &str) -> String {
+    let needle = format!("</{tag}>");
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut last = 0usize;
+    let mut cursor = 0usize;
+    while let Some(rel) = lower[cursor..].find(&needle) {
+        let idx = cursor + rel;
+        out.push_str(&input[last..idx]);
+        out.push_str(&format!("&lt;/{}&gt;", tag));
+        last = idx + needle.len();
+        cursor = last;
+    }
+    out.push_str(&input[last..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

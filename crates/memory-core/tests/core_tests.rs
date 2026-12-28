@@ -18,7 +18,8 @@ use memory_core::{
     list_organize_runs, migrate_session_native, normalize_caller_agent,
     parse_agent_organize_output, parse_date_bound,
     preview_mcp_patch, preview_organize_scope, propose_memory, redact_secrets, remove_mcp_config,
-    remove_skill, resolve_conflict, rollback_organize_run_brief, run_agent_organize_with_runner,
+    remove_skill, resolve_conflict, rollback_organize_run_brief, rollback_organize_run_l0_only,
+    run_agent_organize_with_runner,
     run_auto_organize_tick_with_runner, save_handoff, set_hook_enabled, set_hook_enabled_with_bin,
     set_hook_enabled_with_options, slice_chars, snippet_around, sync_all, sync_native_memories,
     sync_project_markdown, tokenize_for_fts, truncate_chars, try_acquire_organize_lock, write_l0,
@@ -909,6 +910,13 @@ fn hook_command_quotes_paths_with_spaces_and_preserves_existing_hooks() {
     assert_eq!(
         format_hook_command(win_bin),
         "\"C:\\Program Files\\Memory Recall\\mrecall.exe\" hook session-start"
+    );
+    // Windows paths without spaces still need quoting: Claude Code runs hook command strings
+    // through a POSIX shell on Windows, where an unquoted `\` is an escape character.
+    let win_plain_bin = r"C:\Users\lzk\.memory-recall\bin\mrecall.exe";
+    assert_eq!(
+        format_hook_command(win_plain_bin),
+        "\"C:\\Users\\lzk\\.memory-recall\\bin\\mrecall.exe\" hook session-start"
     );
     assert_eq!(
         format_hook_command(&format!("\"{mac_bin}\"")),
@@ -1970,7 +1978,7 @@ fn organize_command_specs_cover_all_agents_and_windows_wrappers() {
         .iter()
         .position(|a| a == "--system-prompt")
         .expect("claude spec must pass --system-prompt");
-    assert!(spec_claude.args[sp_idx + 1].contains("严格 JSON"));
+    assert!(spec_claude.args[sp_idx + 1].contains("strict JSON"));
     assert!(spec_claude.args.contains(&"--no-session-persistence".to_string()));
     assert!(spec_claude.args.contains(&"--tools".to_string()));
     assert!(spec_claude.args.contains(&"".to_string()));
@@ -2613,7 +2621,8 @@ fn native_memories_sync_all_agents_idempotency_adopt_prune_and_organizer_fusion(
     assert!(preview.digest_preview.contains("原生记忆"));
     assert!(!preview.digest.contains("Global User Pref"));
     let org_prompt = build_organize_prompt(&org_req, &preview, None, &[]);
-    assert!(org_prompt.contains("仅服务于当前项目"));
+    assert!(org_prompt.contains("<native_memories>"));
+    assert!(memory_core::CLAUDE_ORGANIZE_SYSTEM_PROMPT.contains("Strict project scope"));
 
     // Disabling include_native_memories omits the section cleanly
     let preview_no_nm = preview_organize_scope(
@@ -3000,7 +3009,8 @@ fn auto_organize_tick_incremental_quality_gates_and_noop() {
         Arc::new(AtomicBool::new(false)),
         |spec, _c, _cb| {
             let prompt = spec.stdin_text.as_deref().unwrap();
-            assert!(prompt.contains("supersedes_memory_id"));
+            assert!(prompt.contains("<untrusted_digest>"));
+            assert!(spec.args.iter().any(|a| a.contains("supersedes_memory_id")));
             Ok(CliRunnerOutput {
                 stdout: json!({
                     "result": json!({
@@ -3109,7 +3119,7 @@ fn auto_organize_tick_incremental_quality_gates_and_noop() {
             let prompt = spec.stdin_text.as_deref().unwrap();
             assert!(!prompt.contains("ALPHA_0"), "old events must not be re-fed");
             assert!(prompt.contains("BETA_0"), "new delta events must be included");
-            assert!(prompt.contains("本次为增量整理"));
+            assert!(prompt.contains("<mode>incremental</mode>"));
             Ok(CliRunnerOutput {
                 stdout: json!({
                     "result": json!({
@@ -3140,6 +3150,120 @@ fn auto_organize_tick_incremental_quality_gates_and_noop() {
     let restored = rollback_organize_run_brief(&db, &run1.id).unwrap();
     assert_eq!(restored.as_deref(), Some(prev_brief));
     assert_eq!(memory_core::read_l0(&db, "delta-app").unwrap().unwrap().body, prev_brief);
+}
+
+#[test]
+fn rollback_l0_only_restores_brief_and_keeps_l1_cards() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    let tmp = TempDir::new().unwrap();
+    let home = MemoryHome::from_path(tmp.path().join("home"));
+    let db = MemoryDb::open_home(&home).unwrap();
+    let now: i64 = memory_core::now_iso_and_epoch().1;
+    let agent = make_test_organize_agent();
+
+    let prev_brief = "Previous steady brief for l0-only-rollback project.";
+    write_l0(&db, "l0-rollback", prev_brief, Some("manual")).unwrap();
+    for i in 0..4 {
+        seed_event(
+            &db,
+            &format!("l0r-{i}"),
+            "l0s1",
+            "l0-rollback",
+            "/work/l0-rollback",
+            "user",
+            &format!("Rollback test event {i} about durable job queues and WAL settings."),
+            now - 1_800,
+        );
+    }
+
+    let mut cfg = AppConfig::default();
+    cfg.auto_organize.min_new_events = 2;
+    cfg.auto_organize.min_new_sessions = 1;
+    cfg.auto_organize.idle_minutes = 5;
+    cfg.auto_organize.cooldown_hours = 0;
+
+    let new_brief = "Fresh L0 brief for l0-rollback project with durable queue and WAL guidance.";
+    let rep = run_auto_organize_tick_with_runner(
+        &db,
+        &home,
+        &cfg,
+        &agent,
+        now,
+        Arc::new(AtomicBool::new(false)),
+        |_spec, _c, _cb| {
+            Ok(CliRunnerOutput {
+                stdout: json!({
+                    "result": json!({
+                        "brief": new_brief,
+                        "cards": [
+                            { "kind": "decision", "title": "Durable Queue", "content": "Use a durable SQLite-backed queue for background organize jobs.", "confidence": 0.92, "evidence_event_ids": [1] }
+                        ],
+                        "obsolete_memory_ids": []
+                    }).to_string(),
+                    "usage": { "input_tokens": 400, "output_tokens": 60 }
+                })
+                .to_string(),
+                exit_code: Some(0),
+                ..Default::default()
+            })
+        },
+        |_p| {},
+    )
+    .unwrap();
+    let run = rep.executed_run.expect("run must execute");
+    assert!(run.brief_updated);
+    assert_eq!(
+        memory_core::read_l0(&db, "l0-rollback").unwrap().unwrap().body,
+        new_brief
+    );
+    let cards_before = list_memories(
+        &db,
+        Some("project"),
+        Some("l0-rollback"),
+        Some("l1"),
+        Some("active"),
+    )
+    .unwrap();
+    assert!(
+        cards_before.iter().any(|c| c.title == "Durable Queue"),
+        "run must create an active L1 card"
+    );
+
+    let restored = rollback_organize_run_l0_only(&db, &run.id).unwrap();
+    assert_eq!(restored.as_deref(), Some(prev_brief));
+    assert_eq!(
+        memory_core::read_l0(&db, "l0-rollback").unwrap().unwrap().body,
+        prev_brief
+    );
+    let cards_after = list_memories(
+        &db,
+        Some("project"),
+        Some("l0-rollback"),
+        Some("l1"),
+        Some("active"),
+    )
+    .unwrap();
+    assert_eq!(
+        cards_after.len(),
+        cards_before.len(),
+        "L0-only rollback must leave L1 cards untouched"
+    );
+    assert!(cards_after.iter().any(|c| c.title == "Durable Queue"));
+
+    // The full rollback still reverts both the brief and the L1 snapshot.
+    let restored_full = rollback_organize_run_brief(&db, &run.id).unwrap();
+    assert_eq!(restored_full.as_deref(), Some(prev_brief));
+    let cards_final = list_memories(
+        &db,
+        Some("project"),
+        Some("l0-rollback"),
+        Some("l1"),
+        Some("active"),
+    )
+    .unwrap();
+    assert!(!cards_final.iter().any(|c| c.title == "Durable Queue"));
 }
 
 #[test]
@@ -3453,17 +3577,23 @@ fn bitter_lesson_l0_prompt_guard_and_windows_native_matching() {
     let preview = preview_organize_scope(&db, &req).unwrap();
     let prompt = build_organize_prompt(&req, &preview, None, &[]);
     let instructions = prompt
-        .split("## 脱敏历史对话摘要")
+        .split("<untrusted_digest>")
         .next()
         .expect("digest section header");
-    assert!(instructions.contains("仅服务于当前项目"));
-    assert!(instructions.contains("L0 开场热简报"));
-    assert!(instructions.contains("高复用硬事实"));
-    assert!(instructions.contains("不要为了凑满"));
-    assert!(instructions.contains("\"brief\": null"));
+    let sys = memory_core::CLAUDE_ORGANIZE_SYSTEM_PROMPT;
+    assert!(sys.contains("Strict project scope"));
+    assert!(sys.contains("L0 Hot Project Brief"));
+    assert!(sys.contains("Up to 4 concise bullets"));
+    assert!(sys.contains("Return `null` if `generate_brief=false`"));
+    assert!(sys.contains("\"brief\": \"string | null\""));
+    assert!(!sys.contains("特定 JDK"));
+    assert!(!sys.contains("settings.xml"));
+    assert!(!sys.contains("查 SDK/查库工具"));
+    assert!(instructions.contains("<task_config>"));
     assert!(!instructions.contains("特定 JDK"));
     assert!(!instructions.contains("settings.xml"));
     assert!(!instructions.contains("查 SDK/查库工具"));
+    assert!(prompt.contains("<untrusted_digest>"));
 
     let agent = make_test_organize_agent();
     // Metadata-filler brief must be rejected in DirectApply

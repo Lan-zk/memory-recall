@@ -1579,6 +1579,46 @@ pub fn rollback_organize_run_brief(db: &MemoryDb, run_id: &str) -> Result<Option
     Ok(restored_brief)
 }
 
+/// Roll back only the project's L0 brief to the version captured immediately before
+/// `run_id`, leaving L1 memory cards and obsolete markers untouched.
+/// If `previous_brief` was `None` or empty, invalidates the current active L0 brief.
+pub fn rollback_organize_run_l0_only(db: &MemoryDb, run_id: &str) -> Result<Option<String>> {
+    let (project, previous_brief, brief_updated): (String, Option<String>, bool) = db
+        .conn()
+        .query_row(
+            "SELECT project, previous_brief, brief_updated FROM organize_runs WHERE id = ?1",
+            params![run_id.trim()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? != 0)),
+        )
+        .optional()?
+        .ok_or_else(|| MemoryError::NotFound(format!("organize run not found: {run_id}")))?;
+    if !brief_updated {
+        return Err(MemoryError::Other(format!(
+            "organize run {run_id} did not update the project brief"
+        )));
+    }
+
+    let tx = db.conn().unchecked_transaction()?;
+    let restored_brief = match previous_brief
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(prev) => {
+            let _ = write_l0(db, &project, prev, Some("rollback"))?;
+            Some(prev.to_string())
+        }
+        None => {
+            if let Some(current_l0) = read_l0(db, &project)? {
+                let _ = invalidate_memory(db, &current_l0.id)?;
+            }
+            None
+        }
+    };
+    tx.commit()?;
+    Ok(restored_brief)
+}
+
 fn map_organize_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OrganizeRunRecord> {
     Ok(OrganizeRunRecord {
         id: row.get(0)?,
