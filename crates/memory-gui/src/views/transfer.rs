@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    compose_pointer_handoff_prompt, is_text_turn, ActiveView, SettingsTab, TransferDraftMode,
+    compose_pointer_handoff_prompt, is_text_turn, ActiveView, SettingsAnchor, TransferDraftMode,
     TransferMode,
 };
 use crate::theme::{
@@ -1041,9 +1041,7 @@ fn render_ai_summary_draft(
                     true,
                     false,
                     cx.listener(|this, _, _, cx| {
-                        this.settings_tab = SettingsTab::AiAndAuto;
-                        this.set_view(ActiveView::Settings);
-                        cx.notify();
+                        this.jump_to_settings_anchor(SettingsAnchor::AiModels, cx);
                     }),
                 ))
                 .into_any_element(),

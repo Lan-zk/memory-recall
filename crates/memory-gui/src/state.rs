@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use memory_core::{
-    is_noise_project_path, AgentConnectStatus, AppConfig, AutoOrganizeMode, CacheTelemetrySummary,
+    is_noise_project_path, AgentConnectStatus, AppConfig, AutoOrganizeConfig, AutoOrganizeMode,
+    CacheTelemetrySummary,
     CliAgentInfo, ConfigPatchPreview, ConnectScope, DailyOrganizeUsage, EventRecord,
     HandoffRecord, MemoryRecord, NativeMemoryRecord, OrganizeRunRecord, OrganizeStage,
     OverviewStats, ProjectDeltaCandidate, ProjectSummary, RegisteredSourceRecord, SessionDetail,
@@ -162,7 +163,7 @@ pub enum ConnectFilter {
     NotInstalled,
 }
 
-/// Top-level category tabs of the Settings page.
+/// Top-level category tabs of the Settings page (kept for CLI view flag compatibility).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsTab {
     #[default]
@@ -170,6 +171,160 @@ pub enum SettingsTab {
     AiAndAuto,
     Sources,
     PrivacyAndMaintenance,
+}
+
+impl SettingsTab {
+    pub fn default_anchor(self) -> SettingsAnchor {
+        match self {
+            SettingsTab::General => SettingsAnchor::Appearance,
+            SettingsTab::AiAndAuto => SettingsAnchor::AiModels,
+            SettingsTab::Sources => SettingsAnchor::Sources,
+            SettingsTab::PrivacyAndMaintenance => SettingsAnchor::Privacy,
+        }
+    }
+}
+
+/// Ordered section anchors inside the continuous Settings scroll view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SettingsAnchor {
+    #[default]
+    Appearance,
+    Updates,
+    AiModels,
+    AutoOrganize,
+    Sources,
+    Privacy,
+    Backup,
+    Uninstall,
+}
+
+impl SettingsAnchor {
+    pub const ALL: [SettingsAnchor; 8] = [
+        SettingsAnchor::Appearance,
+        SettingsAnchor::Updates,
+        SettingsAnchor::AiModels,
+        SettingsAnchor::AutoOrganize,
+        SettingsAnchor::Sources,
+        SettingsAnchor::Privacy,
+        SettingsAnchor::Backup,
+        SettingsAnchor::Uninstall,
+    ];
+
+    pub fn group_index(self) -> usize {
+        match self {
+            SettingsAnchor::Appearance | SettingsAnchor::Updates => 0,
+            SettingsAnchor::AiModels | SettingsAnchor::AutoOrganize => 1,
+            SettingsAnchor::Sources => 2,
+            SettingsAnchor::Privacy | SettingsAnchor::Backup | SettingsAnchor::Uninstall => 3,
+        }
+    }
+
+    pub fn id_str(self) -> &'static str {
+        match self {
+            SettingsAnchor::Appearance => "appearance",
+            SettingsAnchor::Updates => "updates",
+            SettingsAnchor::AiModels => "ai-models",
+            SettingsAnchor::AutoOrganize => "auto-organize",
+            SettingsAnchor::Sources => "sources",
+            SettingsAnchor::Privacy => "privacy",
+            SettingsAnchor::Backup => "backup",
+            SettingsAnchor::Uninstall => "uninstall",
+        }
+    }
+}
+
+/// Three-level frequency preset collapsing the 5 heuristic auto-organize trigger thresholds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AutoOrganizePreset {
+    Conservative,
+    #[default]
+    Balanced,
+    Active,
+}
+
+impl AutoOrganizePreset {
+    pub fn index(self) -> usize {
+        match self {
+            AutoOrganizePreset::Conservative => 0,
+            AutoOrganizePreset::Balanced => 1,
+            AutoOrganizePreset::Active => 2,
+        }
+    }
+
+    pub fn from_index(idx: usize) -> Self {
+        match idx {
+            0 => AutoOrganizePreset::Conservative,
+            2 => AutoOrganizePreset::Active,
+            _ => AutoOrganizePreset::Balanced,
+        }
+    }
+
+    pub fn from_config(cfg: &AutoOrganizeConfig) -> Self {
+        if cfg.min_new_events <= 8 && cfg.cooldown_hours <= 3 {
+            AutoOrganizePreset::Active
+        } else if cfg.min_new_events >= 18 || cfg.cooldown_hours >= 10 {
+            AutoOrganizePreset::Conservative
+        } else {
+            AutoOrganizePreset::Balanced
+        }
+    }
+
+    pub fn apply(self, cfg: &mut AutoOrganizeConfig) {
+        let (ev, ss, nm, idle, cd) = match self {
+            AutoOrganizePreset::Conservative => (24, 4, 4, 30, 12),
+            AutoOrganizePreset::Balanced => (12, 2, 2, 15, 6),
+            AutoOrganizePreset::Active => (6, 1, 1, 5, 2),
+        };
+        cfg.min_new_events = ev;
+        cfg.min_new_sessions = ss;
+        cfg.min_new_native_memories = nm;
+        cfg.idle_minutes = idle;
+        cfg.cooldown_hours = cd;
+    }
+}
+
+/// Filter Settings anchors by matching every whitespace-separated query token against each haystack.
+pub fn filter_settings_anchors(
+    query: &str,
+    entries: &[(SettingsAnchor, String)],
+) -> Vec<SettingsAnchor> {
+    let tokens: Vec<String> = query
+        .split_whitespace()
+        .map(|t| t.to_ascii_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return entries.iter().map(|(a, _)| *a).collect();
+    }
+    entries
+        .iter()
+        .filter(|(_, hay)| {
+            let low = hay.to_ascii_lowercase();
+            tokens.iter().all(|tok| low.contains(tok))
+        })
+        .map(|(a, _)| *a)
+        .collect()
+}
+
+/// Determine which TOC anchor should be highlighted based on click lock and scroll position.
+pub fn resolve_active_settings_anchor(
+    visible: &[SettingsAnchor],
+    clicked: SettingsAnchor,
+    from_click: bool,
+    top_item: usize,
+    offset_y: f32,
+    max_offset_y: f32,
+) -> Option<SettingsAnchor> {
+    if visible.is_empty() {
+        return None;
+    }
+    if from_click && visible.contains(&clicked) {
+        return Some(clicked);
+    }
+    if max_offset_y > 4.0 && offset_y <= -max_offset_y + 6.0 {
+        return visible.last().copied();
+    }
+    visible.get(top_item).or_else(|| visible.first()).copied()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1137,15 +1292,13 @@ pub fn is_demo_mode_from_args(args: &[String], initial_view: Option<&str>) -> bo
 pub fn auto_mode_index(mode: AutoOrganizeMode) -> usize {
     match mode {
         AutoOrganizeMode::Auto => 0,
-        AutoOrganizeMode::Remind => 1,
-        AutoOrganizeMode::Off => 2,
+        AutoOrganizeMode::Off | AutoOrganizeMode::Remind => 1,
     }
 }
 
 pub fn auto_mode_from_index(idx: usize) -> AutoOrganizeMode {
     match idx {
         0 => AutoOrganizeMode::Auto,
-        1 => AutoOrganizeMode::Remind,
         _ => AutoOrganizeMode::Off,
     }
 }
@@ -2692,7 +2845,30 @@ mod tests {
         assert_eq!(format_tokens_k(80_000), "80k");
         assert_eq!(step_value(12, -2, 2, 60), 10);
         assert_eq!(step_value(2, -5, 2, 60), 2);
-        assert_eq!(auto_mode_from_index(auto_mode_index(AutoOrganizeMode::Remind)), AutoOrganizeMode::Remind);
+        assert_eq!(auto_mode_index(AutoOrganizeMode::Auto), 0);
+        assert_eq!(auto_mode_index(AutoOrganizeMode::Off), 1);
+        assert_eq!(auto_mode_index(AutoOrganizeMode::Remind), 1);
+        assert_eq!(auto_mode_from_index(0), AutoOrganizeMode::Auto);
+        assert_eq!(auto_mode_from_index(1), AutoOrganizeMode::Off);
+
+        let mut pcfg = AutoOrganizeConfig::default();
+        assert_eq!(AutoOrganizePreset::from_config(&pcfg), AutoOrganizePreset::Balanced);
+        AutoOrganizePreset::Conservative.apply(&mut pcfg);
+        assert_eq!(AutoOrganizePreset::from_config(&pcfg), AutoOrganizePreset::Conservative);
+        assert_eq!((pcfg.min_new_events, pcfg.cooldown_hours), (24, 12));
+        AutoOrganizePreset::Active.apply(&mut pcfg);
+        assert_eq!(AutoOrganizePreset::from_config(&pcfg), AutoOrganizePreset::Active);
+        assert_eq!((pcfg.min_new_events, pcfg.idle_minutes), (6, 5));
+        AutoOrganizePreset::Balanced.apply(&mut pcfg);
+        assert_eq!(AutoOrganizePreset::from_config(&pcfg), AutoOrganizePreset::Balanced);
+        // Custom legacy threshold classification
+        pcfg.min_new_events = 20;
+        pcfg.cooldown_hours = 6;
+        assert_eq!(AutoOrganizePreset::from_config(&pcfg), AutoOrganizePreset::Conservative);
+        pcfg.min_new_events = 6;
+        pcfg.cooldown_hours = 3;
+        assert_eq!(AutoOrganizePreset::from_config(&pcfg), AutoOrganizePreset::Active);
+        assert_eq!(AutoOrganizePreset::from_index(AutoOrganizePreset::Active.index()), AutoOrganizePreset::Active);
         let run_ts = "2026-12-25T06:48:46+00:00";
         let expected_run = chrono::DateTime::parse_from_rfc3339(run_ts)
             .unwrap()
@@ -3700,5 +3876,48 @@ mod tests {
         assert_eq!(cjk.hit_count, 1);
         assert_eq!(cjk.highlights.len(), 1);
         assert_eq!(&"跨项目交接上下文"[cjk.highlights[0].0.clone()], "交接");
+    }
+
+    #[test]
+    fn settings_anchor_filtering_and_active_resolution() {
+        let entries = vec![
+            (SettingsAnchor::Appearance, "外观与托盘 theme dark light".to_string()),
+            (SettingsAnchor::AiModels, "AI 模型网关 magpie deepseek".to_string()),
+            (SettingsAnchor::AutoOrganize, "自动整理配额 quota token".to_string()),
+            (SettingsAnchor::Uninstall, "卸载清理 uninstall".to_string()),
+        ];
+        assert_eq!(filter_settings_anchors("  ", &entries).len(), 4);
+        assert_eq!(
+            filter_settings_anchors("DARK theme", &entries),
+            vec![SettingsAnchor::Appearance]
+        );
+        assert_eq!(
+            filter_settings_anchors("ai deepseek", &entries),
+            vec![SettingsAnchor::AiModels]
+        );
+        assert!(filter_settings_anchors("missing-xyz", &entries).is_empty());
+
+        let visible: Vec<_> = entries.iter().map(|(a, _)| *a).collect();
+        // Click lock keeps bottom target highlighted even when max scroll stops earlier.
+        assert_eq!(
+            resolve_active_settings_anchor(&visible, SettingsAnchor::Uninstall, true, 1, -100.0, 200.0),
+            Some(SettingsAnchor::Uninstall)
+        );
+        // Reaching bottom highlights last visible anchor when scrolling freely.
+        assert_eq!(
+            resolve_active_settings_anchor(&visible, SettingsAnchor::Appearance, false, 1, -196.0, 200.0),
+            Some(SettingsAnchor::Uninstall)
+        );
+        // Normal scroll tracks top_item.
+        assert_eq!(
+            resolve_active_settings_anchor(&visible, SettingsAnchor::Appearance, false, 2, -80.0, 400.0),
+            Some(SettingsAnchor::AutoOrganize)
+        );
+        assert_eq!(
+            resolve_active_settings_anchor(&[], SettingsAnchor::Appearance, false, 0, 0.0, 0.0),
+            None
+        );
+        assert_eq!(SettingsTab::AiAndAuto.default_anchor(), SettingsAnchor::AiModels);
+        assert_eq!(SettingsAnchor::Uninstall.group_index(), 3);
     }
 }

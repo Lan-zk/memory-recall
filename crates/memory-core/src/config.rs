@@ -58,10 +58,6 @@ fn default_true() -> bool {
     true
 }
 
-fn default_sync_interval() -> u64 {
-    120
-}
-
 fn default_context_budget() -> usize {
     4000
 }
@@ -277,11 +273,7 @@ pub struct UiPreferences {
     #[serde(default = "default_context_budget")]
     pub context_token_budget: usize,
     #[serde(default)]
-    pub developer_insights_expanded: bool,
-    #[serde(default)]
     pub last_selected_project: Option<String>,
-    #[serde(default = "default_true")]
-    pub redact_on_export: bool,
     #[serde(default = "default_true")]
     pub minimize_to_tray: bool,
     #[serde(default = "default_true")]
@@ -298,9 +290,7 @@ impl Default for UiPreferences {
             theme: default_theme_mode(),
             language: default_language_mode(),
             context_token_budget: default_context_budget(),
-            developer_insights_expanded: false,
             last_selected_project: None,
-            redact_on_export: true,
             minimize_to_tray: true,
             auto_check_updates: true,
             skipped_update_version: None,
@@ -328,22 +318,16 @@ pub struct AppConfig {
     pub privacy_paused: bool,
     #[serde(default = "default_true")]
     pub watch_enabled: bool,
-    #[serde(default = "default_sync_interval")]
-    pub auto_sync_interval_secs: u64,
     #[serde(default)]
     pub registered_sources: Vec<CustomSourceConfig>,
     #[serde(default)]
     pub ui: UiPreferences,
-    #[serde(default)]
-    pub excluded_projects: Vec<String>,
     #[serde(default)]
     pub pinned_projects: Vec<String>,
     #[serde(default)]
     pub hidden_projects: Vec<String>,
     #[serde(default)]
     pub custom_projects: Vec<CustomProjectConfig>,
-    #[serde(default)]
-    pub hook_enabled_agents: Vec<String>,
     #[serde(default)]
     pub organize: OrganizePreferences,
     #[serde(default)]
@@ -361,14 +345,11 @@ impl Default for AppConfig {
         Self {
             privacy_paused: false,
             watch_enabled: true,
-            auto_sync_interval_secs: default_sync_interval(),
             registered_sources: Vec::new(),
             ui: UiPreferences::default(),
-            excluded_projects: Vec::new(),
             pinned_projects: Vec::new(),
             hidden_projects: Vec::new(),
             custom_projects: Vec::new(),
-            hook_enabled_agents: Vec::new(),
             organize: OrganizePreferences::default(),
             auto_organize: AutoOrganizeConfig::default(),
             ai_configs: Vec::new(),
@@ -994,5 +975,26 @@ mod tests {
             resolve_user_home_dir_from(false, Some(PathBuf::from("/fake/profile")), os_home.clone()),
             os_home
         );
+    }
+
+    #[test]
+    fn legacy_config_json_with_removed_fields_deserializes_cleanly() {
+        let raw = r#"{
+            "privacy_paused": false,
+            "watch_enabled": true,
+            "auto_sync_interval_secs": 90,
+            "excluded_projects": ["old-proj"],
+            "hook_enabled_agents": ["claude"],
+            "ui": {
+                "theme": "dark",
+                "language": "zh",
+                "developer_insights_expanded": true,
+                "redact_on_export": false
+            }
+        }"#;
+        let cfg: AppConfig = serde_json::from_str(raw).expect("legacy config must deserialize");
+        assert!(cfg.watch_enabled);
+        assert_eq!(cfg.ui.theme, "dark");
+        assert_eq!(cfg.ui.language, "zh");
     }
 }

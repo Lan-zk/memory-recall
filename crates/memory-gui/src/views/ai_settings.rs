@@ -9,6 +9,7 @@
 //! - Masked API keys everywhere (never renders raw keys in profile rows)
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::Popover;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::input::{Input, Textarea};
@@ -23,10 +24,10 @@ use memory_core::{
 
 use crate::app::MemoryRecallApp;
 use crate::theme::{
-    action_btn, card_surface, icon_action_btn, notice_banner, pal, pill, spinner_action_btn,
-    status_dot, tonal_well, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META,
-    FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_CARD, SPACE_GROUP,
-    SPACE_INLINE, SPACE_WELL,
+    action_btn, card_surface, icon_action_btn, info_tip, label_with_tip, modal_shadow,
+    notice_banner, pal, pill, spinner_action_btn, status_dot, tonal_well, BtnKind, PillTone,
+    FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2,
+    SPACE_3, SPACE_4, SPACE_CARD, SPACE_GROUP, SPACE_INLINE, SPACE_WELL,
 };
 
 fn engine_index(engine: OrganizeEngine) -> usize {
@@ -138,7 +139,6 @@ pub fn render_ai_models_card(
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let cfg = &app.snapshot.config;
-    let engine = cfg.organize_engine;
 
     let header = h_flex()
         .w_full()
@@ -150,13 +150,14 @@ pub fn render_ai_models_card(
             h_flex()
                 .items_center()
                 .gap(px(SPACE_2))
-                .child(
-                    div()
-                        .text_size(px(FONT_CARD_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(pal().ink_focal))
-                        .child(t!("ai_settings.title")),
-                )
+                .child(label_with_tip(
+                    "ai-tip-engine",
+                    t!("ai_settings.title"),
+                    t!("ai_settings.tip_engine"),
+                    FONT_CARD_TITLE,
+                    FontWeight::SEMIBOLD,
+                    pal().ink_focal,
+                ))
                 .child(pill(
                     t!("ai_settings.profiles_count", count = cfg.ai_configs.len()),
                     if cfg.ready_default_ai_config().is_some() {
@@ -165,18 +166,6 @@ pub fn render_ai_models_card(
                         PillTone::Neutral
                     },
                 )),
-        )
-        .child(
-            TabBar::new("st-org-engine-tabs")
-                .segmented()
-                .selected_index(engine_index(engine))
-                .flex_shrink_0()
-                .child(Tab::new().label(t!("ai_settings.tab_auto")))
-                .child(Tab::new().label(t!("ai_settings.tab_builtin")))
-                .child(Tab::new().label(t!("ai_settings.tab_cli")))
-                .on_click(cx.listener(|this, idx: &usize, _, cx| {
-                    this.set_organize_engine(engine_from_index(*idx), cx);
-                })),
         );
 
     let body: AnyElement = if app.ai_editor_open {
@@ -201,66 +190,152 @@ fn render_ai_list_view(
     let engine = cfg.organize_engine;
     let default_id = cfg.default_ai_config().map(|c| c.id.clone());
 
-    let engine_hint = match engine {
+    let (engine_pill_label, engine_pill_tone) = match engine {
         OrganizeEngine::Auto => {
             if let Some(item) = cfg.ready_default_ai_config() {
-                t!("ai_settings.engine_active_builtin", name = item.name).into_owned()
+                (
+                    t!("ai_settings.engine_active_builtin", name = item.name).into_owned(),
+                    PillTone::Ok,
+                )
             } else {
-                t!("ai_settings.engine_fallback_cli").into_owned()
+                (
+                    t!("ai_settings.engine_short_cli_fallback").into_owned(),
+                    PillTone::Neutral,
+                )
             }
         }
-        OrganizeEngine::BuiltinApi => t!("ai_settings.engine_builtin_only").into_owned(),
-        OrganizeEngine::LocalCli => t!("ai_settings.engine_cli_only").into_owned(),
+        OrganizeEngine::BuiltinApi => {
+            if let Some(item) = cfg.ready_default_ai_config() {
+                (
+                    t!("ai_settings.engine_active_builtin", name = item.name).into_owned(),
+                    PillTone::Ok,
+                )
+            } else {
+                (t!("settings_ui.toc_ai_unready").into_owned(), PillTone::Ochre)
+            }
+        }
+        OrganizeEngine::LocalCli => (
+            t!("ai_settings.engine_cli_only").into_owned(),
+            PillTone::Accent,
+        ),
     };
 
-    let mut right_actions = h_flex().items_center().gap(px(SPACE_2)).flex_wrap();
-    if !cfg.ai_configs.is_empty() {
-        right_actions = right_actions.child(action_btn(
-            "ai-export-json",
-            t!("ai_settings.export_json"),
-            BtnKind::Ghost,
-            Some(IconName::Copy),
-            true,
-            false,
-            cx.listener(|this, _, _, cx| {
-                this.export_ai_configs_json(cx);
-            }),
-        ));
-    }
-    right_actions = right_actions
-        .child(action_btn(
-            "ai-import-cc-switch",
-            t!("ai_settings.import_cc_switch"),
-            BtnKind::Secondary,
-            Some(IconName::Download),
-            true,
-            false,
-            cx.listener(|this, _, _, cx| {
-                this.import_from_cc_switch(cx);
-            }),
-        ))
-        .child(action_btn(
-            "ai-import-magpie",
-            t!("ai_settings.import_magpie"),
-            BtnKind::Secondary,
-            Some(IconName::Download),
-            true,
-            false,
-            cx.listener(|this, _, _, cx| {
-                this.import_from_magpie(cx);
-            }),
-        ))
-        .child(action_btn(
-            "ai-open-json-import",
-            t!("ai_settings.import_json"),
-            BtnKind::Secondary,
-            Some(IconName::Upload),
-            true,
-            false,
-            cx.listener(|this, _, window, cx| {
-                this.open_ai_json_import(window, cx);
-            }),
-        ))
+    let has_configs = !cfg.ai_configs.is_empty();
+    let app_entity = cx.entity().clone();
+    let import_export_popover = Popover::new("ai-import-export-popover")
+        .anchor(Anchor::TopRight)
+        .offset(px(6.))
+        .overlay_closable(true)
+        .trigger_with(move |is_open, _window, _cx| {
+            let p = pal();
+            h_flex()
+                .id("ai-import-export-trigger")
+                .aria_label(t!("ai_settings.import_export"))
+                .h(px(26.))
+                .px(px(SPACE_2))
+                .gap(px(SPACE_INLINE))
+                .rounded(px(6.))
+                .bg(rgb(if is_open { p.bg_hover } else { p.bg_card }))
+                .border_1()
+                .border_color(rgb(if is_open { p.border_strong } else { p.border }))
+                .text_color(rgb(p.ink))
+                .text_size(px(FONT_CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .items_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(pal().bg_hover)).border_color(rgb(pal().border_strong)))
+                .whitespace_nowrap()
+                .flex_shrink_0()
+                .child(t!("ai_settings.import_export"))
+                .child(
+                    Icon::new(IconName::ChevronDown)
+                        .xsmall()
+                        .text_color(rgb(p.ink_muted)),
+                )
+                .into_any_element()
+        })
+        .content(move |_state, _window, popover_cx| {
+            let p = pal();
+            let popover_entity = popover_cx.entity().clone();
+            let menu_row = |id: &'static str,
+                            icon: IconName,
+                            label: SharedString,
+                            action: Box<dyn Fn(&mut MemoryRecallApp, &mut Window, &mut Context<MemoryRecallApp>) + 'static>| {
+                let app_ent = app_entity.clone();
+                let pop_ent = popover_entity.clone();
+                h_flex()
+                    .id(id)
+                    .w_full()
+                    .h(px(30.))
+                    .px(px(SPACE_2))
+                    .gap(px(SPACE_2))
+                    .rounded(px(6.))
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(FONT_CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.ink))
+                    .hover(|s| s.bg(rgb(pal().bg_hover)))
+                    .child(Icon::new(icon).xsmall().text_color(rgb(p.ink_muted)))
+                    .child(label)
+                    .on_click(move |_, window, cx| {
+                        pop_ent.update(cx, |s, cx| s.dismiss(window, cx));
+                        app_ent.update(cx, |this, cx| action(this, window, cx));
+                    })
+            };
+
+            let mut menu = v_flex()
+                .w(px(196.))
+                .p(px(SPACE_1))
+                .gap(px(SPACE_1))
+                .rounded(px(8.))
+                .bg(rgb(p.bg_card))
+                .border_1()
+                .border_color(rgb(p.border))
+                .shadow(modal_shadow())
+                .child(menu_row(
+                    "ai-menu-cc-switch",
+                    IconName::Download,
+                    t!("ai_settings.import_cc_switch").into_owned().into(),
+                    Box::new(|this, _w, cx| this.import_from_cc_switch(cx)),
+                ))
+                .child(menu_row(
+                    "ai-menu-magpie",
+                    IconName::Download,
+                    t!("ai_settings.import_magpie").into_owned().into(),
+                    Box::new(|this, _w, cx| this.import_from_magpie(cx)),
+                ))
+                .child(menu_row(
+                    "ai-menu-json-import",
+                    IconName::Upload,
+                    t!("ai_settings.import_json").into_owned().into(),
+                    Box::new(|this, w, cx| this.open_ai_json_import(w, cx)),
+                ));
+
+            if has_configs {
+                menu = menu
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(1.))
+                            .my(px(SPACE_1))
+                            .bg(rgb(p.border_soft)),
+                    )
+                    .child(menu_row(
+                        "ai-menu-export-json",
+                        IconName::Copy,
+                        t!("ai_settings.export_json").into_owned().into(),
+                        Box::new(|this, _w, cx| this.export_ai_configs_json(cx)),
+                    ));
+            }
+            menu
+        });
+
+    let right_actions = h_flex()
+        .items_center()
+        .gap(px(SPACE_2))
+        .flex_wrap()
+        .child(import_export_popover)
         .child(action_btn(
             "ai-add-profile",
             t!("ai_settings.add_profile"),
@@ -277,14 +352,9 @@ fn render_ai_list_view(
         .w_full()
         .items_center()
         .justify_between()
-        .gap(px(8.))
+        .gap(px(SPACE_2))
         .flex_wrap()
-        .child(
-            div()
-                .text_size(px(FONT_CAPTION))
-                .text_color(rgb(pal().ink_muted))
-                .child(engine_hint),
-        )
+        .child(pill(engine_pill_label, engine_pill_tone))
         .child(right_actions);
 
     let mut col = v_flex().w_full().gap(px(SPACE_WELL)).child(toolbar);
@@ -492,6 +562,91 @@ fn render_ai_list_view(
         }
         col = col.child(rows);
     }
+
+    let override_open = app.ai_engine_override_open;
+    let override_badge = match engine {
+        OrganizeEngine::Auto => pill(t!("ai_settings.engine_override_default"), PillTone::Neutral),
+        OrganizeEngine::BuiltinApi => pill(t!("ai_settings.tab_builtin"), PillTone::Ochre),
+        OrganizeEngine::LocalCli => pill(t!("ai_settings.tab_cli"), PillTone::Accent),
+    };
+    let override_trigger = div()
+        .id("ai-engine-override-toggle")
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(SPACE_2))
+        .px(px(SPACE_2))
+        .py(px(SPACE_1))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(pal().bg_hover)))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.ai_engine_override_open = !this.ai_engine_override_open;
+            cx.notify();
+        }))
+        .child(
+            Icon::new(if override_open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .xsmall()
+            .text_color(rgb(pal().ink_muted)),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(pal().ink_2))
+                .child(t!("ai_settings.engine_override_toggle")),
+        )
+        .child(override_badge);
+
+    let override_content = h_flex()
+        .w_full()
+        .px(px(SPACE_3))
+        .py(px(SPACE_2))
+        .rounded(px(8.))
+        .bg(rgb(pal().bg_soft))
+        .items_center()
+        .justify_between()
+        .gap(px(SPACE_3))
+        .flex_wrap()
+        .child(
+            div()
+                .text_size(px(FONT_CAPTION))
+                .text_color(rgb(pal().ink_2))
+                .child(t!("ai_settings.engine_override_label")),
+        )
+        .child(
+            TabBar::new("st-org-engine-tabs")
+                .segmented()
+                .selected_index(engine_index(engine))
+                .flex_shrink_0()
+                .child(Tab::new().label(t!("ai_settings.tab_auto")))
+                .child(Tab::new().label(t!("ai_settings.tab_builtin")))
+                .child(Tab::new().label(t!("ai_settings.tab_cli")))
+                .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                    this.set_organize_engine(engine_from_index(*idx), cx);
+                })),
+        );
+
+    col = col.child(
+        div()
+            .w_full()
+            .pt(px(SPACE_2))
+            .border_t_1()
+            .border_color(rgb(pal().border_soft))
+            .child(
+                Collapsible::new()
+                    .w_full()
+                    .open(override_open)
+                    .motion_id("ai-engine-override-collapse")
+                    .child(override_trigger)
+                    .content(override_content),
+            ),
+    );
 
     col
 }
@@ -883,7 +1038,13 @@ fn render_ai_editor_view(
                     h_flex()
                         .items_center()
                         .gap(px(SPACE_2))
-                        .child(field_label("Max Output Tokens"))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(SPACE_INLINE))
+                                .child(field_label("Max Output Tokens"))
+                                .child(info_tip("ai-tip-max-tok", t!("ai_settings.tip_max_tokens"))),
+                        )
                         .child(
                             div().w(px(108.)).child(
                                 Input::new(&app.ai_form_max_tokens_input)
@@ -916,14 +1077,20 @@ fn render_ai_editor_view(
     let mut flags_row = h_flex().w_full().items_center().gap(px(SPACE_4)).flex_wrap();
     if show_skip_tls {
         flags_row = flags_row.child(
-            Checkbox::new("ai-form-skip-tls-chk")
-                .checked(app.ai_form_skip_tls_verify)
-                .label(t!("ai_settings.skip_tls").into_owned())
-                .on_change(cx.listener(|this, checked: &bool, _, cx| {
-                    this.ai_form_skip_tls_verify = *checked;
-                    this.invalidate_ai_form_test_result();
-                    cx.notify();
-                })),
+            h_flex()
+                .items_center()
+                .gap(px(SPACE_INLINE))
+                .child(
+                    Checkbox::new("ai-form-skip-tls-chk")
+                        .checked(app.ai_form_skip_tls_verify)
+                        .label(t!("ai_settings.skip_tls_short").into_owned())
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                            this.ai_form_skip_tls_verify = *checked;
+                            this.invalidate_ai_form_test_result();
+                            cx.notify();
+                        })),
+                )
+                .child(info_tip("ai-tip-tls", t!("ai_settings.tip_skip_tls"))),
         );
     }
     flags_row = flags_row.child(

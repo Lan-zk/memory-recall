@@ -59,7 +59,7 @@ use crate::state::{
     parse_initial_view, scope_from_agent_status, summarize_native_memories, ActiveView,
     CacheDrillLevel, CacheL0Filter, CacheScope, ConnectFilter, ConnectPreviewData,
     OrganizeModalPhase, OverviewContentScope, OverviewStatsWindow, PaletteAction,
-    ProjectPickerTab, ProjectTab, ReviewScope, RouteCanvasTarget, RoutePulseBurst, SettingsTab,
+    ProjectPickerTab, ProjectTab, ReviewScope, RouteCanvasTarget, RoutePulseBurst, SettingsAnchor,
     Snapshot, ToastState, ToastTone, TransferAiSummaryState, TransferDraftMode, TransferMode,
     TransferReceipt, UpdateUiState,
 };
@@ -76,11 +76,6 @@ gpui_kit::actions!(
     memory_recall,
     [TogglePalette, ClosePalette, PaletteUp, PaletteDown, PaletteEnter]
 );
-
-/// Child index of the `AI 模型与整理引擎` card inside `SettingsTab::AiAndAuto`.
-pub const AI_CARD_SCROLL_IX: usize = 0;
-/// Child index of the `自动整理记忆` card inside `SettingsTab::AiAndAuto`.
-pub const AUTO_CARD_SCROLL_IX: usize = 1;
 
 /// Number of session events loaded per page in the conversation reader.
 pub const CONV_EVENT_PAGE: usize = 100;
@@ -245,7 +240,12 @@ pub struct MemoryRecallApp {
     pub is_uninstalling: bool,
     pub uninstall_completed_hint: Option<String>,
     pub brief_editing: bool,
-    pub settings_tab: SettingsTab,
+    pub settings_active_anchor: SettingsAnchor,
+    pub settings_anchor_from_click: bool,
+    pub settings_search_query: String,
+    pub ai_engine_override_open: bool,
+    pub settings_custom_sources_open: bool,
+    pub settings_watch_troubleshoot_open: bool,
 
     // AI Model Settings (DBX-style List <-> Edit & JSON Import Preview)
     pub ai_editor_open: bool,
@@ -295,6 +295,7 @@ pub struct MemoryRecallApp {
     pub palette_input: Entity<InputState>,
     pub project_picker_input: Entity<InputState>,
     pub sidebar_project_search_input: Entity<InputState>,
+    pub settings_search_input: Entity<InputState>,
     pub add_project_path_input: Entity<InputState>,
     pub organize_model_input: Entity<InputState>,
     pub auto_model_input: Entity<InputState>,
@@ -310,8 +311,8 @@ pub struct MemoryRecallApp {
     pub palette_scroll_handle: ScrollHandle,
     pub project_picker_scroll_handle: ScrollHandle,
     pending_settings_scroll_frames: u8,
-    pending_settings_scroll_auto: u8,
-    pending_settings_scroll_ai: u8,
+    pending_settings_scroll_anchor: Option<(SettingsAnchor, u8)>,
+    pending_clear_settings_search: bool,
 
     // Embedded auto-organize scheduler state
     /// True when launched with `--demo` / `--seed-demo` / `--view`: NEVER spawns real CLI agents.
@@ -496,6 +497,9 @@ impl MemoryRecallApp {
         let sidebar_project_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("app.ph_sidebar_project_search"))
         });
+        let settings_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t!("settings_ui.search_placeholder"))
+        });
         let org_pref = &initial_snapshot.config.organize;
         let initial_org_agent = if initial_snapshot
             .cli_agents
@@ -669,6 +673,13 @@ impl MemoryRecallApp {
                 cx.notify();
             }
         }));
+        subs.push(cx.subscribe(&settings_search_input, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.settings_search_query = state.read(cx).value().to_string();
+                this.settings_anchor_from_click = false;
+                cx.notify();
+            }
+        }));
 
         subs.push(cx.subscribe(&add_project_path_input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -743,13 +754,17 @@ impl MemoryRecallApp {
             .or_else(|| initial_snapshot.config.default_ai_config())
             .map(|c| c.id.clone());
 
-        let init_settings_tab = init_cfg.settings_tab.unwrap_or(if init_cfg.settings_uninstall_open {
-            SettingsTab::PrivacyAndMaintenance
+        let (init_settings_anchor, init_pending_scroll_anchor) = if init_cfg.settings_uninstall_open {
+            (SettingsAnchor::Uninstall, None)
         } else if init_cfg.settings_auto_organize {
-            SettingsTab::AiAndAuto
+            (SettingsAnchor::AutoOrganize, Some((SettingsAnchor::AutoOrganize, 6)))
+        } else if let Some(tab) = init_cfg.settings_tab {
+            let anchor = tab.default_anchor();
+            let pending = (anchor != SettingsAnchor::Appearance).then_some((anchor, 6));
+            (anchor, pending)
         } else {
-            SettingsTab::General
-        });
+            (SettingsAnchor::Appearance, None)
+        };
 
         let initial_transfer_ai_summary = if is_demo_mode && init_cfg.transfer_draft_ai_demo {
             initial_snapshot.active_detail.as_ref().map(|d| {
@@ -759,6 +774,11 @@ impl MemoryRecallApp {
         } else {
             None
         };
+
+        let init_engine_override_open =
+            initial_snapshot.config.organize_engine != OrganizeEngine::Auto;
+        let init_custom_sources_open = !initial_snapshot.registered_sources.is_empty();
+        let init_watch_troubleshoot_open = !initial_snapshot.config.watch_enabled;
 
         let mut app = Self {
             home,
@@ -913,7 +933,12 @@ impl MemoryRecallApp {
             is_uninstalling: false,
             uninstall_completed_hint: None,
             brief_editing: init_cfg.project_brief_editing,
-            settings_tab: init_settings_tab,
+            settings_active_anchor: init_settings_anchor,
+            settings_anchor_from_click: init_settings_anchor != SettingsAnchor::Appearance,
+            settings_search_query: String::new(),
+            ai_engine_override_open: init_engine_override_open,
+            settings_custom_sources_open: init_custom_sources_open,
+            settings_watch_troubleshoot_open: init_watch_troubleshoot_open,
             ai_editor_open: false,
             ai_editing_id: None,
             ai_form_provider: AiProvider::Openai,
@@ -956,6 +981,7 @@ impl MemoryRecallApp {
             palette_input,
             project_picker_input,
             sidebar_project_search_input,
+            settings_search_input,
             add_project_path_input,
             organize_model_input,
             auto_model_input,
@@ -975,8 +1001,8 @@ impl MemoryRecallApp {
             } else {
                 0
             },
-            pending_settings_scroll_auto: if init_cfg.settings_auto_organize { 6 } else { 0 },
-            pending_settings_scroll_ai: 0,
+            pending_settings_scroll_anchor: init_pending_scroll_anchor,
+            pending_clear_settings_search: false,
             is_demo_mode,
             auto_cancel: None,
             auto_running_project: None,
@@ -2105,9 +2131,58 @@ impl MemoryRecallApp {
         cx.notify();
     }
 
-    pub fn request_settings_scroll_auto(&mut self) {
-        self.settings_tab = SettingsTab::AiAndAuto;
-        self.pending_settings_scroll_auto = 6;
+    pub fn select_settings_anchor(&mut self, anchor: SettingsAnchor, cx: &mut Context<Self>) {
+        self.settings_active_anchor = anchor;
+        self.settings_anchor_from_click = true;
+        self.pending_settings_scroll_anchor = Some((anchor, 3));
+        cx.notify();
+    }
+
+    pub fn jump_to_settings_anchor(&mut self, anchor: SettingsAnchor, cx: &mut Context<Self>) {
+        self.settings_search_query.clear();
+        self.pending_clear_settings_search = true;
+        self.settings_active_anchor = anchor;
+        self.settings_anchor_from_click = true;
+        self.pending_settings_scroll_anchor = Some((anchor, 6));
+        self.set_view(ActiveView::Settings);
+        cx.notify();
+    }
+
+    pub fn clear_settings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_search_query.clear();
+        self.settings_anchor_from_click = false;
+        self.settings_search_input.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn copy_db_path(&mut self, cx: &mut Context<Self>) {
+        let path = self.home.db_path().to_string_lossy().into_owned();
+        cx.write_to_clipboard(ClipboardItem::new_string(path));
+        self.show_toast_tone(t!("settings_ui.bak_copied_toast"), ToastTone::Ok, cx);
+    }
+
+    pub fn open_local_data_dir(&mut self, cx: &mut Context<Self>) {
+        let dir = self.home.root().to_path_buf();
+        if self.is_demo_mode {
+            self.show_toast_tone(
+                t!(
+                    "settings_ui.bak_open_dir_demo",
+                    path = dir.to_string_lossy()
+                ),
+                ToastTone::Info,
+                cx,
+            );
+            return;
+        }
+        if let Err(err) = crate::paths::open_dir_in_file_manager(&dir) {
+            self.show_toast_tone(
+                t!("settings_ui.bak_open_dir_failed", err = err),
+                ToastTone::Error,
+                cx,
+            );
+        }
     }
 
     pub fn open_transfer_for_active(&mut self, cx: &mut Context<Self>) {
@@ -4485,6 +4560,7 @@ impl MemoryRecallApp {
     ) {
         let mut cfg = self.snapshot.config.clone();
         f(&mut cfg.auto_organize);
+        cfg.auto_organize.ai_config_id = None;
         if let Err(e) = self.home.save_config(&cfg) {
             self.show_toast_tone(t!("app.save_config_failed", err = e), ToastTone::Error, cx);
             return;
@@ -5137,9 +5213,12 @@ impl MemoryRecallApp {
         cx: &mut Context<Self>,
     ) {
         self.organize_open = false;
-        self.settings_tab = SettingsTab::AiAndAuto;
+        self.settings_search_query.clear();
+        self.pending_clear_settings_search = true;
+        self.settings_active_anchor = SettingsAnchor::AiModels;
+        self.settings_anchor_from_click = true;
         self.set_view(ActiveView::Settings);
-        self.pending_settings_scroll_ai = 6;
+        self.pending_settings_scroll_anchor = Some((SettingsAnchor::AiModels, 6));
         if self.snapshot.config.ai_configs.is_empty() {
             self.open_ai_editor_new(window, cx);
         } else {
@@ -5820,8 +5899,11 @@ impl MemoryRecallApp {
     }
 
     pub fn jump_to_ai_models_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_tab = SettingsTab::AiAndAuto;
-        self.pending_settings_scroll_ai = 4;
+        self.settings_search_query.clear();
+        self.pending_clear_settings_search = true;
+        self.settings_active_anchor = SettingsAnchor::AiModels;
+        self.settings_anchor_from_click = true;
+        self.pending_settings_scroll_anchor = Some((SettingsAnchor::AiModels, 4));
         if self.snapshot.config.ai_configs.is_empty() {
             self.open_ai_editor_new(window, cx);
         } else {
@@ -6520,32 +6602,39 @@ impl Render for MemoryRecallApp {
             self.refresh_uninstall_plan(cx);
         }
 
-        if self.pending_settings_scroll_ai > 0 && self.active_view == ActiveView::Settings {
-            self.pending_settings_scroll_ai -= 1;
-            self.settings_scroll_handle.scroll_to_top_of_item(AI_CARD_SCROLL_IX);
-            let more = self.pending_settings_scroll_ai > 0;
-            let handle = self.settings_scroll_handle.clone();
+        if self.pending_clear_settings_search {
+            self.pending_clear_settings_search = false;
+            let search_input = self.settings_search_input.clone();
             window.defer(cx, move |window, cx| {
-                handle.scroll_to_top_of_item(AI_CARD_SCROLL_IX);
-                if more {
-                    window.refresh();
-                }
-                let _ = cx;
+                search_input.update(cx, |s, cx| {
+                    s.set_value("", window, cx);
+                });
             });
         }
 
-        if self.pending_settings_scroll_auto > 0 && self.active_view == ActiveView::Settings {
-            self.pending_settings_scroll_auto -= 1;
-            self.settings_scroll_handle.scroll_to_top_of_item(AUTO_CARD_SCROLL_IX);
-            let more = self.pending_settings_scroll_auto > 0;
-            let handle = self.settings_scroll_handle.clone();
-            window.defer(cx, move |window, cx| {
-                handle.scroll_to_top_of_item(AUTO_CARD_SCROLL_IX);
-                if more {
-                    window.refresh();
+        if let Some((anchor, remaining)) = self.pending_settings_scroll_anchor {
+            if self.active_view == ActiveView::Settings {
+                let visible = settings::visible_settings_anchors(self);
+                if let Some(ix) = visible.iter().position(|a| *a == anchor) {
+                    self.settings_scroll_handle.scroll_to_top_of_item(ix);
+                    if remaining <= 1 {
+                        self.pending_settings_scroll_anchor = None;
+                    } else {
+                        self.pending_settings_scroll_anchor = Some((anchor, remaining - 1));
+                    }
+                    let more = remaining > 1;
+                    let handle = self.settings_scroll_handle.clone();
+                    window.defer(cx, move |window, cx| {
+                        handle.scroll_to_top_of_item(ix);
+                        if more {
+                            window.refresh();
+                        }
+                        let _ = cx;
+                    });
+                } else {
+                    self.pending_settings_scroll_anchor = None;
                 }
-                let _ = cx;
-            });
+            }
         }
 
         if let Some(next_brief) = self.pending_brief_text.take() {

@@ -26,7 +26,7 @@ use crate::app::MemoryRecallApp;
 use crate::state::{
     count_wired_agents, is_agent_wired, is_curated_project, is_hidden_project, is_pinned_project,
     merge_projects_with_custom, remind_pending_for, short_hhmm, ActiveView, CacheDrillLevel,
-    CacheScope, ProjectTab, SettingsTab, UpdateUiState,
+    CacheScope, ProjectTab, SettingsAnchor, UpdateUiState,
 };
 use crate::theme::{
     agent_brand_icon, agent_compact_name, agent_dot_color, agent_short_name, is_dark_mode, pal,
@@ -385,9 +385,7 @@ fn render_overview_sources_section(
                         false,
                         None,
                         cx.listener(|this, _, _, cx| {
-                            this.settings_tab = SettingsTab::Sources;
-                            this.set_view(ActiveView::Settings);
-                            cx.notify();
+                            this.jump_to_settings_anchor(SettingsAnchor::Sources, cx);
                         }),
                     ))
                     .into_any_element(),

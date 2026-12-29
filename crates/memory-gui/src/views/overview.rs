@@ -21,7 +21,7 @@ use crate::app::MemoryRecallApp;
 use crate::state::{
     agent_has_broken_wiring, count_wired_agents, format_relative_age, hit_rate_pct,
     is_agent_wired, organize_run_can_rollback, organize_run_summary, overall_cache_readiness,
-    ActiveView, OverviewStatsWindow, ProjectTab,
+    ActiveView, OverviewStatsWindow, ProjectTab, SettingsAnchor,
 };
 use crate::theme::{
     action_btn, agent_short_name, card_surface, pal, pill, spinner_action_btn, status_dot,
@@ -1302,9 +1302,7 @@ fn render_auto_engine_strip(
                     true,
                     false,
                     cx.listener(|this, _, _, cx| {
-                        this.set_view(ActiveView::Settings);
-                        this.request_settings_scroll_auto();
-                        cx.notify();
+                        this.jump_to_settings_anchor(SettingsAnchor::AutoOrganize, cx);
                     }),
                 ))
                 .child(action_btn(

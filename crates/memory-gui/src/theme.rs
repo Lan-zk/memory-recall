@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex, Icon, Sizable, Theme, ThemeMode};
 use gpui_kit::*;
 
@@ -1505,6 +1506,64 @@ pub fn icon_action_btn(
             .active(move |s| s.bg(rgb(active_bg)))
             .on_click(on_click)
     }
+}
+
+/// Compact circular hover target displaying a calm, wrapped `Tooltip` on hover.
+pub fn info_tip(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let tip: SharedString = text.into();
+    div()
+        .id(id.into())
+        .aria_label(tip.clone())
+        .size(px(18.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .cursor_default()
+        .text_color(rgb(pal().ink_muted))
+        .hover(|s| s.bg(rgb(pal().bg_hover)).text_color(rgb(pal().ink)))
+        .child(Icon::new(IconName::Info).xsmall())
+        .tooltip(move |window, cx| {
+            let msg = tip.clone();
+            Tooltip::element(move |_window, _cx| {
+                div()
+                    .max_w(px(280.))
+                    .text_size(px(FONT_CAPTION))
+                    .line_height(px(17.))
+                    .text_color(rgb(pal().ink))
+                    .child(msg.clone())
+            })
+            .py(px(SPACE_2))
+            .px(px(SPACE_3))
+            .build(window, cx)
+        })
+}
+
+/// Inline label paired with a trailing hover `info_tip` icon.
+pub fn label_with_tip(
+    tip_id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    tip: impl Into<SharedString>,
+    font_size: f32,
+    weight: FontWeight,
+    color: u32,
+) -> Div {
+    h_flex()
+        .items_center()
+        .gap(px(SPACE_INLINE))
+        .min_w_0()
+        .child(
+            div()
+                .text_size(px(font_size))
+                .font_weight(weight)
+                .text_color(rgb(color))
+                .child(label.into()),
+        )
+        .child(info_tip(tip_id, tip))
 }
 
 /// Soft info/ok/warn/error banner without side-stripe accent bars.

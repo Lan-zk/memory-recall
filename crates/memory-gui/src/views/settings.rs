@@ -1,8 +1,10 @@
-//! View 5: Settings organized into 4 focused tabs:
-//! 1. 通用与外观 (Appearance & Tray)
-//! 2. AI 与自动整理 (Built-in AI Models & Linked Auto-Organize)
-//! 3. 来源与同步 (6 Local Sources, Watcher & Custom Import)
-//! 4. 隐私、备份与卸载 (Privacy/Redaction, Backup & Clean Uninstall)
+//! View 5: Settings — Scheme 2 "目录锚点长卷" (Sticky Inner TOC + Continuous Scroll Canvas).
+//!
+//! Groups (8 anchors):
+//! 1. 系统偏好 (Appearance & Tray, App Version & Updates)
+//! 2. 智能引擎 (AI Models & Engine, Auto-Organize Memories)
+//! 3. 记忆数据 (Local Sources & Sync, with folded custom import & watcher troubleshooting)
+//! 4. 安全维护 (Capture & Privacy, Local Data & Backups, Uninstall)
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
@@ -17,17 +19,20 @@ use gpui_kit::*;
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    auto_mode_from_index, auto_mode_index, format_bytes, format_run_time, format_tokens_k,
-    format_usage_label, organize_run_can_rollback, organize_run_detail_summary,
-    organize_run_status, organize_run_summary, step_value, uninstall_agent_artifact_tags, uninstall_has_removable, uninstall_summary_subtitle,
-    usage_ratio, SettingsTab, UpdateUiState,
+    auto_mode_from_index, auto_mode_index, filter_settings_anchors, format_bytes,
+    format_run_time, format_tokens_k, format_usage_label, organize_run_can_rollback,
+    organize_run_detail_summary, organize_run_status, organize_run_summary,
+    resolve_active_settings_anchor, step_value, uninstall_agent_artifact_tags,
+    uninstall_has_removable, uninstall_summary_subtitle, usage_ratio, AutoOrganizePreset,
+    SettingsAnchor, UpdateUiState,
 };
 use crate::theme::{
-    action_btn, agent_chip, agent_short_name, card_surface, notice_banner, pal,
-    parse_theme_preference, pill, spinner_action_btn, status_dot, tonal_well, BtnKind, PillTone,
-    ThemePreference, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_PAGE_TITLE, FONT_UI_SM,
-    MONO_FONT, SPACE_1, SPACE_2, SPACE_3, SPACE_6, SPACE_CARD, SPACE_GROUP, SPACE_INLINE,
-    SPACE_PAGE, SPACE_PAGE_COMPACT, SPACE_SECTION, SPACE_WELL,
+    action_btn, agent_brand_icon, agent_chip, agent_dot_color, agent_short_name, card_surface,
+    empty_state_card, info_tip, label_with_tip, mono_pill, notice_banner, pal,
+    parse_theme_preference, pill, pill_with_icon, spinner_action_btn, tonal_well, BtnKind,
+    PillTone, ThemePreference, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META, FONT_PAGE_TITLE,
+    FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2, SPACE_3, SPACE_6, SPACE_CARD, SPACE_GROUP,
+    SPACE_INLINE, SPACE_PAGE, SPACE_PAGE_COMPACT, SPACE_SECTION, SPACE_WELL,
 };
 use crate::views::ai_settings::render_ai_models_card;
 use memory_core::{
@@ -35,21 +40,171 @@ use memory_core::{
     LanguagePreference, OrganizeEngine, UpdateSource, CURRENT_APP_VERSION,
 };
 
-fn settings_tab_index(tab: SettingsTab) -> usize {
-    match tab {
-        SettingsTab::General => 0,
-        SettingsTab::AiAndAuto => 1,
-        SettingsTab::Sources => 2,
-        SettingsTab::PrivacyAndMaintenance => 3,
+fn group_title(group_idx: usize) -> String {
+    match group_idx {
+        0 => t!("settings_ui.toc_group_system").into_owned(),
+        1 => t!("settings_ui.toc_group_ai").into_owned(),
+        2 => t!("settings_ui.toc_group_data").into_owned(),
+        _ => t!("settings_ui.toc_group_safety").into_owned(),
     }
 }
 
-fn settings_tab_from_index(idx: usize) -> SettingsTab {
-    match idx {
-        1 => SettingsTab::AiAndAuto,
-        2 => SettingsTab::Sources,
-        3 => SettingsTab::PrivacyAndMaintenance,
-        _ => SettingsTab::General,
+fn anchor_label(anchor: SettingsAnchor) -> String {
+    match anchor {
+        SettingsAnchor::Appearance => t!("settings_ui.toc_appearance").into_owned(),
+        SettingsAnchor::Updates => t!("settings_ui.toc_updates").into_owned(),
+        SettingsAnchor::AiModels => t!("settings_ui.toc_ai_models").into_owned(),
+        SettingsAnchor::AutoOrganize => t!("settings_ui.toc_auto_organize").into_owned(),
+        SettingsAnchor::Sources => t!("settings_ui.toc_sources").into_owned(),
+        SettingsAnchor::Privacy => t!("settings_ui.toc_privacy").into_owned(),
+        SettingsAnchor::Backup => t!("settings_ui.toc_backup").into_owned(),
+        SettingsAnchor::Uninstall => t!("settings_ui.toc_uninstall").into_owned(),
+    }
+}
+
+/// Build the visible Settings anchors matching `app.settings_search_query` in display order.
+pub fn visible_settings_anchors(app: &MemoryRecallApp) -> Vec<SettingsAnchor> {
+    let ai_names = app
+        .snapshot
+        .config
+        .ai_configs
+        .iter()
+        .map(|c| format!("{} {}", c.name, c.config.model))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let source_names = app
+        .snapshot
+        .connect_agents
+        .iter()
+        .map(|a| format!("{} {}", a.agent, a.display_name))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let custom_names = app
+        .snapshot
+        .registered_sources
+        .iter()
+        .map(|s| format!("{} {}", s.name, s.path))
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let entries: Vec<(SettingsAnchor, String)> = SettingsAnchor::ALL
+        .into_iter()
+        .map(|anchor| {
+            let extra = match anchor {
+                SettingsAnchor::Appearance => t!("settings_ui.kw_appearance").into_owned(),
+                SettingsAnchor::Updates => t!("settings_ui.kw_updates").into_owned(),
+                SettingsAnchor::AiModels => format!(
+                    "{} {ai_names}",
+                    t!("settings_ui.kw_ai_models")
+                ),
+                SettingsAnchor::AutoOrganize => t!("settings_ui.kw_auto_organize").into_owned(),
+                SettingsAnchor::Sources => format!(
+                    "{} {} {source_names} {custom_names}",
+                    t!("settings_ui.kw_sources"),
+                    t!("settings_ui.kw_custom_import")
+                ),
+                SettingsAnchor::Privacy => t!("settings_ui.kw_privacy").into_owned(),
+                SettingsAnchor::Backup => t!("settings_ui.kw_backup").into_owned(),
+                SettingsAnchor::Uninstall => t!("settings_ui.kw_uninstall").into_owned(),
+            };
+            let hay = format!(
+                "{} {} {}",
+                group_title(anchor.group_index()),
+                anchor_label(anchor),
+                extra
+            );
+            (anchor, hay)
+        })
+        .collect();
+
+    filter_settings_anchors(&app.settings_search_query, &entries)
+}
+
+/// Optional right-hand live status micro-badge for each TOC item: `(text, is_warn, is_ok)`.
+fn toc_badge(app: &MemoryRecallApp, anchor: SettingsAnchor) -> Option<(String, bool, bool)> {
+    let cfg = &app.snapshot.config;
+    match anchor {
+        SettingsAnchor::Appearance => {
+            let label = match parse_theme_preference(&cfg.ui.theme) {
+                ThemePreference::System => t!("settings_ui.toc_theme_system").into_owned(),
+                ThemePreference::Light => t!("settings_ui.toc_theme_light").into_owned(),
+                ThemePreference::Dark => t!("settings_ui.toc_theme_dark").into_owned(),
+            };
+            Some((label, false, false))
+        }
+        SettingsAnchor::Updates => match &app.update_state {
+            UpdateUiState::Available(_) | UpdateUiState::ReadyToInstall { .. } => {
+                Some((t!("settings_ui.toc_update_new").into_owned(), true, false))
+            }
+            UpdateUiState::Error(_) => Some((t!("settings_ui.upd_error").into_owned(), true, false)),
+            _ => Some((format!("v{CURRENT_APP_VERSION}"), false, false)),
+        },
+        SettingsAnchor::AiModels => {
+            let def_ok_ms = cfg
+                .ready_default_ai_config()
+                .and_then(|c| app.ai_test_results.get(&c.id))
+                .filter(|r| r.ok)
+                .map(|r| r.latency_ms);
+            if let Some(ms) = def_ok_ms {
+                Some((format!("{ms}ms"), false, true))
+            } else if cfg.organize_engine == OrganizeEngine::BuiltinApi
+                && cfg.ready_default_ai_config().is_none()
+            {
+                Some((t!("settings_ui.toc_ai_unready").into_owned(), true, false))
+            } else {
+                Some((cfg.ai_configs.len().to_string(), false, false))
+            }
+        }
+        SettingsAnchor::AutoOrganize => {
+            let usage = &app.snapshot.daily_organize_usage;
+            let paused = cfg
+                .auto_organize
+                .paused_reason
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            if cfg.auto_organize.mode == AutoOrganizeMode::Off {
+                Some((t!("settings_ui.toc_auto_off").into_owned(), false, false))
+            } else {
+                let runs_full = usage.runs_limit > 0 && usage.runs_today >= usage.runs_limit;
+                let toks_full =
+                    usage.tokens_limit > 0 && usage.input_tokens_today >= usage.tokens_limit;
+                let warn = paused || runs_full || toks_full;
+                Some((
+                    format!("{}/{}", usage.runs_today, usage.runs_limit),
+                    warn,
+                    false,
+                ))
+            }
+        }
+        SettingsAnchor::Sources => {
+            let detected_cnt = app
+                .snapshot
+                .connect_agents
+                .iter()
+                .filter(|ag| {
+                    ag.detected
+                        || app
+                            .snapshot
+                            .sources
+                            .iter()
+                            .any(|s| s.source == ag.agent && s.session_count > 0)
+                })
+                .count();
+            Some((detected_cnt.to_string(), false, false))
+        }
+        SettingsAnchor::Privacy => {
+            if cfg.privacy_paused {
+                Some((t!("settings_ui.toc_paused").into_owned(), true, false))
+            } else {
+                Some((t!("settings_ui.toc_protected").into_owned(), false, true))
+            }
+        }
+        SettingsAnchor::Backup => Some((
+            format_bytes(app.snapshot.overview.db_size_bytes),
+            false,
+            false,
+        )),
+        SettingsAnchor::Uninstall => None,
     }
 }
 
@@ -58,127 +213,412 @@ pub fn render_settings_view(
     compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    let page_pad = if compact { SPACE_PAGE_COMPACT } else { SPACE_PAGE };
-    let header = h_flex()
-        .w_full()
-        .h(px(56.))
-        .flex_shrink_0()
-        .px(px(page_pad))
-        .rounded_t(px(11.))
-        .bg(rgb(pal().bg_soft))
-        .border_b_1()
-        .border_color(rgb(pal().border))
-        .items_center()
-        .justify_between()
-        .gap(px(SPACE_3))
-        .child(
-            div()
-                .text_size(px(FONT_PAGE_TITLE))
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(pal().ink_focal))
-                .child(t!("settings_ui.title").into_owned()),
-        )
-        .child(spinner_action_btn(
-            "st-sync-all",
-            if app.is_syncing {
-                t!("common.syncing").into_owned()
-            } else {
-                t!("settings_ui.sync_all").into_owned()
-            },
-            BtnKind::Primary,
-            Some(IconName::RefreshCw),
-            false,
-            app.is_syncing,
-            false,
-            cx.listener(|this, _, _, cx| {
-                this.run_sync_all(cx);
-            }),
-        ));
+    let visible_anchors = visible_settings_anchors(app);
+    let handle = &app.settings_scroll_handle;
+    let active_anchor = resolve_active_settings_anchor(
+        &visible_anchors,
+        app.settings_active_anchor,
+        app.settings_anchor_from_click,
+        handle.top_item(),
+        handle.offset().y.as_f32(),
+        handle.max_offset().y.as_f32(),
+    );
 
-    let category_bar = h_flex()
-        .w_full()
-        .flex_shrink_0()
-        .px(px(page_pad))
-        .py(px(if compact { SPACE_2 } else { SPACE_3 }))
-        .bg(rgb(pal().bg_soft))
-        .border_b_1()
-        .border_color(rgb(pal().border_soft))
-        .items_center()
-        .justify_between()
-        .gap(px(SPACE_3))
-        .flex_wrap()
-        .child(
-            TabBar::new("st-category-tabs")
-                .segmented()
-                .selected_index(settings_tab_index(app.settings_tab))
-                .child(Tab::new().label(t!("settings_ui.tab_general").into_owned()))
-                .child(Tab::new().label(t!("settings_ui.tab_ai_auto").into_owned()))
-                .child(Tab::new().label(t!("settings_ui.tab_sources").into_owned()))
-                .child(Tab::new().label(t!("settings_ui.tab_privacy").into_owned()))
-                .on_click(cx.listener(|this, idx: &usize, _, cx| {
-                    this.settings_tab = settings_tab_from_index(*idx);
-                    this.settings_scroll_handle.scroll_to_top_of_item(0);
-                    cx.notify();
-                })),
-        );
+    let scroll_pad = if compact {
+        SPACE_PAGE_COMPACT
+    } else {
+        SPACE_PAGE
+    };
 
+    // CRITICAL: Each visible anchor card is a direct child of `settings-scroll` so
+    // `ScrollHandle::scroll_to_top_of_item(ix)` and `top_item()` map 1:1 to `visible_anchors[ix]`.
     let mut scroll_col = v_flex()
         .id("settings-scroll")
         .flex_1()
+        .h_full()
         .min_h_0()
-        .p(px(page_pad))
-        .gap(px(SPACE_SECTION))
+        .min_w_0()
         .overflow_y_scroll()
-        .track_scroll(&app.settings_scroll_handle);
+        .track_scroll(&app.settings_scroll_handle)
+        .on_scroll(cx.listener(|this, _, _, cx| {
+            this.settings_anchor_from_click = false;
+            cx.notify();
+        }))
+        .items_center()
+        .px(px(scroll_pad))
+        .py(px(scroll_pad))
+        .gap(px(SPACE_SECTION));
 
-    match app.settings_tab {
-        SettingsTab::General => {
-            scroll_col = scroll_col
-                .child(render_appearance_card(app, cx))
-                .child(render_updates_card(app, cx));
-        }
-        SettingsTab::AiAndAuto => {
-            // NOTE: child order matches `AI_CARD_SCROLL_IX` (= 0) and `AUTO_CARD_SCROLL_IX` (= 1).
-            scroll_col = scroll_col
-                .child(render_ai_models_card(app, compact, cx))
-                .child(render_auto_organize_card(app, compact, cx));
-        }
-        SettingsTab::Sources => {
-            scroll_col = scroll_col
-                .child(render_adapters_card(app, compact, cx))
-                .child(render_custom_source_card(app, cx));
-        }
-        SettingsTab::PrivacyAndMaintenance => {
-            let privacy_card = render_privacy_card(app, cx);
-            let backup_card = render_backup_card(app, cx);
-            let split_row = if compact {
-                v_flex()
-                    .w_full()
-                    .gap(px(SPACE_SECTION))
-                    .child(privacy_card)
-                    .child(backup_card)
-            } else {
-                h_flex()
-                    .w_full()
-                    .items_stretch()
-                    .gap(px(SPACE_SECTION))
-                    .child(privacy_card)
-                    .child(backup_card)
-            };
-            scroll_col = scroll_col
-                .child(split_row)
-                .child(render_uninstall_section(app, cx));
+    if visible_anchors.is_empty() {
+        scroll_col = scroll_col.child(
+            div()
+                .w_full()
+                .max_w(px(780.))
+                .flex_shrink_0()
+                .child(empty_state_card(
+                    IconName::Search,
+                    t!("settings_ui.search_empty_title").into_owned(),
+                    t!("settings_ui.search_empty_desc").into_owned(),
+                    Some(
+                        action_btn(
+                            "st-search-empty-clear",
+                            t!("settings_ui.search_clear").into_owned(),
+                            BtnKind::Secondary,
+                            Some(IconName::X),
+                            true,
+                            false,
+                            cx.listener(|this, _, window, cx| {
+                                this.clear_settings_search(window, cx);
+                            }),
+                        )
+                        .into_any_element(),
+                    ),
+                )),
+        );
+    } else {
+        let mut last_group: Option<usize> = None;
+        for anchor in &visible_anchors {
+            let g_idx = anchor.group_index();
+            let show_eyebrow = last_group != Some(g_idx);
+            last_group = Some(g_idx);
+
+            let card_el = render_anchor_card(app, *anchor, compact, cx);
+            let mut slot = v_flex()
+                .w_full()
+                .max_w(px(780.))
+                .flex_shrink_0()
+                .gap(px(SPACE_2));
+            if show_eyebrow {
+                slot = slot.child(
+                    div()
+                        .px(px(SPACE_1))
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal().ink_muted))
+                        .child(format!("0{} · {}", g_idx + 1, group_title(g_idx))),
+                );
+            }
+            scroll_col = scroll_col.child(slot.child(card_el));
         }
     }
 
-    v_flex()
-        .size_full()
-        .min_h_0()
-        .min_w_0()
-        .overflow_hidden()
-        .child(header)
-        .child(category_bar)
-        .child(scroll_col)
+    if compact {
+        let mut chips_row = h_flex().w_full().items_center().gap(px(SPACE_1)).flex_wrap();
+        for anchor in &visible_anchors {
+            let a = *anchor;
+            let active = active_anchor == Some(a);
+            chips_row = chips_row.child(
+                div()
+                    .id(SharedString::from(format!("st-chip-{}", a.id_str())))
+                    .aria_label(anchor_label(a))
+                    .h(px(24.))
+                    .px(px(SPACE_2))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(if active {
+                        pal().indigo_border
+                    } else {
+                        pal().border
+                    }))
+                    .bg(rgb(if active {
+                        pal().indigo_wash
+                    } else {
+                        pal().bg_card
+                    }))
+                    .text_color(rgb(if active {
+                        pal().indigo_active
+                    } else {
+                        pal().ink_2
+                    }))
+                    .text_size(px(FONT_CAPTION))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .flex()
+                    .items_center()
+                    .whitespace_nowrap()
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if active {
+                            s
+                        } else {
+                            s.bg(rgb(pal().bg_hover))
+                                .border_color(rgb(pal().border_strong))
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_settings_anchor(a, cx);
+                    }))
+                    .child(anchor_label(a)),
+            );
+        }
+
+        let compact_header = v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .rounded_t(px(11.))
+            .bg(rgb(pal().bg_soft))
+            .border_b_1()
+            .border_color(rgb(pal().border))
+            .px(px(SPACE_PAGE_COMPACT))
+            .py(px(SPACE_WELL))
+            .gap(px(SPACE_2))
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(SPACE_3))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(SPACE_2))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_PAGE_TITLE))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(pal().ink_focal))
+                                    .child(t!("settings_ui.title").into_owned()),
+                            )
+                            .when(app.snapshot.config.privacy_paused, |el| {
+                                el.child(pill(
+                                    t!("settings_ui.toc_paused").into_owned(),
+                                    PillTone::Ochre,
+                                ))
+                            }),
+                    )
+                    .child(
+                        div().w(px(210.)).flex_shrink_0().child(
+                            Input::new(&app.settings_search_input)
+                                .h(px(28.))
+                                .cleanable(true)
+                                .aria_label(t!("settings_ui.search_placeholder").into_owned())
+                                .prefix(
+                                    Icon::new(IconName::Search)
+                                        .xsmall()
+                                        .text_color(rgb(pal().ink_muted)),
+                                ),
+                        ),
+                    ),
+            )
+            .when(!visible_anchors.is_empty(), |el| el.child(chips_row));
+
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .child(compact_header)
+            .child(scroll_col)
+            .into_any_element()
+    } else {
+        let mut toc_list = v_flex()
+            .id("settings-toc-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(SPACE_WELL))
+            .pb(px(SPACE_CARD))
+            .gap(px(SPACE_SECTION));
+
+        for g_idx in 0..4 {
+            let group_items: Vec<SettingsAnchor> = visible_anchors
+                .iter()
+                .copied()
+                .filter(|a| a.group_index() == g_idx)
+                .collect();
+            if group_items.is_empty() {
+                continue;
+            }
+            let mut g_col = v_flex().w_full().gap(px(SPACE_1)).child(
+                div()
+                    .px(px(SPACE_2))
+                    .pb(px(SPACE_1))
+                    .font_family(MONO_FONT)
+                    .text_size(px(FONT_MONO_META))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(pal().ink_muted))
+                    .child(group_title(g_idx)),
+            );
+
+            for a in group_items {
+                let active = active_anchor == Some(a);
+                let badge = toc_badge(app, a);
+                let mut row = div()
+                    .id(SharedString::from(format!("st-toc-{}", a.id_str())))
+                    .aria_label(anchor_label(a))
+                    .w_full()
+                    .h(px(30.))
+                    .px(px(SPACE_2))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(if active {
+                        rgb(pal().indigo_border).into()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .bg(if active {
+                        rgb(pal().bg_card).into()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .text_color(rgb(if active {
+                        pal().indigo_active
+                    } else {
+                        pal().ink_2
+                    }))
+                    .text_size(px(FONT_UI_SM))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(SPACE_2))
+                    .cursor_pointer()
+                    .hover(move |s| {
+                        if active {
+                            s
+                        } else {
+                            s.bg(rgb(pal().bg_hover)).text_color(rgb(pal().ink))
+                        }
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_settings_anchor(a, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(anchor_label(a)),
+                    );
+
+                if let Some((text, is_warn, is_ok)) = badge {
+                    let badge_el = if is_warn {
+                        div()
+                            .h(px(18.))
+                            .px(px(6.))
+                            .rounded_full()
+                            .bg(rgb(pal().ochre_soft))
+                            .border_1()
+                            .border_color(rgb(pal().ochre_subtle_border))
+                            .font_family(MONO_FONT)
+                            .text_size(px(FONT_MONO_META))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(pal().ochre))
+                            .flex()
+                            .items_center()
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .child(text)
+                    } else {
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_size(px(FONT_MONO_META))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if is_ok {
+                                pal().ok
+                            } else {
+                                pal().ink_muted
+                            }))
+                            .flex_shrink_0()
+                            .whitespace_nowrap()
+                            .child(text)
+                    };
+                    row = row.child(badge_el);
+                }
+                g_col = g_col.child(row);
+            }
+            toc_list = toc_list.child(g_col);
+        }
+
+        let toc_rail = v_flex()
+            .w(px(216.))
+            .h_full()
+            .flex_shrink_0()
+            .rounded_l(px(11.))
+            .bg(rgb(pal().bg_soft))
+            .border_r_1()
+            .border_color(rgb(pal().border))
+            .child(
+                v_flex()
+                    .w_full()
+                    .flex_shrink_0()
+                    .p(px(SPACE_CARD))
+                    .pb(px(SPACE_WELL))
+                    .gap(px(SPACE_WELL))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(SPACE_2))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_PAGE_TITLE))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(pal().ink_focal))
+                                    .child(t!("settings_ui.title").into_owned()),
+                            )
+                            .when(app.snapshot.config.privacy_paused, |el| {
+                                el.child(pill(
+                                    t!("settings_ui.toc_paused").into_owned(),
+                                    PillTone::Ochre,
+                                ))
+                            }),
+                    )
+                    .child(
+                        Input::new(&app.settings_search_input)
+                            .h(px(28.))
+                            .cleanable(true)
+                            .aria_label(t!("settings_ui.search_placeholder").into_owned())
+                            .prefix(
+                                Icon::new(IconName::Search)
+                                    .xsmall()
+                                    .text_color(rgb(pal().ink_muted)),
+                            ),
+                    ),
+            )
+            .child(toc_list);
+
+        h_flex()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .items_stretch()
+            .overflow_hidden()
+            .child(toc_rail)
+            .child(scroll_col)
+            .into_any_element()
+    }
+}
+
+fn render_anchor_card(
+    app: &MemoryRecallApp,
+    anchor: SettingsAnchor,
+    compact: bool,
+    cx: &mut Context<MemoryRecallApp>,
+) -> AnyElement {
+    match anchor {
+        SettingsAnchor::Appearance => render_appearance_card(app, cx).into_any_element(),
+        SettingsAnchor::Updates => render_updates_card(app, cx).into_any_element(),
+        SettingsAnchor::AiModels => render_ai_models_card(app, compact, cx).into_any_element(),
+        SettingsAnchor::AutoOrganize => {
+            render_auto_organize_card(app, compact, cx).into_any_element()
+        }
+        SettingsAnchor::Sources => render_adapters_card(app, compact, cx).into_any_element(),
+        SettingsAnchor::Privacy => render_privacy_card(app, cx).into_any_element(),
+        SettingsAnchor::Backup => render_backup_card(app, cx).into_any_element(),
+        SettingsAnchor::Uninstall => render_uninstall_section(app, cx).into_any_element(),
+    }
 }
 
 fn render_appearance_card(
@@ -260,13 +700,14 @@ fn render_appearance_card(
                 .pt(px(SPACE_WELL))
                 .border_t_1()
                 .border_color(rgb(pal().border_soft))
-                .child(
-                    div()
-                        .text_size(px(FONT_UI_SM))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(pal().ink))
-                        .child(t!("settings_ui.minimize_to_tray").into_owned()),
-                )
+                .child(label_with_tip(
+                    "st-tip-tray",
+                    t!("settings_ui.minimize_to_tray").into_owned(),
+                    t!("settings_ui.tip_tray").into_owned(),
+                    FONT_UI_SM,
+                    FontWeight::MEDIUM,
+                    pal().ink,
+                ))
                 .child(
                     Switch::new("st-minimize-to-tray")
                         .checked(minimize_to_tray)
@@ -286,6 +727,7 @@ fn render_updates_card(
     let p = pal();
     let auto_check = app.snapshot.config.ui.auto_check_updates;
     let is_checking = matches!(app.update_state, UpdateUiState::Checking);
+    let badge_has_version = matches!(app.update_state, UpdateUiState::Idle);
 
     let (badge_label, badge_tone) = match &app.update_state {
         UpdateUiState::Idle => (format!("v{CURRENT_APP_VERSION}"), PillTone::Neutral),
@@ -320,28 +762,27 @@ fn render_updates_card(
                 .gap(px(SPACE_3))
                 .flex_wrap()
                 .child(
-                    v_flex()
-                        .min_w_0()
-                        .gap(px(SPACE_1))
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap(px(SPACE_2))
-                                .child(
-                                    div()
-                                        .text_size(px(FONT_CARD_TITLE))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(p.ink_focal))
-                                        .child(t!("settings_ui.upd_title").into_owned()),
-                                )
-                                .child(pill(badge_label, badge_tone)),
-                        )
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .flex_wrap()
                         .child(
                             div()
-                                .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(p.ink_muted))
-                                .child(format!("v{CURRENT_APP_VERSION} · GitHub Releases")),
-                        ),
+                                .text_size(px(FONT_CARD_TITLE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.ink_focal))
+                                .child(t!("settings_ui.upd_title").into_owned()),
+                        )
+                        .when(!badge_has_version, |el| {
+                            el.child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(FONT_MONO_META))
+                                    .text_color(rgb(p.ink_muted))
+                                    .child(format!("v{CURRENT_APP_VERSION}")),
+                            )
+                        })
+                        .child(pill(badge_label, badge_tone)),
                 )
                 .child(spinner_action_btn(
                     "st-update-check",
@@ -372,56 +813,19 @@ fn render_updates_card(
                 .pt(px(SPACE_WELL))
                 .border_t_1()
                 .border_color(rgb(p.border_soft))
-                .child(
-                    div()
-                        .text_size(px(FONT_UI_SM))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(p.ink))
-                        .child(t!("settings_ui.upd_source_label").into_owned()),
-                )
-                .child(
-                    TabBar::new("st-update-source-tabs")
-                        .segmented()
-                        .selected_index(match app.snapshot.config.ui.update_source {
-                            UpdateSource::Auto => 0,
-                            UpdateSource::Cnb => 1,
-                            UpdateSource::Github => 2,
-                        })
-                        .flex_shrink_0()
-                        .child(Tab::new().label(t!("settings_ui.upd_source_auto").into_owned()))
-                        .child(Tab::new().label(t!("settings_ui.upd_source_cnb").into_owned()))
-                        .child(Tab::new().label("GitHub"))
-                        .on_click(cx.listener(|this, idx: &usize, _, cx| {
-                            let src = match *idx {
-                                1 => UpdateSource::Cnb,
-                                2 => UpdateSource::Github,
-                                _ => UpdateSource::Auto,
-                            };
-                            this.set_update_source(src, cx);
-                        })),
-                ),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(px(SPACE_3))
-                .pt(px(SPACE_WELL))
-                .border_t_1()
-                .border_color(rgb(p.border_soft))
-                .child(
-                    div()
-                        .text_size(px(FONT_UI_SM))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(p.ink))
-                        .child(t!("settings_ui.upd_auto_check").into_owned()),
-                )
+                .child(label_with_tip(
+                    "st-tip-upd-auto",
+                    t!("settings_ui.upd_auto_check_short").into_owned(),
+                    t!("settings_ui.tip_upd_auto").into_owned(),
+                    FONT_UI_SM,
+                    FontWeight::MEDIUM,
+                    p.ink,
+                ))
                 .child(
                     Switch::new("st-auto-check-updates")
                         .checked(auto_check)
                         .color(Hsla::from(rgb(p.ok_switch)))
-                        .accessibility_label(t!("settings_ui.upd_auto_check").into_owned())
+                        .accessibility_label(t!("settings_ui.upd_auto_check_short").into_owned())
                         .on_change(cx.listener(|this, checked: &bool, _, cx| {
                             this.set_auto_check_updates(*checked, cx);
                         })),
@@ -714,11 +1118,76 @@ fn render_updates_card(
             );
         }
         UpdateUiState::Error(msg) => {
-            card = card.child(notice_banner(
-                IconName::TriangleAlert,
-                PillTone::Rose,
-                msg.clone(),
-            ));
+            card = card
+                .child(notice_banner(
+                    IconName::TriangleAlert,
+                    PillTone::Rose,
+                    msg.clone(),
+                ))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .px(px(SPACE_3))
+                        .py(px(SPACE_2))
+                        .rounded(px(8.))
+                        .bg(rgb(p.bg_soft))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(SPACE_2))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .text_color(rgb(p.ink_2))
+                                .child(t!("settings_ui.upd_switch_source_hint").into_owned()),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(SPACE_2))
+                                .flex_wrap()
+                                .child(
+                                    TabBar::new("st-update-source-tabs")
+                                        .segmented()
+                                        .selected_index(match app.snapshot.config.ui.update_source {
+                                            UpdateSource::Auto => 0,
+                                            UpdateSource::Cnb => 1,
+                                            UpdateSource::Github => 2,
+                                        })
+                                        .flex_shrink_0()
+                                        .child(
+                                            Tab::new().label(
+                                                t!("settings_ui.upd_source_auto").into_owned(),
+                                            ),
+                                        )
+                                        .child(
+                                            Tab::new().label(
+                                                t!("settings_ui.upd_source_cnb").into_owned(),
+                                            ),
+                                        )
+                                        .child(Tab::new().label("GitHub"))
+                                        .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                                            let src = match *idx {
+                                                1 => UpdateSource::Cnb,
+                                                2 => UpdateSource::Github,
+                                                _ => UpdateSource::Auto,
+                                            };
+                                            this.set_update_source(src, cx);
+                                        })),
+                                )
+                                .child(action_btn(
+                                    "st-update-retry-src",
+                                    t!("common.retry").into_owned(),
+                                    BtnKind::Secondary,
+                                    Some(IconName::RefreshCw),
+                                    true,
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.check_for_updates_action(false, cx);
+                                    }),
+                                )),
+                        ),
+                );
         }
         _ => {}
     }
@@ -739,7 +1208,11 @@ fn auto_chip(
         .px(px(SPACE_3))
         .rounded_full()
         .border_1()
-        .border_color(rgb(if active { pal().indigo_border } else { pal().border }))
+        .border_color(rgb(if active {
+            pal().indigo_border
+        } else {
+            pal().border
+        }))
         .bg(rgb(if active {
             pal().indigo_wash
         } else if disabled {
@@ -773,7 +1246,8 @@ fn auto_chip(
             if active {
                 s
             } else {
-                s.bg(rgb(pal().bg_hover)).border_color(rgb(pal().border_strong))
+                s.bg(rgb(pal().bg_hover))
+                    .border_color(rgb(pal().border_strong))
             }
         })
         .on_click(on_click)
@@ -812,7 +1286,10 @@ fn step_btn(
         .cursor_pointer()
         .text_size(px(14.))
         .text_color(rgb(pal().ink_2))
-        .hover(|s| s.bg(rgb(pal().bg_hover)).border_color(rgb(pal().border_strong)))
+        .hover(|s| {
+            s.bg(rgb(pal().bg_hover))
+                .border_color(rgb(pal().border_strong))
+        })
         .on_click(on_click)
         .child(glyph)
 }
@@ -893,13 +1370,7 @@ fn render_auto_organize_card(
     let running = app.auto_cancel.is_some();
     let usage = &app.snapshot.daily_organize_usage;
 
-    let ready_default = app_cfg.ready_default_ai_config();
-    let resolved_builtin = cfg
-        .ai_config_id
-        .as_deref()
-        .and_then(|id| app_cfg.resolve_ai_config(Some(id)))
-        .filter(|c| c.config.is_ready())
-        .or(ready_default);
+    let resolved_builtin = app_cfg.ready_default_ai_config();
 
     let use_builtin_ui = match engine {
         OrganizeEngine::BuiltinApi => true,
@@ -923,7 +1394,11 @@ fn render_auto_organize_card(
     let (routing_label, routing_tone) = if use_builtin_ui {
         if let Some(item) = resolved_builtin {
             (
-                t!("settings_ui.auto_routing_builtin_ok", name = item.name.as_str()).into_owned(),
+                t!(
+                    "settings_ui.auto_routing_builtin_ok",
+                    name = item.name.as_str()
+                )
+                .into_owned(),
                 PillTone::Ok,
             )
         } else {
@@ -948,7 +1423,6 @@ fn render_auto_organize_card(
         )
     };
 
-    // ---- Header: title + live routing pill + 3-way mode segmented control -------------
     let header = h_flex()
         .w_full()
         .items_center()
@@ -960,13 +1434,14 @@ fn render_auto_organize_card(
                 .items_center()
                 .gap(px(SPACE_2))
                 .flex_wrap()
-                .child(
-                    div()
-                        .text_size(px(FONT_CARD_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(pal().ink_focal))
-                        .child(t!("settings_ui.auto_title").into_owned()),
-                )
+                .child(label_with_tip(
+                    "st-tip-auto",
+                    t!("settings_ui.auto_title").into_owned(),
+                    t!("settings_ui.tip_auto_organize").into_owned(),
+                    FONT_CARD_TITLE,
+                    FontWeight::SEMIBOLD,
+                    pal().ink_focal,
+                ))
                 .child(pill(routing_label, routing_tone)),
         )
         .child(
@@ -974,8 +1449,7 @@ fn render_auto_organize_card(
                 .segmented()
                 .selected_index(auto_mode_index(mode))
                 .flex_shrink_0()
-                .child(Tab::new().label(t!("settings_ui.auto_mode_auto").into_owned()))
-                .child(Tab::new().label(t!("settings_ui.auto_mode_remind").into_owned()))
+                .child(Tab::new().label(t!("settings_ui.auto_mode_auto_short").into_owned()))
                 .child(Tab::new().label(t!("settings_ui.auto_mode_off").into_owned()))
                 .on_click(cx.listener(|this, idx: &usize, _, cx| {
                     this.set_auto_organize_mode(auto_mode_from_index(*idx), cx);
@@ -984,7 +1458,6 @@ fn render_auto_organize_card(
 
     let mut card = card_surface().gap(px(SPACE_SECTION)).child(header);
 
-    // ---- Quota / auth pause banner ----------------------------------------------------
     if let Some(reason) = cfg
         .paused_reason
         .as_deref()
@@ -1023,12 +1496,31 @@ fn render_auto_organize_card(
         );
     }
 
-    // ---- Engine-linked controls (auto-saved) -----------------------------------------
-    let scope_idx = if cfg.scope == AutoOrganizeScope::PinnedOnly { 1 } else { 0 };
+    let scope_idx = if cfg.scope == AutoOrganizeScope::PinnedOnly {
+        1
+    } else {
+        0
+    };
     let scope_control = h_flex()
         .items_center()
-        .gap(px(8.))
-        .child(auto_row_label(t!("settings_ui.auto_scope_label").into_owned()))
+        .gap(px(SPACE_2))
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(SPACE_INLINE))
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal().ink_2))
+                        .child(t!("settings_ui.auto_scope_label").into_owned()),
+                )
+                .child(info_tip(
+                    "st-tip-auto-scope",
+                    t!("settings_ui.tip_auto_scope").into_owned(),
+                )),
+        )
         .child(
             TabBar::new("st-auto-scope-tabs")
                 .segmented()
@@ -1077,172 +1569,15 @@ fn render_auto_organize_card(
                         }),
                     )),
             );
-        } else {
-            let selected_ai_id = cfg
-                .ai_config_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let default_label = match ready_default {
-                Some(def) => t!(
-                    "settings_ui.auto_follow_default_name",
-                    name = def.name.as_str()
-                )
-                .into_owned(),
-                None => t!("settings_ui.auto_follow_default").into_owned(),
-            };
-            if let Some(pin_id) = selected_ai_id {
-                if ready_default.map(|d| d.id.as_str()) != Some(pin_id) {
-                    if let Some(pinned_item) = app_cfg.resolve_ai_config(Some(pin_id)) {
-                        let def_name = ready_default
-                            .map(|d| d.name.clone())
-                            .unwrap_or_else(|| t!("settings_ui.auto_default_cfg").into_owned());
-                        controls = controls.child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.))
-                                .flex_wrap()
-                                .child(
-                                    notice_banner(
-                                        IconName::Info,
-                                        PillTone::Ochre,
-                                        t!(
-                                            "settings_ui.auto_pinned_warn",
-                                            pinned = pinned_item.name.as_str(),
-                                            default = def_name.as_str()
-                                        )
-                                        .into_owned(),
-                                    )
-                                    .flex_1()
-                                    .min_w(px(220.)),
-                                )
-                                .child(action_btn(
-                                    "st-auto-follow-default",
-                                    t!("settings_ui.auto_reset_default").into_owned(),
-                                    BtnKind::Ochre,
-                                    None,
-                                    true,
-                                    false,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.save_auto_organize_config(
-                                            |c| c.ai_config_id = None,
-                                            cx,
-                                        );
-                                    }),
-                                )),
-                        );
-                    }
-                }
-            }
-            let mut profile_row = h_flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap(px(SPACE_2))
-                .flex_wrap()
-                .child(auto_chip(
-                    "st-auto-ai-default",
-                    default_label,
-                    selected_ai_id.is_none(),
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.save_auto_organize_config(|c| c.ai_config_id = None, cx);
-                    }),
-                ));
-
-            for item in &app_cfg.ai_configs {
-                let is_ready = item.config.is_ready();
-                let is_active = selected_ai_id == Some(item.id.as_str());
-                let test_failed = app
-                    .ai_test_results
-                    .get(&item.id)
-                    .is_some_and(|r| !r.ok);
-                let dot_color = if test_failed {
-                    pal().rose
-                } else if !is_ready {
-                    pal().ochre
-                } else {
-                    pal().ok_dot
-                };
-                let item_id = item.id.clone();
-                let model_tag = if item.config.model.trim().is_empty() {
-                    item.config.provider.label().to_string()
-                } else {
-                    item.config.model.trim().to_string()
-                };
-                let chip = div()
-                    .id(SharedString::from(format!("st-auto-ai-{}", item.id)))
-                    .h(px(26.))
-                    .px(px(SPACE_3))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(if is_active {
-                        pal().indigo_border
-                    } else {
-                        pal().border
-                    }))
-                    .bg(rgb(if is_active {
-                        pal().indigo_wash
-                    } else if !is_ready {
-                        pal().bg_well
-                    } else {
-                        pal().bg_card
-                    }))
-                    .text_color(rgb(if !is_ready {
-                        pal().ink_disabled
-                    } else if is_active {
-                        pal().indigo_active
-                    } else {
-                        pal().ink_2
-                    }))
-                    .text_size(px(FONT_CAPTION))
-                    .font_weight(if is_active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(px(SPACE_INLINE))
-                    .whitespace_nowrap()
-                    .flex_shrink_0()
-                    .child(status_dot(dot_color))
-                    .child(format!("{} · {model_tag}", item.name));
-
-                let chip = if !is_ready {
-                    chip.cursor_default()
-                } else {
-                    chip.cursor_pointer()
-                        .hover(move |s| {
-                            if is_active {
-                                s
-                            } else {
-                                s.bg(rgb(pal().bg_hover))
-                                    .border_color(rgb(pal().border_strong))
-                            }
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let id = item_id.clone();
-                            this.save_auto_organize_config(|c| c.ai_config_id = Some(id), cx);
-                        }))
-                };
-                profile_row = profile_row.child(chip);
-            }
-
-            controls = controls.child(
-                h_flex()
-                    .w_full()
-                    .items_start()
-                    .gap(px(SPACE_2))
-                    .child(auto_row_label(t!("settings_ui.auto_builtin_model").into_owned()))
-                    .child(profile_row),
-            );
         }
         controls = controls.child(scope_control);
     } else {
-        let mut agent_row = h_flex().flex_1().min_w_0().items_center().gap(px(SPACE_2)).flex_wrap();
+        let mut agent_row = h_flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(SPACE_2))
+            .flex_wrap();
         agent_row = agent_row.child(auto_chip(
             "st-auto-agent-auto",
             t!("settings_ui.auto_agent_auto").into_owned(),
@@ -1269,8 +1604,17 @@ fn render_auto_organize_card(
             ));
         }
 
-        let cur_model = cfg.model.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let mut model_row = h_flex().flex_1().min_w_0().items_center().gap(px(SPACE_2)).flex_wrap();
+        let cur_model = cfg
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let mut model_row = h_flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(SPACE_2))
+            .flex_wrap();
         model_row = model_row.child(auto_chip(
             "st-auto-model-default",
             t!("settings_ui.auto_model_default").into_owned(),
@@ -1303,7 +1647,12 @@ fn render_auto_organize_card(
             ),
         );
 
-        let effort_idx = match cfg.effort.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        let effort_idx = match cfg
+            .effort
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
             Some("low") | Some("minimal") => 0,
             Some("high") | Some("xhigh") | Some("max") => 2,
             _ => 1,
@@ -1318,7 +1667,9 @@ fn render_auto_organize_card(
                 h_flex()
                     .items_center()
                     .gap(px(SPACE_2))
-                    .child(auto_row_label(t!("settings_ui.auto_effort_label").into_owned()))
+                    .child(auto_row_label(
+                        t!("settings_ui.auto_effort_label").into_owned(),
+                    ))
                     .child(
                         TabBar::new("st-auto-effort-tabs")
                             .segmented()
@@ -1344,7 +1695,9 @@ fn render_auto_organize_card(
                     .w_full()
                     .items_start()
                     .gap(px(SPACE_2))
-                    .child(auto_row_label(t!("settings_ui.auto_bg_agent").into_owned()))
+                    .child(auto_row_label(
+                        t!("settings_ui.auto_bg_agent").into_owned(),
+                    ))
                     .child(agent_row),
             )
             .child(
@@ -1352,7 +1705,9 @@ fn render_auto_organize_card(
                     .w_full()
                     .items_start()
                     .gap(px(SPACE_2))
-                    .child(auto_row_label(t!("settings_ui.auto_model_label").into_owned()))
+                    .child(auto_row_label(
+                        t!("settings_ui.auto_model_label").into_owned(),
+                    ))
                     .child(model_row),
             )
             .child(effort_scope_row);
@@ -1363,22 +1718,25 @@ fn render_auto_organize_card(
     }
     card = card.child(controls);
 
-    // ---- Collapsible: thresholds & daily caps + today's usage meter -------------------
+    // ---- Collapsible: thresholds & daily caps + quota-full highlight -------------------
     let adv_open = app.auto_advanced_open;
     let usage_label = format_usage_label(usage);
-    let adv_trigger = div()
+    let runs_full = usage.runs_limit > 0 && usage.runs_today >= usage.runs_limit;
+    let toks_full = usage.tokens_limit > 0 && usage.input_tokens_today >= usage.tokens_limit;
+    let quota_full = runs_full || toks_full;
+
+    let toggle_btn = div()
         .id("st-auto-adv-toggle")
-        .w_full()
+        .flex_1()
+        .min_w_0()
         .h(px(28.))
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
         .gap(px(SPACE_3))
-        .px(px(SPACE_2))
-        .rounded(px(8.))
+        .rounded(px(6.))
         .cursor_pointer()
-        .hover(|s| s.bg(rgb(pal().bg_hover)))
         .on_click(cx.listener(|this, _, _, cx| {
             this.auto_advanced_open = !this.auto_advanced_open;
             cx.notify();
@@ -1387,6 +1745,7 @@ fn render_auto_organize_card(
             h_flex()
                 .items_center()
                 .gap(px(SPACE_2))
+                .min_w_0()
                 .child(
                     Icon::new(if adv_open {
                         IconName::ChevronDown
@@ -1396,88 +1755,184 @@ fn render_auto_organize_card(
                     .xsmall()
                     .text_color(rgb(pal().ink_muted)),
                 )
-                .child(
-                    div()
-                        .text_size(px(FONT_UI_SM))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(pal().ink_2))
-                        .child(t!("settings_ui.auto_adv_toggle").into_owned()),
-                ),
+                .child(label_with_tip(
+                    "st-tip-auto-adv",
+                    t!("settings_ui.auto_adv_toggle_v2").into_owned(),
+                    t!("settings_ui.tip_auto_thresholds").into_owned(),
+                    FONT_UI_SM,
+                    FontWeight::MEDIUM,
+                    pal().ink_2,
+                ))
+                .child(pill(
+                    match AutoOrganizePreset::from_config(cfg) {
+                        AutoOrganizePreset::Conservative => {
+                            t!("settings_ui.auto_preset_conservative").into_owned()
+                        }
+                        AutoOrganizePreset::Balanced => {
+                            t!("settings_ui.auto_preset_balanced").into_owned()
+                        }
+                        AutoOrganizePreset::Active => {
+                            t!("settings_ui.auto_preset_active").into_owned()
+                        }
+                    },
+                    PillTone::Neutral,
+                ))
+                .when(quota_full, |el| {
+                    el.child(pill(
+                        t!("settings_ui.auto_quota_full").into_owned(),
+                        PillTone::Ochre,
+                    ))
+                }),
         )
         .child(
             div()
                 .font_family(MONO_FONT)
                 .text_size(px(FONT_MONO_META))
-                .text_color(rgb(pal().ink_muted))
+                .text_color(rgb(if quota_full {
+                    pal().ochre
+                } else {
+                    pal().ink_muted
+                }))
+                .font_weight(if quota_full {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
                 .whitespace_nowrap()
                 .child(usage_label.clone()),
         );
 
+    let boost_btn = quota_full.then(|| {
+        if runs_full {
+            let disabled = cfg.max_runs_per_day >= 30;
+            action_btn(
+                "st-auto-boost-quota",
+                t!("settings_ui.auto_boost_runs").into_owned(),
+                BtnKind::Ochre,
+                Some(IconName::Plus),
+                true,
+                disabled,
+                cx.listener(|this, _, _, cx| {
+                    this.save_auto_organize_config(
+                        |c| c.max_runs_per_day = (c.max_runs_per_day + 2).min(30),
+                        cx,
+                    );
+                }),
+            )
+        } else {
+            let disabled = cfg.max_daily_input_tokens >= 400_000;
+            action_btn(
+                "st-auto-boost-quota",
+                t!("settings_ui.auto_boost_tokens").into_owned(),
+                BtnKind::Ochre,
+                Some(IconName::Plus),
+                true,
+                disabled,
+                cx.listener(|this, _, _, cx| {
+                    this.save_auto_organize_config(
+                        |c| c.max_daily_input_tokens = (c.max_daily_input_tokens + 20_000).min(400_000),
+                        cx,
+                    );
+                }),
+            )
+        }
+    });
+
+    let adv_header_bar = h_flex()
+        .w_full()
+        .px(px(SPACE_3))
+        .py(px(SPACE_2))
+        .rounded(px(8.))
+        .bg(rgb(if quota_full {
+            pal().ochre_soft
+        } else {
+            pal().bg_soft
+        }))
+        .when(quota_full, |el| {
+            el.border_1().border_color(rgb(pal().ochre_subtle_border))
+        })
+        .items_center()
+        .gap(px(SPACE_2))
+        .child(toggle_btn)
+        .when_some(boost_btn, |el, btn| el.child(btn));
+
+    let active_preset = AutoOrganizePreset::from_config(cfg);
+    let preset_summary = t!(
+        "settings_ui.auto_preset_summary",
+        ev = cfg.min_new_events,
+        ss = cfg.min_new_sessions,
+        nm = cfg.min_new_native_memories,
+        idle = cfg.idle_minutes,
+        cd = cfg.cooldown_hours
+    )
+    .into_owned();
     let ratio = usage_ratio(usage);
     let adv_content = v_flex()
         .w_full()
         .pt(px(SPACE_2))
         .gap(px(SPACE_WELL))
         .child(
+            v_flex()
+                .w_full()
+                .gap(px(SPACE_2))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(SPACE_3))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_size(px(FONT_CAPTION))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(pal().ink_2))
+                                .child(t!("settings_ui.auto_preset_label").into_owned()),
+                        )
+                        .child(
+                            TabBar::new("st-auto-preset-tabs")
+                                .segmented()
+                                .selected_index(active_preset.index())
+                                .flex_shrink_0()
+                                .child(
+                                    Tab::new().label(
+                                        t!("settings_ui.auto_preset_conservative").into_owned(),
+                                    ),
+                                )
+                                .child(
+                                    Tab::new().label(
+                                        t!("settings_ui.auto_preset_balanced").into_owned(),
+                                    ),
+                                )
+                                .child(
+                                    Tab::new().label(
+                                        t!("settings_ui.auto_preset_active").into_owned(),
+                                    ),
+                                )
+                                .on_click(cx.listener(|this, idx: &usize, _, cx| {
+                                    let preset = AutoOrganizePreset::from_index(*idx);
+                                    this.save_auto_organize_config(|c| preset.apply(c), cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(SPACE_3))
+                        .py(px(SPACE_2))
+                        .rounded(px(6.))
+                        .bg(rgb(pal().bg_soft))
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .text_color(rgb(pal().ink_muted))
+                        .child(preset_summary),
+                ),
+        )
+        .child(
             h_flex()
                 .w_full()
-                .gap(px(8.))
+                .gap(px(SPACE_2))
                 .flex_wrap()
-                .child(cfg_stepper(
-                    "st-auto-ev",
-                    t!("settings_ui.auto_ev_label").into_owned(),
-                    cfg.min_new_events.to_string(),
-                    cfg.min_new_events,
-                    1,
-                    80,
-                    2,
-                    |c, v| c.min_new_events = v,
-                    cx,
-                ))
-                .child(cfg_stepper(
-                    "st-auto-ss",
-                    t!("settings_ui.auto_ss_label").into_owned(),
-                    cfg.min_new_sessions.to_string(),
-                    cfg.min_new_sessions,
-                    1,
-                    10,
-                    1,
-                    |c, v| c.min_new_sessions = v,
-                    cx,
-                ))
-                .child(cfg_stepper(
-                    "st-auto-nm",
-                    t!("settings_ui.auto_nm_label").into_owned(),
-                    cfg.min_new_native_memories.to_string(),
-                    cfg.min_new_native_memories,
-                    1,
-                    10,
-                    1,
-                    |c, v| c.min_new_native_memories = v,
-                    cx,
-                ))
-                .child(cfg_stepper(
-                    "st-auto-idle",
-                    t!("settings_ui.auto_idle_label").into_owned(),
-                    cfg.idle_minutes.to_string(),
-                    cfg.idle_minutes as usize,
-                    1,
-                    240,
-                    5,
-                    |c, v| c.idle_minutes = v as u64,
-                    cx,
-                ))
-                .child(cfg_stepper(
-                    "st-auto-cd",
-                    t!("settings_ui.auto_cd_label").into_owned(),
-                    cfg.cooldown_hours.to_string(),
-                    cfg.cooldown_hours as usize,
-                    1,
-                    72,
-                    1,
-                    |c, v| c.cooldown_hours = v as u64,
-                    cx,
-                ))
                 .child(cfg_stepper(
                     "st-auto-runs",
                     t!("settings_ui.auto_runs_label").into_owned(),
@@ -1518,7 +1973,11 @@ fn render_auto_organize_card(
                             div()
                                 .font_family(MONO_FONT)
                                 .text_size(px(FONT_MONO_META))
-                                .text_color(rgb(pal().ink_2))
+                                .text_color(rgb(if quota_full {
+                                    pal().ochre
+                                } else {
+                                    pal().ink_2
+                                }))
                                 .child(usage_label),
                         ),
                 )
@@ -1534,7 +1993,11 @@ fn render_auto_organize_card(
                                 .h_full()
                                 .w(relative(ratio.max(0.02)))
                                 .rounded_full()
-                                .bg(rgb(pal().indigo)),
+                                .bg(rgb(if quota_full {
+                                    pal().ochre
+                                } else {
+                                    pal().indigo
+                                })),
                         ),
                 ),
         );
@@ -1544,7 +2007,7 @@ fn render_auto_organize_card(
             .w_full()
             .open(adv_open)
             .motion_id("st-auto-adv-collapse")
-            .child(adv_trigger)
+            .child(adv_header_bar)
             .content(adv_content),
     );
 
@@ -1714,7 +2177,7 @@ fn render_auto_organize_card(
     }
     card = card.child(runs_col);
 
-    // ---- Footer: calm status + trial action ------------------------------------------
+    // ---- Footer: terse status + trial action ------------------------------------------
     let eligible_cnt = app
         .snapshot
         .auto_organize_candidates
@@ -1792,7 +2255,24 @@ fn render_adapters_card(
             missing_agents.push(ag);
         }
     }
-    detected_agents.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.display_name.cmp(&b.0.display_name)));
+    detected_agents
+        .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.display_name.cmp(&b.0.display_name)));
+
+    let total_sessions: i64 = detected_agents.iter().map(|(_, s)| *s).sum();
+    let max_events: i64 = detected_agents
+        .iter()
+        .map(|(ag, _)| {
+            app.snapshot
+                .sources
+                .iter()
+                .find(|s| s.source == ag.agent)
+                .map(|s| s.event_count)
+                .unwrap_or(0)
+        })
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let log_denom = ((max_events + 1) as f64).log10().max(1.0);
 
     let mut grid = v_flex().gap(px(SPACE_WELL));
     if detected_agents.is_empty() {
@@ -1809,45 +2289,67 @@ fn render_adapters_card(
             let stats = app.snapshot.sources.iter().find(|s| s.source == ag.agent);
             let ev_cnt = stats.map(|s| s.event_count).unwrap_or(0);
             let src_id = ag.agent.clone();
+            let dot_hex = agent_dot_color(&ag.agent);
+            let log_ratio = if ev_cnt > 0 {
+                (((ev_cnt + 1) as f64).log10() / log_denom).clamp(0.06, 1.0) as f32
+            } else {
+                0.0
+            };
 
             let cell = tonal_well()
                 .flex_1()
                 .min_w(px(180.))
+                .border_1()
+                .border_color(rgb(pal().border_soft))
+                .gap(px(SPACE_2))
                 .child(
                     h_flex()
                         .items_center()
                         .justify_between()
                         .gap(px(SPACE_2))
                         .child(
-                            v_flex()
-                                .min_w_0()
+                            h_flex()
                                 .flex_1()
-                                .gap(px(SPACE_1))
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(SPACE_2))
                                 .child(
-                                    h_flex()
+                                    div()
+                                        .size(px(26.))
+                                        .rounded(px(6.))
+                                        .bg(rgb(pal().bg_card))
+                                        .border_1()
+                                        .border_color(rgb(pal().border_soft))
+                                        .flex()
                                         .items_center()
-                                        .gap(px(SPACE_2))
-                                        .child(status_dot(pal().ok_dot))
+                                        .justify_center()
+                                        .flex_shrink_0()
+                                        .child(agent_brand_icon(
+                                            &ag.agent,
+                                            15.0,
+                                            Hsla::from(rgb(dot_hex)),
+                                        )),
+                                )
+                                .child(
+                                    v_flex()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .gap(px(SPACE_1))
                                         .child(
                                             div()
+                                                .truncate()
                                                 .text_size(px(FONT_UI_SM))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(rgb(pal().ink))
                                                 .child(ag.display_name.clone()),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .font_family(MONO_FONT)
-                                        .text_size(px(FONT_MONO_META))
-                                        .text_color(rgb(pal().ink_muted))
+                                        )
                                         .child(
-                                            t!(
-                                                "settings_ui.src_count_meta",
-                                                sessions = sess_cnt,
-                                                events = ev_cnt
-                                            )
-                                            .into_owned(),
+                                            div()
+                                                .truncate()
+                                                .font_family(MONO_FONT)
+                                                .text_size(px(FONT_MONO_META))
+                                                .text_color(rgb(pal().ink_muted))
+                                                .child(format!("{sess_cnt} / {ev_cnt}")),
                                         ),
                                 ),
                         )
@@ -1867,6 +2369,23 @@ fn render_adapters_card(
                                 this.rescan_single_source(src_id.clone(), cx);
                             }),
                         )),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(3.))
+                        .rounded_full()
+                        .bg(rgb(pal().bg_well))
+                        .overflow_hidden()
+                        .when(log_ratio > 0.0, |el| {
+                            el.child(
+                                div()
+                                    .h_full()
+                                    .w(relative(log_ratio))
+                                    .rounded_full()
+                                    .bg(rgb(dot_hex)),
+                            )
+                        }),
                 );
 
             row = row.child(cell);
@@ -1939,46 +2458,82 @@ fn render_adapters_card(
         .gap(px(SPACE_WELL))
         .child(
             h_flex()
+                .w_full()
                 .items_center()
                 .justify_between()
                 .gap(px(SPACE_3))
                 .flex_wrap()
                 .child(
-                    div()
-                        .text_size(px(FONT_CARD_TITLE))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(pal().ink))
-                        .child(t!("settings_ui.src_local_title").into_owned()),
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .flex_wrap()
+                        .child(label_with_tip(
+                            "st-tip-sources",
+                            t!("settings_ui.src_local_title").into_owned(),
+                            t!("settings_ui.tip_sources").into_owned(),
+                            FONT_CARD_TITLE,
+                            FontWeight::SEMIBOLD,
+                            pal().ink_focal,
+                        ))
+                        .child(mono_pill(
+                            t!(
+                                "settings_ui.src_summary_meta",
+                                count = detected_agents.len(),
+                                sessions = total_sessions
+                            )
+                            .into_owned(),
+                        )),
                 )
                 .child(
                     h_flex()
                         .items_center()
                         .gap(px(SPACE_2))
-                        .child(
-                            Switch::new("st-watch-switch")
-                                .checked(app.snapshot.config.watch_enabled)
-                                .color(Hsla::from(rgb(pal().ok_switch)))
-                                .accessibility_label(t!("settings_ui.src_watch_label").into_owned())
-                                .on_change(cx.listener(|this, val: &bool, _, cx| {
-                                    this.set_watch_enabled(*val, cx);
-                                })),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FONT_UI_SM))
-                                .text_color(rgb(pal().ink_2))
-                                .child(t!("settings_ui.src_watch_label").into_owned()),
-                        ),
+                        .flex_wrap()
+                        .child(if app.snapshot.config.privacy_paused {
+                            pill(t!("settings_ui.toc_paused").into_owned(), PillTone::Ochre)
+                        } else if app.snapshot.config.watch_enabled {
+                            pill(
+                                t!("settings_ui.src_watch_live").into_owned(),
+                                PillTone::Ok,
+                            )
+                        } else {
+                            pill(
+                                t!("settings_ui.src_watch_off").into_owned(),
+                                PillTone::Ochre,
+                            )
+                        })
+                        .child(spinner_action_btn(
+                            "st-sync-all",
+                            if app.is_syncing {
+                                t!("common.syncing").into_owned()
+                            } else {
+                                t!("settings_ui.sync_all").into_owned()
+                            },
+                            BtnKind::Primary,
+                            Some(IconName::RefreshCw),
+                            true,
+                            app.is_syncing,
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.run_sync_all(cx);
+                            }),
+                        )),
                 ),
         )
         .child(grid)
         .when_some(missing_section, |el, sec| el.child(sec))
+        .child(render_sources_folded_controls(app, cx))
 }
 
-fn render_custom_source_card(
+fn render_sources_folded_controls(
     app: &MemoryRecallApp,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
+    let custom_open = app.settings_custom_sources_open;
+    let watch_open = app.settings_watch_troubleshoot_open;
+    let custom_cnt = app.snapshot.registered_sources.len();
+
     let mut existing = v_flex().gap(px(SPACE_2));
     for rs in &app.snapshot.registered_sources {
         let rid = rs.id.clone();
@@ -1987,7 +2542,9 @@ fn render_custom_source_card(
                 .px(px(SPACE_3))
                 .py(px(SPACE_2))
                 .rounded(px(8.))
-                .bg(rgb(pal().bg_soft))
+                .bg(rgb(pal().bg_card))
+                .border_1()
+                .border_color(rgb(pal().border_soft))
                 .items_center()
                 .justify_between()
                 .gap(px(SPACE_2))
@@ -2038,19 +2595,49 @@ fn render_custom_source_card(
         );
     }
 
-    card_surface()
-        .gap(px(SPACE_WELL))
+    let custom_trigger = div()
+        .id("st-custom-src-toggle")
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(SPACE_INLINE))
+        .px(px(SPACE_2))
+        .py(px(SPACE_1))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(pal().bg_hover)))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.settings_custom_sources_open = !this.settings_custom_sources_open;
+            cx.notify();
+        }))
         .child(
-            div()
-                .text_size(px(FONT_CARD_TITLE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(pal().ink))
-                .child(t!("settings_ui.src_custom_title").into_owned()),
+            Icon::new(if custom_open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .xsmall()
+            .text_color(rgb(pal().ink_muted)),
         )
+        .child(label_with_tip(
+            "st-tip-custom-src",
+            t!("settings_ui.src_custom_title").into_owned(),
+            t!("settings_ui.tip_custom_source").into_owned(),
+            FONT_CAPTION,
+            FontWeight::MEDIUM,
+            pal().ink_2,
+        ))
+        .when(custom_cnt > 0, |el| {
+            el.child(mono_pill(custom_cnt.to_string()))
+        });
+
+    let custom_content = tonal_well()
+        .gap(px(SPACE_2))
         .child(
             h_flex()
                 .items_center()
-                .gap(px(8.))
+                .gap(px(SPACE_2))
                 .flex_wrap()
                 .child(
                     div().w(px(196.)).child(
@@ -2079,71 +2666,174 @@ fn render_custom_source_card(
                     }),
                 )),
         )
-        .child(existing)
+        .when(custom_cnt > 0, |el| el.child(existing));
+
+    let watch_trigger = div()
+        .id("st-watch-troubleshoot-toggle")
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(SPACE_INLINE))
+        .px(px(SPACE_2))
+        .py(px(SPACE_1))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(pal().bg_hover)))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.settings_watch_troubleshoot_open = !this.settings_watch_troubleshoot_open;
+            cx.notify();
+        }))
+        .child(
+            Icon::new(if watch_open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .xsmall()
+            .text_color(rgb(pal().ink_muted)),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_CAPTION))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(pal().ink_muted))
+                .child(t!("settings_ui.src_watch_troubleshoot").into_owned()),
+        );
+
+    let watch_content = h_flex()
+        .w_full()
+        .px(px(SPACE_3))
+        .py(px(SPACE_2))
+        .rounded(px(8.))
+        .bg(rgb(pal().bg_soft))
+        .items_center()
+        .justify_between()
+        .gap(px(SPACE_3))
+        .child(label_with_tip(
+            "st-tip-watch",
+            t!("settings_ui.src_watch_label").into_owned(),
+            t!("settings_ui.tip_watch").into_owned(),
+            FONT_UI_SM,
+            FontWeight::MEDIUM,
+            pal().ink,
+        ))
+        .child(
+            Switch::new("st-watch-switch")
+                .checked(app.snapshot.config.watch_enabled)
+                .color(Hsla::from(rgb(pal().ok_switch)))
+                .accessibility_label(t!("settings_ui.src_watch_label").into_owned())
+                .on_change(cx.listener(|this, val: &bool, _, cx| {
+                    this.set_watch_enabled(*val, cx);
+                })),
+        );
+
+    v_flex()
+        .w_full()
+        .pt(px(SPACE_WELL))
+        .border_t_1()
+        .border_color(rgb(pal().border_soft))
+        .gap(px(SPACE_2))
+        .child(
+            Collapsible::new()
+                .w_full()
+                .open(custom_open)
+                .motion_id("st-custom-src-collapse")
+                .child(custom_trigger)
+                .content(custom_content),
+        )
+        .child(
+            Collapsible::new()
+                .w_full()
+                .open(watch_open)
+                .motion_id("st-watch-troubleshoot-collapse")
+                .child(watch_trigger)
+                .content(watch_content),
+        )
 }
 
 fn render_privacy_card(
     app: &MemoryRecallApp,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
+    let paused = app.snapshot.config.privacy_paused;
     card_surface()
-        .flex_1()
-        .min_w(px(260.))
+        .w_full()
         .gap(px(SPACE_WELL))
         .child(
-            div()
-                .text_size(px(FONT_CARD_TITLE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(pal().ink))
-                .child(t!("settings_ui.priv_title").into_owned()),
-        )
-        .child(
             h_flex()
+                .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(SPACE_3))
+                .gap(px(SPACE_2))
+                .flex_wrap()
+                .child(label_with_tip(
+                    "st-tip-privacy",
+                    t!("settings_ui.priv_title").into_owned(),
+                    t!("settings_ui.tip_privacy").into_owned(),
+                    FONT_CARD_TITLE,
+                    FontWeight::SEMIBOLD,
+                    pal().ink_focal,
+                ))
                 .child(
-                    v_flex()
-                        .min_w_0()
-                        .gap(px(SPACE_1))
-                        .child(
-                            div()
-                                .text_size(px(FONT_UI_SM))
-                                .text_color(rgb(pal().ink_2))
-                                .child(t!("settings_ui.priv_pause_label").into_owned()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(FONT_CAPTION))
-                                .text_color(rgb(pal().ink_muted))
-                                .child(t!("settings_ui.priv_pause_desc").into_owned()),
-                        ),
-                )
-                .child(
-                    Switch::new("st-privacy-pause")
-                        .checked(app.snapshot.config.privacy_paused)
-                        .color(Hsla::from(rgb(pal().ok_switch)))
-                        .accessibility_label(t!("settings_ui.priv_pause_label").into_owned())
-                        .on_change(cx.listener(|this, val: &bool, _, cx| {
-                            this.set_privacy_paused(*val, cx);
-                        })),
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_INLINE))
+                        .child(pill_with_icon(
+                            IconName::ShieldCheck,
+                            t!("settings_ui.priv_redact_badge").into_owned(),
+                            PillTone::Ok,
+                        ))
+                        .child(info_tip(
+                            "st-tip-redact",
+                            t!("settings_ui.tip_redact").into_owned(),
+                        )),
                 ),
         )
         .child(
             h_flex()
+                .w_full()
                 .items_center()
                 .justify_between()
-                .gap(px(SPACE_2))
-                .pt(px(SPACE_WELL))
-                .border_t_1()
-                .border_color(rgb(pal().border_soft))
+                .gap(px(SPACE_3))
+                .when(paused, |el| {
+                    el.px(px(SPACE_3))
+                        .py(px(SPACE_2))
+                        .rounded(px(8.))
+                        .bg(rgb(pal().ochre_soft))
+                        .border_1()
+                        .border_color(rgb(pal().ochre_subtle_border))
+                })
+                .child(label_with_tip(
+                    "st-tip-pause",
+                    t!("settings_ui.priv_pause_label").into_owned(),
+                    t!("settings_ui.priv_pause_desc").into_owned(),
+                    FONT_UI_SM,
+                    FontWeight::MEDIUM,
+                    pal().ink,
+                ))
                 .child(
-                    div()
-                        .text_size(px(FONT_UI_SM))
-                        .text_color(rgb(pal().ink_2))
-                        .child(t!("settings_ui.priv_redact_label").into_owned()),
-                )
-                .child(pill(t!("settings_ui.priv_redact_on").into_owned(), PillTone::Ok)),
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .when(paused, |el| {
+                            el.child(pill(
+                                t!("settings_ui.toc_paused").into_owned(),
+                                PillTone::Ochre,
+                            ))
+                        })
+                        .child(
+                            Switch::new("st-privacy-pause")
+                                .checked(paused)
+                                .color(Hsla::from(rgb(pal().ok_switch)))
+                                .accessibility_label(
+                                    t!("settings_ui.priv_pause_label").into_owned(),
+                                )
+                                .on_change(cx.listener(|this, val: &bool, _, cx| {
+                                    this.set_privacy_paused(*val, cx);
+                                })),
+                        ),
+                ),
         )
 }
 
@@ -2155,38 +2845,75 @@ fn render_backup_card(
     let db_size = format_bytes(app.snapshot.overview.db_size_bytes);
 
     card_surface()
-        .flex_1()
-        .min_w(px(260.))
-        .gap(px(SPACE_GROUP))
+        .w_full()
+        .gap(px(SPACE_WELL))
         .child(
-            div()
-                .text_size(px(FONT_CARD_TITLE))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(pal().ink))
-                .child(t!("settings_ui.bak_title").into_owned()),
-        )
-        .child(
-            div()
-                .text_size(px(FONT_CAPTION))
-                .line_height(px(17.))
-                .text_color(rgb(pal().ink_muted))
-                .child(t!("settings_ui.bak_storage_meta", size = db_size.as_str()).into_owned()),
-        )
-        .child(
-            div()
-                .px(px(SPACE_3))
-                .py(px(SPACE_2))
-                .rounded(px(6.))
-                .bg(rgb(pal().bg_well))
-                .font_family(MONO_FONT)
-                .text_size(px(FONT_MONO_META))
-                .text_color(rgb(pal().ink_2))
-                .truncate()
-                .child(db_path),
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(SPACE_2))
+                .child(
+                    div()
+                        .text_size(px(FONT_CARD_TITLE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(pal().ink_focal))
+                        .child(t!("settings_ui.bak_title").into_owned()),
+                )
+                .child(mono_pill(db_size)),
         )
         .child(
             h_flex()
-                .gap(px(8.))
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(SPACE_2))
+                .px(px(SPACE_3))
+                .py(px(SPACE_2))
+                .rounded(px(8.))
+                .bg(rgb(pal().bg_well))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .text_color(rgb(pal().ink_2))
+                        .child(db_path),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_1))
+                        .flex_shrink_0()
+                        .child(action_btn(
+                            "st-bak-copy-path",
+                            t!("settings_ui.bak_copy_path").into_owned(),
+                            BtnKind::Ghost,
+                            Some(IconName::Copy),
+                            true,
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.copy_db_path(cx);
+                            }),
+                        ))
+                        .child(action_btn(
+                            "st-bak-open-dir",
+                            t!("settings_ui.bak_open_dir").into_owned(),
+                            BtnKind::Ghost,
+                            Some(IconName::FolderOpen),
+                            true,
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.open_local_data_dir(cx);
+                            }),
+                        )),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap(px(SPACE_2))
                 .flex_wrap()
                 .child(action_btn(
                     "st-backup-db",
@@ -2276,7 +3003,6 @@ fn render_uninstall_section(
             .flex_shrink_0(),
         );
 
-    // Row 1: Agent integrations (clickable to expand exact MCP/Skill/Hook paths)
     let mut agent_chips = h_flex().items_center().gap(px(SPACE_1)).flex_wrap();
     if let Some(p) = plan {
         for ag in &p.agents {
@@ -2284,7 +3010,10 @@ fn render_uninstall_section(
         }
     }
 
-    let mut agents_block = v_flex().w_full().border_b_1().border_color(rgb(pal().border_soft));
+    let mut agents_block = v_flex()
+        .w_full()
+        .border_b_1()
+        .border_color(rgb(pal().border_soft));
     if agent_cnt > 0 {
         agents_block = agents_block.child(
             div()
@@ -2359,7 +3088,7 @@ fn render_uninstall_section(
                                 h_flex()
                                     .min_w_0()
                                     .items_center()
-                                    .gap(px(8.))
+                                    .gap(px(SPACE_2))
                                     .child(
                                         div()
                                             .w(px(38.))
@@ -2387,11 +3116,11 @@ fn render_uninstall_section(
                     detail_rows = detail_rows.child(
                         v_flex()
                             .min_w_0()
-                            .gap(px(4.))
+                            .gap(px(SPACE_1))
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap(px(8.))
+                                    .gap(px(SPACE_2))
                                     .child(
                                         div()
                                             .text_size(px(FONT_CAPTION))
@@ -2427,7 +3156,11 @@ fn render_uninstall_section(
                     h_flex()
                         .items_center()
                         .gap(px(SPACE_2))
-                        .child(Icon::new(IconName::Plug).small().text_color(rgb(pal().ink_muted)))
+                        .child(
+                            Icon::new(IconName::Plug)
+                                .small()
+                                .text_color(rgb(pal().ink_muted)),
+                        )
                         .child(
                             div()
                                 .text_size(px(FONT_UI_SM))
@@ -2444,7 +3177,6 @@ fn render_uninstall_section(
         );
     }
 
-    // Row 2: CLI entrypoint in PATH
     let cli_right: AnyElement = if cli_paths.is_empty() {
         div()
             .text_size(px(FONT_CAPTION))
@@ -2483,7 +3215,11 @@ fn render_uninstall_section(
                 .items_center()
                 .gap(px(SPACE_2))
                 .flex_shrink_0()
-                .child(Icon::new(IconName::Terminal).small().text_color(rgb(pal().ink_2)))
+                .child(
+                    Icon::new(IconName::Terminal)
+                        .small()
+                        .text_color(rgb(pal().ink_2)),
+                )
                 .child(
                     div()
                         .text_size(px(FONT_UI_SM))
@@ -2493,7 +3229,6 @@ fn render_uninstall_section(
         )
         .child(cli_right);
 
-    // Row 3: Background watch status
     let watch_row = h_flex()
         .w_full()
         .px(px(SPACE_CARD))
@@ -2508,7 +3243,11 @@ fn render_uninstall_section(
                 .items_center()
                 .gap(px(SPACE_2))
                 .flex_shrink_0()
-                .child(Icon::new(IconName::Activity).small().text_color(rgb(pal().ink_2)))
+                .child(
+                    Icon::new(IconName::Activity)
+                        .small()
+                        .text_color(rgb(pal().ink_2)),
+                )
                 .child(
                     div()
                         .text_size(px(FONT_UI_SM))
@@ -2519,7 +3258,11 @@ fn render_uninstall_section(
         .child(
             div()
                 .text_size(px(FONT_CAPTION))
-                .text_color(rgb(if watch_active { pal().ink_2 } else { pal().ink_muted }))
+                .text_color(rgb(if watch_active {
+                    pal().ink_2
+                } else {
+                    pal().ink_muted
+                }))
                 .flex_shrink_0()
                 .child(if watch_active {
                     t!("settings_ui.uninst_watch_will_stop").into_owned()
@@ -2528,7 +3271,6 @@ fn render_uninstall_section(
                 }),
         );
 
-    // Checkbox row (unchecked by default)
     let purge_row = h_flex()
         .w_full()
         .px(px(SPACE_CARD))
@@ -2564,12 +3306,38 @@ fn render_uninstall_section(
                 }),
         );
 
-    let reassurance = if app.uninstall_purge_data {
+    let reassurance_detail = if app.uninstall_purge_data {
         t!("settings_ui.uninst_warn_purge").into_owned()
     } else if watch_active {
         t!("settings_ui.uninst_warn_stop").into_owned()
     } else {
         t!("settings_ui.uninst_warn_keep").into_owned()
+    };
+
+    let footer_note: AnyElement = if app.uninstall_purge_data {
+        div()
+            .flex_1()
+            .min_w(px(220.))
+            .text_size(px(FONT_CAPTION))
+            .line_height(px(16.))
+            .text_color(rgb(pal().rose))
+            .child(reassurance_detail)
+            .into_any_element()
+    } else {
+        h_flex()
+            .flex_1()
+            .min_w(px(200.))
+            .items_center()
+            .gap(px(SPACE_INLINE))
+            .child(label_with_tip(
+                "st-tip-uninst",
+                t!("settings_ui.uninst_keep_short").into_owned(),
+                reassurance_detail,
+                FONT_CAPTION,
+                FontWeight::MEDIUM,
+                pal().ink_muted,
+            ))
+            .into_any_element()
     };
 
     let footer = h_flex()
@@ -2582,19 +3350,7 @@ fn render_uninstall_section(
         .justify_between()
         .gap(px(SPACE_3))
         .flex_wrap()
-        .child(
-            div()
-                .flex_1()
-                .min_w(px(220.))
-                .text_size(px(FONT_CAPTION))
-                .line_height(px(16.))
-                .text_color(rgb(if app.uninstall_purge_data {
-                    pal().rose
-                } else {
-                    pal().ink_muted
-                }))
-                .child(reassurance),
-        )
+        .child(footer_note)
         .child(spinner_action_btn(
             "uninst-cta",
             if app.is_uninstalling {
@@ -2626,7 +3382,11 @@ fn render_uninstall_section(
             div()
                 .px(px(SPACE_CARD))
                 .pt(px(SPACE_WELL))
-                .child(notice_banner(IconName::CircleCheck, PillTone::Ok, hint.clone())),
+                .child(notice_banner(
+                    IconName::CircleCheck,
+                    PillTone::Ok,
+                    hint.clone(),
+                )),
         );
     }
     content = content.child(footer);
@@ -2640,4 +3400,3 @@ fn render_uninstall_section(
             .content(content),
     )
 }
-
