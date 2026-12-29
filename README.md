@@ -77,7 +77,7 @@ flowchart LR
 | **Codex CLI** | ✅ (incl. `archived_sessions` & `.zst`) | ✅ `codex resume <id>` | ✅ MCP + Hooks + Skill | ✅ |
 | **OpenCode** | ✅ (SQLite + legacy `storage/`) | ✅ `opencode --session <id>` (backed-up SQLite write) | ✅ MCP + Skill | ✅ |
 | **Antigravity** | ✅ (Orca + standalone `brain/`) | 🧪 Portable transcript (`--allow-experimental`) | ✅ MCP + Hooks + Skill | ✅ |
-| **DeepSeek Harness (DSH)** | ✅ (`.jsonl.zstd` + `.jsonl`) | ✅ `dsh --resume <id>` | ✅ MCP (JSON / `cordis.patch.yml`) + Skill | ✅ |
+| **DeepSeek Harness (DSH)** | ✅ (`.jsonl.zstd` + `.jsonl`) | ✅ `dsh --resume <id>` | ✅ MCP (JSON / `cordis.patch.yml`) + Hooks (desktop/tui) + Skill | ✅ |
 | **ZCode** | ✅ (parts + generic SQLite) | ✅ `zcode --resume <id>` (when local app detected) | ✅ MCP + Hooks + Skill | ✅ |
 | **Cursor** | ✅ (read-only `state.vscdb`) | ✅ Composer write-back (when workspace DB found) | ✅ MCP + Skill | ✅ (`rules/*.md(c)`) |
 | **Gemini CLI** | ✅ (`session-*.json(l)`) | ✅ `gemini --resume <id>` | ✅ MCP + Skill | — |

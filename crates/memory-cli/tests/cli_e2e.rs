@@ -9,6 +9,7 @@ fn mrecall_cmd(home_dir: &TempDir, mem_home: &TempDir) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mrecall"));
     cmd.env("HOME", home_dir.path())
         .env("USERPROFILE", home_dir.path())
+        .env_remove("DSH_HOME")
         .env("MEMORY_RECALL_HOME", mem_home.path())
         .arg("--home")
         .arg(mem_home.path());
@@ -384,6 +385,7 @@ fn cli_parity_and_uninstall_e2e() {
         let out = Command::new(env!("CARGO_BIN_EXE_mrecall"))
             .env("HOME", fake_home.path())
             .env("USERPROFILE", fake_home.path())
+            .env_remove("DSH_HOME")
             .env("MEMORY_RECALL_HOME", &mem_home_dir)
             .arg("--home")
             .arg(&mem_home_dir)
@@ -515,6 +517,7 @@ fn cli_parity_and_uninstall_e2e() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_mrecall"))
         .env("HOME", fake_home.path())
         .env("USERPROFILE", fake_home.path())
+        .env_remove("DSH_HOME")
         .env("MEMORY_RECALL_HOME", &mem_home_dir)
         .args(["--home", mem_home_dir.to_str().unwrap(), "hook", "user-prompt-submit"])
         .stdin(Stdio::piped())
@@ -590,6 +593,7 @@ fn cli_organize_auto_dry_run_history_and_rollback() {
         let out = Command::new(env!("CARGO_BIN_EXE_mrecall"))
             .env("HOME", fake_home.path())
             .env("USERPROFILE", fake_home.path())
+            .env_remove("DSH_HOME")
             .env("MEMORY_RECALL_HOME", &mem_home_dir)
             .args(["--home", mem_home_dir.to_str().unwrap(), "--json"])
             .args(args)
@@ -1047,6 +1051,7 @@ fn cli_dev_clone_status_and_restore_isolated() {
     seed_cmd
         .env("HOME", fake_home.path())
         .env("USERPROFILE", fake_home.path())
+        .env_remove("DSH_HOME")
         .env("MEMORY_RECALL_HOME", &prod_home_dir)
         .args(["--home"])
         .arg(&prod_home_dir)

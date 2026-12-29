@@ -77,7 +77,7 @@ flowchart LR
 | **Codex CLI** | ✅（含 `archived_sessions` 与 `.zst`） | ✅ `codex resume <id>` | ✅ MCP + Hooks + Skill | ✅ |
 | **OpenCode** | ✅（SQLite 与旧版 `storage/`） | ✅ `opencode --session <id>`（自动备份本地库后写入） | ✅ MCP + Skill | ✅ |
 | **Antigravity** | ✅（Orca 与独立版 `brain/`） | 🧪 便携转写实验导入（`--allow-experimental`） | ✅ MCP + Hooks + Skill | ✅ |
-| **DeepSeek Harness (DSH)** | ✅（`.jsonl.zstd` 与 `.jsonl`） | ✅ `dsh --resume <id>` | ✅ MCP（JSON / `cordis.patch.yml`）+ Skill | ✅ |
+| **DeepSeek Harness (DSH)** | ✅（`.jsonl.zstd` 与 `.jsonl`） | ✅ `dsh --resume <id>` | ✅ MCP（JSON / `cordis.patch.yml`）+ Hooks（desktop/tui）+ Skill | ✅ |
 | **ZCode** | ✅（parts 与通用 SQLite） | ✅ `zcode --resume <id>`（检测到本地客户端时启用） | ✅ MCP + Hooks + Skill | ✅ |
 | **Cursor** | ✅（只读 `state.vscdb`） | ✅ Composer 回写（存在工作区库时） | ✅ MCP + Skill | ✅（`rules/*.md(c)`） |
 | **Gemini CLI** | ✅（`session-*.json(l)`） | ✅ `gemini --resume <id>` | ✅ MCP + Skill | — |

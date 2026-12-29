@@ -15,8 +15,8 @@ use crate::config::{
 };
 use crate::error::{MemoryError, Result};
 use crate::models::{
-    AgentConnectStatus, ConfigApplyResult, ConfigPatchPreview, ConnectScope, HookStatus,
-    McpPingResult,
+    AgentConnectStatus, ConfigApplyResult, ConfigFilePatch, ConfigPatchPreview, ConnectScope,
+    HookStatus, McpPingResult,
 };
 use crate::text::now_iso_and_epoch;
 
@@ -25,6 +25,22 @@ const HOOK_EVENTS: &[&str] = &["SessionStart", "UserPromptSubmit", "Stop", "PreC
 const CODEX_MCP_SECTION: &str = "[mcp_servers.memory-recall]";
 const DSH_YAML_START: &str = "# >>> memory-recall-mcp-start >>>";
 const DSH_YAML_END: &str = "# <<< memory-recall-mcp-end <<<";
+const DSH_HOOKS_YAML_START: &str = "# >>> memory-recall-hooks-start >>>";
+const DSH_HOOKS_YAML_END: &str = "# <<< memory-recall-hooks-end <<<";
+const DSH_HOOKS_BRIDGE_PLUGIN_ID: &str = "memory-recall-hooks";
+const DSH_TUI_PROFILE_PACKAGE: &str = r#"{
+  "name": "dsh-profile-tui",
+  "private": true,
+  "dependencies": {},
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base"
+      ]
+    }
+  }
+}
+"#;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AgentSpec {
@@ -69,7 +85,7 @@ pub(crate) const KNOWN_AGENTS: &[AgentSpec] = &[
         display: "DSH",
         mcp_supported: true,
         skill_supported: true,
-        hook_supported: false,
+        hook_supported: true,
     },
     AgentSpec {
         id: "zcode",
@@ -192,6 +208,62 @@ impl HomePaths {
         }
     }
 
+    fn dsh_home(&self) -> PathBuf {
+        if !self.is_isolated {
+            if let Some(value) = std::env::var_os("DSH_HOME").filter(|v| !v.is_empty()) {
+                return PathBuf::from(value);
+            }
+        }
+        self.home_dir.join(".dsh")
+    }
+
+    fn dsh_profile_patch_path(&self, profile: &str) -> PathBuf {
+        self.dsh_home()
+            .join("profiles")
+            .join(profile)
+            .join("cordis.patch.yml")
+    }
+
+    fn dsh_profile_initialized(&self, profile: &str) -> bool {
+        let dir = self.dsh_home().join("profiles").join(profile);
+        dir.join("package.json").is_file() || dir.join("cordis.patch.yml").is_file()
+    }
+
+    fn dsh_existing_profile_patch_paths(&self) -> Vec<PathBuf> {
+        ["desktop", "tui"]
+            .into_iter()
+            .filter(|profile| self.dsh_profile_initialized(profile))
+            .map(|profile| self.dsh_profile_patch_path(profile))
+            .collect()
+    }
+
+    fn dsh_mcp_target_paths(&self) -> Vec<PathBuf> {
+        let mut targets = Vec::new();
+        if self.dsh_profile_initialized("desktop") {
+            targets.push(self.dsh_profile_patch_path("desktop"));
+        }
+        targets.push(self.dsh_profile_patch_path("tui"));
+        targets
+    }
+
+    pub(crate) fn dsh_hooks_bridge_installed(&self) -> bool {
+        self.dsh_mcp_target_paths().into_iter().all(|path| {
+            fs::read_to_string(path)
+                .map(|raw| dsh_yaml_has_hooks_bridge(&raw))
+                .unwrap_or(false)
+        })
+    }
+
+    pub(crate) fn dsh_any_hooks_bridge_installed(&self) -> bool {
+        self.dsh_existing_profile_patch_paths()
+            .into_iter()
+            .any(|path| {
+                fs::read_to_string(path)
+                    .map(|raw| dsh_yaml_has_hooks_bridge(&raw))
+                    .unwrap_or(false)
+            })
+    }
+
     fn has_cli_binary(&self, bin: &str) -> bool {
         if self.is_isolated {
             return false;
@@ -264,14 +336,11 @@ impl HomePaths {
                     Ok(self.home_dir.join(".gemini/antigravity/mcp_config.json"))
                 }
             }
-            "dsh" => {
-                let cordis = self.home_dir.join(".dsh/cordis.patch.yml");
-                if cordis.exists() {
-                    Ok(cordis)
-                } else {
-                    Ok(self.home_dir.join(".dsh/config.json"))
-                }
-            }
+            "dsh" => Ok(self
+                .dsh_existing_profile_patch_paths()
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| self.dsh_profile_patch_path("tui"))),
             "zcode" => {
                 let cli_cfg = self.home_dir.join(".zcode/cli/config.json");
                 let legacy_cfg = self.home_dir.join(".zcode/config.json");
@@ -299,6 +368,10 @@ impl HomePaths {
                 self.home_dir.join(".gemini/config/mcp_config.json"),
                 self.home_dir.join(".gemini/antigravity/mcp_config.json"),
             ]),
+            "dsh" => Ok(vec![
+                self.dsh_profile_patch_path("desktop"),
+                self.dsh_profile_patch_path("tui"),
+            ]),
             other => Ok(vec![self.mcp_config_path(other)?]),
         }
     }
@@ -309,7 +382,7 @@ impl HomePaths {
             "codex" => Ok(self.codex_home()),
             "opencode" => Ok(self.home_dir.join(".config/opencode")),
             "antigravity" => Ok(self.home_dir.join(".gemini/antigravity")),
-            "dsh" => Ok(self.home_dir.join(".dsh")),
+            "dsh" => Ok(self.dsh_home()),
             "zcode" => Ok(self.home_dir.join(".zcode")),
             "cursor" => Ok(self.home_dir.join(".cursor")),
             "gemini_cli" => Ok(self.home_dir.join(".gemini/tmp")),
@@ -386,6 +459,7 @@ impl HomePaths {
             "claude" => Ok(self.home_dir.join(".claude/settings.json")),
             "codex" => Ok(self.codex_home().join("hooks.json")),
             "antigravity" => Ok(self.home_dir.join(".gemini/config/hooks.json")),
+            "dsh" => Ok(self.dsh_home().join("memory-recall-hooks.json")),
             "zcode" => Ok(self.home_dir.join(".zcode/settings.json")),
             "trae_cn" => Ok(self.home_dir.join(".trae-cn/hooks.json")),
             other => Err(MemoryError::Unsupported(format!(
@@ -400,7 +474,7 @@ impl HomePaths {
             "codex" => Ok(self.codex_home().join("skills/memory-recall/SKILL.md")),
             "opencode" => Ok(self.home_dir.join(".config/opencode/skills/memory-recall/SKILL.md")),
             "antigravity" => Ok(self.home_dir.join(".gemini/config/skills/memory-recall/SKILL.md")),
-            "dsh" => Ok(self.home_dir.join(".dsh/skills/memory-recall/SKILL.md")),
+            "dsh" => Ok(self.dsh_home().join("skills/memory-recall/SKILL.md")),
             "zcode" => Ok(self.home_dir.join(".zcode/skills/memory-recall/SKILL.md")),
             "cursor" => Ok(self.home_dir.join(".cursor/skills/memory-recall/SKILL.md")),
             "gemini_cli" => Ok(self.home_dir.join(".gemini/skills/memory-recall/SKILL.md")),
@@ -856,18 +930,54 @@ pub fn detect_agents(paths: &HomePaths) -> Vec<AgentConnectStatus> {
             } else {
                 paths.display_source_path(spec.id).ok()
             };
-            let cfg_path = cfg_path_opt.unwrap_or_else(|| paths.home_dir.clone());
-            let cfg_exists = cfg_path.exists() && spec.mcp_supported;
-            let detected = paths.is_agent_detected(
-                spec.id,
-                cfg_exists || (spec.hook_supported && cfg_path.exists()),
-            );
-            let (mcp_configured, configured_scope, mcp_binary_path) =
-                if spec.mcp_supported && cfg_path.exists() {
+            let mut cfg_path = cfg_path_opt.unwrap_or_else(|| paths.home_dir.clone());
+            let (cfg_exists, mcp_configured, configured_scope, mcp_binary_path) = if spec.id == "dsh" {
+                let mut any_exists = false;
+                let mut all_configured = true;
+                let mut configured = (false, None, None);
+                let mut configured_path: Option<PathBuf> = None;
+                for path in paths.dsh_mcp_target_paths() {
+                    if !path.exists() {
+                        all_configured = false;
+                        continue;
+                    }
+                    any_exists = true;
+                    let inspected = inspect_mcp_config(&path, spec.id);
+                    if inspected.0 {
+                        if configured_path.is_none() {
+                            configured = inspected;
+                            configured_path = Some(path);
+                        }
+                    } else {
+                        all_configured = false;
+                    }
+                }
+                if all_configured {
+                    if let Some(path) = configured_path {
+                        cfg_path = path;
+                    }
+                    (
+                        spec.mcp_supported && any_exists,
+                        configured.0,
+                        configured.1,
+                        configured.2,
+                    )
+                } else {
+                    (spec.mcp_supported && any_exists, false, None, None)
+                }
+            } else {
+                let exists = cfg_path.exists() && spec.mcp_supported;
+                let inspected = if spec.mcp_supported && cfg_path.exists() {
                     inspect_mcp_config(&cfg_path, spec.id)
                 } else {
                     (false, None, None)
                 };
+                (exists, inspected.0, inspected.1, inspected.2)
+            };
+            let detected = paths.is_agent_detected(
+                spec.id,
+                cfg_exists || (spec.hook_supported && cfg_path.exists()),
+            );
             let mcp_binary_valid = !mcp_configured
                 || mcp_binary_path
                     .as_deref()
@@ -878,9 +988,11 @@ pub fn detect_agents(paths: &HomePaths) -> Vec<AgentConnectStatus> {
             } else {
                 None
             };
+            let dsh_bridge_installed =
+                spec.id != "dsh" || paths.dsh_hooks_bridge_installed();
             let (hook_enabled, prompt_recall_enabled, hook_binary_path) =
                 if let Some(ref p) = hook_cfg_path_opt {
-                    let enabled = has_managed_hooks(p);
+                    let enabled = has_managed_hooks(p) && dsh_bridge_installed;
                     let prompt_recall = has_managed_hook_event(p, "UserPromptSubmit");
                     let bin = if enabled {
                         first_managed_hook_binary(p)
@@ -959,14 +1071,6 @@ pub fn preview_mcp_patch(
         )));
     }
     let agent = spec.id;
-    let cfg_path = paths.mcp_config_path(agent)?;
-    let original_exists = cfg_path.exists();
-    let original = if original_exists {
-        fs::read_to_string(&cfg_path)?
-    } else {
-        String::new()
-    };
-
     let args: Vec<String> = match scope {
         ConnectScope::FullArchive => vec!["mcp".to_string()],
         ConnectScope::ProjectScoped => {
@@ -980,27 +1084,81 @@ pub fn preview_mcp_patch(
         }
     };
 
-    let is_yaml = cfg_path
-        .extension()
-        .and_then(|s| s.to_str())
-        .map(|s| s.eq_ignore_ascii_case("yml") || s.eq_ignore_ascii_case("yaml"))
-        .unwrap_or(false);
+    if agent == "dsh" {
+        let mut primary: Option<ConfigPatchPreview> = None;
+        let mut additional = Vec::new();
+        for target in paths.dsh_mcp_target_paths() {
+            let original_exists = target.exists();
+            let original = if original_exists {
+                fs::read_to_string(&target)?
+            } else {
+                String::new()
+            };
+            let proposed = patch_dsh_yaml(&original, binary_path, &args)?;
+            let diff = unified_config_diff(&target, &original, &proposed);
+            if primary.is_none() {
+                primary = Some(ConfigPatchPreview {
+                    agent: agent.to_string(),
+                    config_path: target.to_string_lossy().into_owned(),
+                    scope,
+                    project_dir: project_dir.map(str::to_string),
+                    unified_diff: diff,
+                    proposed_content: proposed,
+                    original_exists,
+                    additional_patches: Vec::new(),
+                });
+            } else {
+                additional.push(ConfigFilePatch {
+                    config_path: target.to_string_lossy().into_owned(),
+                    unified_diff: diff,
+                    proposed_content: proposed,
+                    original_exists,
+                });
+            }
+        }
+        let tui_package = paths.dsh_home().join("profiles/tui/package.json");
+        if !tui_package.exists() {
+            additional.push(ConfigFilePatch {
+                config_path: tui_package.to_string_lossy().into_owned(),
+                unified_diff: unified_config_diff(&tui_package, "", DSH_TUI_PROFILE_PACKAGE),
+                proposed_content: DSH_TUI_PROFILE_PACKAGE.to_string(),
+                original_exists: false,
+            });
+        }
+        let mut preview = primary.ok_or_else(|| {
+            MemoryError::Config("DSH profile target list unexpectedly empty".into())
+        })?;
+        if !additional.is_empty() {
+            let extra_diff = additional
+                .iter()
+                .map(|patch| patch.unified_diff.trim_end_matches('\n'))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !preview.unified_diff.is_empty() && !preview.unified_diff.ends_with('\n') {
+                preview.unified_diff.push('\n');
+            }
+            preview.unified_diff.push_str(&extra_diff);
+            preview.unified_diff.push('\n');
+            preview.additional_patches = additional;
+        }
+        return Ok(preview);
+    }
+
+    let cfg_path = paths.mcp_config_path(agent)?;
+    let original_exists = cfg_path.exists();
+    let original = if original_exists {
+        fs::read_to_string(&cfg_path)?
+    } else {
+        String::new()
+    };
 
     let proposed = match agent {
         "codex" => patch_codex_toml(&original, binary_path, &args),
         "opencode" => patch_opencode_json(&original, binary_path, &args)?,
-        "dsh" if is_yaml => patch_dsh_yaml(&original, binary_path, &args)?,
         _ => patch_mcp_servers_json(&original, binary_path, &args)?,
     };
 
-    let diff = TextDiff::from_lines(&original, &proposed)
-        .unified_diff()
-        .context_radius(3)
-        .header(
-            &format!("a/{}", cfg_path.display()),
-            &format!("b/{}", cfg_path.display()),
-        )
-        .to_string();
+    let diff = unified_config_diff(&cfg_path, &original, &proposed);
 
     Ok(ConfigPatchPreview {
         agent: agent.to_string(),
@@ -1010,7 +1168,19 @@ pub fn preview_mcp_patch(
         unified_diff: diff,
         proposed_content: proposed,
         original_exists,
+        additional_patches: Vec::new(),
     })
+}
+
+fn unified_config_diff(path: &Path, original: &str, proposed: &str) -> String {
+    TextDiff::from_lines(original, proposed)
+        .unified_diff()
+        .context_radius(3)
+        .header(
+            &format!("a/{}", path.display()),
+            &format!("b/{}", path.display()),
+        )
+        .to_string()
 }
 
 /// Apply a previewed config patch safely: backs up existing file first, then writes atomically.
@@ -1023,11 +1193,26 @@ pub fn apply_mcp_patch(
         .map(|p| p.to_string_lossy().into_owned());
     let bytes = preview.proposed_content.as_bytes();
     atomic_write(path, bytes)?;
+    let mut bytes_written = bytes.len();
+    let mut additional_paths = Vec::new();
+    for patch in &preview.additional_patches {
+        let patch_path = Path::new(&patch.config_path);
+        let _ = backup_file(
+            patch_path,
+            backups_dir,
+            &format!("mcp-{}", preview.agent),
+        )?;
+        let patch_bytes = patch.proposed_content.as_bytes();
+        atomic_write(patch_path, patch_bytes)?;
+        bytes_written += patch_bytes.len();
+        additional_paths.push(patch.config_path.clone());
+    }
     Ok(ConfigApplyResult {
         agent: preview.agent.clone(),
         config_path: preview.config_path.clone(),
         backup_path,
-        bytes_written: bytes.len(),
+        bytes_written,
+        additional_paths,
     })
 }
 
@@ -1305,7 +1490,8 @@ pub fn list_hooks(paths: &HomePaths) -> Vec<HookStatus> {
         .filter(|spec| spec.hook_supported)
         .map(|spec| {
             let p = paths.hook_config_path(spec.id).unwrap();
-            let installed = has_managed_hooks(&p);
+            let installed = has_managed_hooks(&p)
+                && (spec.id != "dsh" || paths.dsh_hooks_bridge_installed());
             HookStatus {
                 agent: spec.id.to_string(),
                 display_name: spec.display.to_string(),
@@ -1377,7 +1563,20 @@ pub fn set_hook_enabled_with_bin(
     enabled: bool,
     binary_path: &str,
 ) -> Result<HookStatus> {
-    set_hook_enabled_with_options(paths, backups_dir, agent, enabled, binary_path, false)
+    let include_prompt_recall = if enabled {
+        let cfg_path = paths.hook_config_path(agent)?;
+        cfg_path.exists() && has_managed_hook_event(&cfg_path, "UserPromptSubmit")
+    } else {
+        false
+    };
+    set_hook_enabled_with_options(
+        paths,
+        backups_dir,
+        agent,
+        enabled,
+        binary_path,
+        include_prompt_recall,
+    )
 }
 
 pub fn set_hook_enabled_with_options(
@@ -1515,6 +1714,9 @@ pub fn set_hook_enabled_with_options(
 
     if agent == "codex" {
         ensure_codex_hooks_feature_enabled(&paths.codex_home().join("config.toml"), backups_dir)?;
+    }
+    if agent == "dsh" {
+        sync_dsh_hooks_bridge(paths, backups_dir, &cfg_path, true)?;
     }
 
     Ok(HookStatus {
@@ -1655,21 +1857,26 @@ pub(crate) fn remove_all_hooks_inner(
     }
     let agent = spec.id;
     let cfg_path = paths.hook_config_path(agent)?;
+    let bridge_modified = if agent == "dsh" {
+        remove_dsh_hooks_bridge(paths, backups_dir)?
+    } else {
+        None
+    };
     if !cfg_path.exists() {
-        return Ok((None, None));
+        return Ok((bridge_modified, None));
     }
     let original = fs::read_to_string(&cfg_path)?;
     let clean = original.trim_start_matches('\u{feff}');
     let mut doc: Value = serde_json::from_str(clean)
         .map_err(|e| MemoryError::Config(format!("invalid json in {}: {e}", cfg_path.display())))?;
     let Some(root) = doc.as_object_mut() else {
-        return Ok((None, None));
+        return Ok((bridge_modified, None));
     };
     let removed = if agent == "antigravity" {
         root.remove(HOOK_MARKER).is_some()
     } else {
         let Some(hooks_obj) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
-            return Ok((None, None));
+            return Ok((bridge_modified, None));
         };
         let r = strip_managed_hooks_from_obj(hooks_obj);
         if r && hooks_obj.is_empty() {
@@ -1678,7 +1885,7 @@ pub(crate) fn remove_all_hooks_inner(
         r
     };
     if !removed {
-        return Ok((None, None));
+        return Ok((bridge_modified, None));
     }
     let backup = match backups_dir {
         Some(dir) => backup_file(&cfg_path, dir, &format!("hook-{agent}"))?,
@@ -2012,6 +2219,23 @@ fn inspect_mcp_config(cfg_path: &Path, agent: &str) -> (bool, Option<String>, Op
                 }
             }
             let found = has_start && has_end;
+            if !found {
+                if let Some(block) = dsh_find_matching_block(&raw, &dsh_block_is_legacy_mcp) {
+                    let project_scoped = block.contains("--project");
+                    let scope = Some(if project_scoped {
+                        "project_scoped".to_string()
+                    } else {
+                        "full_archive".to_string()
+                    });
+                    let command_bin = block.lines().find_map(|line| {
+                        line.trim()
+                            .strip_prefix("command:")
+                            .and_then(parse_toml_or_yaml_string)
+                            .filter(|s| !s.trim().is_empty())
+                    });
+                    return (true, scope, command_bin);
+                }
+            }
             let scope = found.then(|| {
                 if project_scoped {
                     "project_scoped".to_string()
@@ -2073,6 +2297,246 @@ fn remove_json_server_key(original: &str, container_key: &str) -> Result<(String
     Ok((format!("{}\n", serde_json::to_string_pretty(&doc)?), true))
 }
 
+fn line_indent(line: &str) -> usize {
+    line.chars().take_while(|c| *c == ' ').count()
+}
+
+fn is_dsh_marker_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed == DSH_YAML_START
+        || trimmed == DSH_YAML_END
+        || trimmed == DSH_HOOKS_YAML_START
+        || trimmed == DSH_HOOKS_YAML_END
+}
+
+fn dsh_block_is_legacy_mcp(block: &str) -> bool {
+    block.contains("@deepseek-ai/dsh-mcp-client")
+        && (block.contains("serverName: memory-recall")
+            || block.contains("serverName: \"memory-recall\"")
+            || block.contains("serverName: 'memory-recall'"))
+}
+
+fn dsh_block_is_legacy_hooks(block: &str) -> bool {
+    block.contains("@deepseek-ai/dsh-hooks-claude-code")
+        && block.contains("memory-recall-hooks.json")
+}
+
+fn dsh_collect_blocks(original: &str) -> Vec<String> {
+    let normalized = original.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.lines().collect();
+    let mut blocks = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if line_indent(lines[i]) != 0 || !lines[i].starts_with("- ") {
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < lines.len() {
+            if is_dsh_marker_line(lines[end]) {
+                break;
+            }
+            if line_indent(lines[end]) == 0 && lines[end].starts_with("- ") {
+                break;
+            }
+            end += 1;
+        }
+        let item = &lines[i..end];
+        if item[0].trim_start().starts_with("- insert:") {
+            let child_indent = item
+                .iter()
+                .skip(1)
+                .filter_map(|line| {
+                    let indent = line_indent(line);
+                    (indent > 0 && line[indent..].starts_with("- ")).then_some(indent)
+                })
+                .min();
+            if let Some(child_indent) = child_indent {
+                let mut k = 0;
+                while k < item.len()
+                    && !(line_indent(item[k]) == child_indent
+                        && item[k][child_indent..].starts_with("- "))
+                {
+                    k += 1;
+                }
+                while k < item.len() {
+                    if line_indent(item[k]) == child_indent
+                        && item[k][child_indent..].starts_with("- ")
+                    {
+                        let mut j = k + 1;
+                        while j < item.len()
+                            && !(line_indent(item[j]) == child_indent
+                                && item[j][child_indent..].starts_with("- "))
+                        {
+                            j += 1;
+                        }
+                        blocks.push(item[k..j].join("\n"));
+                        k = j;
+                    } else {
+                        k += 1;
+                    }
+                }
+            }
+        } else {
+            blocks.push(item.join("\n"));
+        }
+        i = end;
+    }
+    blocks
+}
+
+fn dsh_find_matching_block(original: &str, predicate: &dyn Fn(&str) -> bool) -> Option<String> {
+    dsh_collect_blocks(original)
+        .into_iter()
+        .find(|block| predicate(block))
+}
+
+fn remove_dsh_legacy_blocks(original: &str, predicate: &dyn Fn(&str) -> bool) -> String {
+    let normalized = original.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.lines().collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if line_indent(lines[i]) != 0 || !lines[i].starts_with("- ") {
+            out.push(lines[i].to_string());
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < lines.len() {
+            if is_dsh_marker_line(lines[end]) {
+                break;
+            }
+            if line_indent(lines[end]) == 0 && lines[end].starts_with("- ") {
+                break;
+            }
+            end += 1;
+        }
+        let item = &lines[i..end];
+        if item[0].trim_start().starts_with("- insert:") {
+            let child_indent = item
+                .iter()
+                .skip(1)
+                .filter_map(|line| {
+                    let indent = line_indent(line);
+                    (indent > 0 && line[indent..].starts_with("- ")).then_some(indent)
+                })
+                .min();
+            if let Some(child_indent) = child_indent {
+                let mut header = Vec::new();
+                let mut k = 0;
+                while k < item.len()
+                    && !(line_indent(item[k]) == child_indent
+                        && item[k][child_indent..].starts_with("- "))
+                {
+                    header.push(item[k]);
+                    k += 1;
+                }
+                let mut kept: Vec<&str> = Vec::new();
+                let mut any_child_kept = false;
+                while k < item.len() {
+                    if line_indent(item[k]) == child_indent
+                        && item[k][child_indent..].starts_with("- ")
+                    {
+                        let mut j = k + 1;
+                        while j < item.len()
+                            && !(line_indent(item[j]) == child_indent
+                                && item[j][child_indent..].starts_with("- "))
+                        {
+                            j += 1;
+                        }
+                        let block = item[k..j].join("\n");
+                        if !predicate(&block) {
+                            kept.extend_from_slice(&item[k..j]);
+                            any_child_kept = true;
+                        }
+                        k = j;
+                    } else {
+                        kept.push(item[k]);
+                        k += 1;
+                    }
+                }
+                if any_child_kept {
+                    out.extend(header.into_iter().map(str::to_string));
+                    out.extend(kept.into_iter().map(str::to_string));
+                }
+            } else {
+                out.extend(item.iter().map(|line| (*line).to_string()));
+            }
+        } else {
+            let block = item.join("\n");
+            if !predicate(&block) {
+                out.extend(item.iter().map(|line| (*line).to_string()));
+            }
+        }
+        i = end;
+    }
+    let mut result = out.join("\n");
+    if original.ends_with('\n') || original.is_empty() {
+        result.push('\n');
+    }
+    result
+}
+
+fn finalize_dsh_yaml(content: &str) -> String {
+    let has_entry = content.lines().any(|line| {
+        let trimmed = line.trim();
+        !trimmed.is_empty() && !trimmed.starts_with('#') && trimmed != "[]"
+    });
+    if !has_entry {
+        "[]\n".to_string()
+    } else {
+        format!("{}\n", content.trim_end())
+    }
+}
+
+fn remove_dsh_marked_block(
+    original: &str,
+    start_marker: &str,
+    end_marker: &str,
+) -> Result<(String, bool)> {
+    let mut kept = Vec::new();
+    let mut inside = false;
+    let mut removed = false;
+    let normalized = original.replace("\r\n", "\n");
+    for line in normalized.lines() {
+        let trim = line.trim();
+        if trim == start_marker {
+            if inside {
+                return Err(MemoryError::Config(format!(
+                    "DSH YAML contains nested marker {start_marker}"
+                )));
+            }
+            inside = true;
+            removed = true;
+            continue;
+        }
+        if trim == end_marker {
+            if !inside {
+                return Err(MemoryError::Config(format!(
+                    "DSH YAML contains unmatched marker {end_marker}"
+                )));
+            }
+            inside = false;
+            removed = true;
+            continue;
+        }
+        if inside {
+            continue;
+        }
+        kept.push(line);
+    }
+    if inside {
+        return Err(MemoryError::Config(format!(
+            "DSH YAML is missing marker {end_marker}"
+        )));
+    }
+    if !removed {
+        return Ok((original.to_string(), false));
+    }
+    Ok((kept.join("\n"), true))
+}
+
 fn patch_dsh_yaml(original: &str, binary_path: &str, args: &[String]) -> Result<String> {
     let (stripped, _) = remove_dsh_yaml_block(original)?;
     let cmd_json = serde_json::to_string(binary_path).unwrap_or_else(|_| format!("\"{binary_path}\""));
@@ -2102,55 +2566,118 @@ fn patch_dsh_yaml(original: &str, binary_path: &str, args: &[String]) -> Result<
 }
 
 fn remove_dsh_yaml_block(original: &str) -> Result<(String, bool)> {
-    let mut kept = Vec::new();
-    let mut inside = false;
-    let mut removed = false;
-    let mut has_entry = false;
     let normalized = original.replace("\r\n", "\n");
-    for line in normalized.lines() {
-        let trim = line.trim();
-        if trim == DSH_YAML_START {
-            if inside {
-                return Err(MemoryError::Config(
-                    "DSH YAML contains nested memory-recall start marker".into(),
-                ));
-            }
-            inside = true;
-            removed = true;
-            continue;
-        }
-        if trim == DSH_YAML_END {
-            if !inside {
-                return Err(MemoryError::Config(
-                    "DSH YAML contains unmatched memory-recall end marker".into(),
-                ));
-            }
-            inside = false;
-            removed = true;
-            continue;
-        }
-        if inside {
-            continue;
-        }
-        if !trim.is_empty() && !trim.starts_with('#') {
-            has_entry = true;
-        }
-        kept.push(line);
-    }
-    if inside {
-        return Err(MemoryError::Config(
-            "DSH YAML is missing memory-recall end marker".into(),
-        ));
-    }
-    if !removed {
+    let (after_marker, marker_removed) =
+        remove_dsh_marked_block(&normalized, DSH_YAML_START, DSH_YAML_END)?;
+    let after_marker = if marker_removed {
+        after_marker
+    } else {
+        normalized
+    };
+    let after_legacy = remove_dsh_legacy_blocks(&after_marker, &dsh_block_is_legacy_mcp);
+    let legacy_removed = after_legacy != after_marker;
+    if !marker_removed && !legacy_removed {
         return Ok((original.to_string(), false));
     }
-    let content = kept.join("\n").trim_end().to_string();
-    if content.is_empty() || !has_entry {
-        Ok(("[]\n".to_string(), true))
+    Ok((finalize_dsh_yaml(&after_legacy), true))
+}
+
+fn patch_dsh_hooks_yaml(original: &str, hooks_config_path: &Path) -> Result<String> {
+    let (stripped, _) = remove_dsh_hooks_yaml_block(original)?;
+    let cfg_json = serde_json::to_string(&hooks_config_path.to_string_lossy())
+        .unwrap_or_else(|_| format!("\"{}\"", hooks_config_path.display()));
+    let block = [
+        DSH_HOOKS_YAML_START.to_string(),
+        "- insert:".to_string(),
+        format!("    - id: {DSH_HOOKS_BRIDGE_PLUGIN_ID}"),
+        "      name: \"@deepseek-ai/dsh-hooks-claude-code\"".to_string(),
+        "      config:".to_string(),
+        format!("        configPath: {cfg_json}"),
+        DSH_HOOKS_YAML_END.to_string(),
+    ];
+    let trimmed = stripped.trim();
+    if trimmed.is_empty() || trimmed == "[]" {
+        Ok(format!("{}\n", block.join("\n")))
     } else {
-        Ok((format!("{content}\n"), true))
+        Ok(format!("{}\n\n{}\n", stripped.trim_end(), block.join("\n")))
     }
+}
+
+fn remove_dsh_hooks_yaml_block(original: &str) -> Result<(String, bool)> {
+    let normalized = original.replace("\r\n", "\n");
+    let (after_marker, marker_removed) = remove_dsh_marked_block(
+        &normalized,
+        DSH_HOOKS_YAML_START,
+        DSH_HOOKS_YAML_END,
+    )?;
+    let after_marker = if marker_removed {
+        after_marker
+    } else {
+        normalized
+    };
+    let after_legacy = remove_dsh_legacy_blocks(&after_marker, &dsh_block_is_legacy_hooks);
+    let legacy_removed = after_legacy != after_marker;
+    if !marker_removed && !legacy_removed {
+        return Ok((original.to_string(), false));
+    }
+    Ok((finalize_dsh_yaml(&after_legacy), true))
+}
+
+fn dsh_yaml_has_hooks_bridge(raw: &str) -> bool {
+    let has_markers = raw.contains(DSH_HOOKS_YAML_START) && raw.contains(DSH_HOOKS_YAML_END);
+    has_markers || dsh_find_matching_block(raw, &dsh_block_is_legacy_hooks).is_some()
+}
+
+fn sync_dsh_hooks_bridge(
+    paths: &HomePaths,
+    backups_dir: &Path,
+    hooks_config_path: &Path,
+    enabled: bool,
+) -> Result<()> {
+    if !enabled {
+        let _ = remove_dsh_hooks_bridge(paths, Some(backups_dir))?;
+        return Ok(());
+    }
+    let tui_package = paths.dsh_home().join("profiles/tui/package.json");
+    if !tui_package.exists() {
+        atomic_write(&tui_package, DSH_TUI_PROFILE_PACKAGE.as_bytes())?;
+    }
+    for target in paths.dsh_mcp_target_paths() {
+        let original = if target.exists() {
+            fs::read_to_string(&target)?
+        } else {
+            String::new()
+        };
+        let proposed = patch_dsh_hooks_yaml(&original, hooks_config_path)?;
+        if proposed == original {
+            continue;
+        }
+        let _ = backup_file(&target, backups_dir, "dsh-hooks")?;
+        atomic_write(&target, proposed.as_bytes())?;
+    }
+    Ok(())
+}
+
+fn remove_dsh_hooks_bridge(
+    paths: &HomePaths,
+    backups_dir: Option<&Path>,
+) -> Result<Option<PathBuf>> {
+    let mut first_modified = None;
+    for target in paths.dsh_existing_profile_patch_paths() {
+        let original = fs::read_to_string(&target)?;
+        let (updated, removed) = remove_dsh_hooks_yaml_block(&original)?;
+        if !removed {
+            continue;
+        }
+        if let Some(dir) = backups_dir {
+            let _ = backup_file(&target, dir, "dsh-hooks")?;
+        }
+        atomic_write(&target, updated.as_bytes())?;
+        if first_modified.is_none() {
+            first_modified = Some(target);
+        }
+    }
+    Ok(first_modified)
 }
 
 fn is_codex_memory_recall_header(trimmed: &str) -> bool {

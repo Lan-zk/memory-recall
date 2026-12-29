@@ -2,7 +2,7 @@ use std::fs;
 
 use memory_core::{
     apply_mcp_patch, detect_agents, execute_uninstall, inspect_uninstall_plan, install_skill,
-    migrate_session_native, preview_mcp_patch, set_hook_enabled_with_bin, sync_source,
+    list_hooks, migrate_session_native, preview_mcp_patch, set_hook_enabled_with_bin, sync_source,
     target_migration_support, AdapterRoots, AppConfig, ConnectScope, HomePaths, MemoryDb,
     MemoryHome, MigrationRequest, MigrationSupport, NewEvent, SearchQuery, SourceKind, TargetRoots,
     UninstallOptions,
@@ -48,6 +48,200 @@ fn seed_session(db: &MemoryDb) {
 }
 
 #[test]
+fn dsh_desktop_and_tui_profiles_install_mcp_hooks_and_replace_legacy_entries() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let mem_home = MemoryHome::from_path(root.join("mem-home"));
+    mem_home.ensure_dirs().unwrap();
+    let paths = HomePaths::from_root(root);
+    let bin = root.join("bin/mrecall.exe");
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    fs::write(&bin, b"stub").unwrap();
+    let bin_str = bin.to_string_lossy().replace('\\', "/");
+
+    let desktop_dir = root.join(".dsh/profiles/desktop");
+    fs::create_dir_all(&desktop_dir).unwrap();
+    fs::write(
+        desktop_dir.join("package.json"),
+        json!({
+            "name": "dsh-profile-desktop",
+            "private": true,
+            "dependencies": {},
+            "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base"] } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        desktop_dir.join("cordis.patch.yml"),
+        concat!(
+            "- insert:\n",
+            "    - id: other-plugin\n",
+            "      name: \"other\"\n",
+            "      config:\n",
+            "        keep: true\n",
+            "    - id: memory-recall-mcp\n",
+            "      name: \"@deepseek-ai/dsh-mcp-client\"\n",
+            "      config:\n",
+            "        serverName: memory-recall\n",
+            "        transport: stdio\n",
+            "        command: \"C:/old/mrecall.exe\"\n",
+            "        args:\n",
+            "          - \"mcp\"\n",
+            "- id: hooks-claude-code\n",
+            "  name: \"@deepseek-ai/dsh-hooks-claude-code\"\n",
+            "  config:\n",
+            "    configPath: \"C:/old/memory-recall-hooks.json\"\n",
+        ),
+    )
+    .unwrap();
+
+    let initial = detect_agents(&paths);
+    let dsh_initial = initial.iter().find(|a| a.agent == "dsh").unwrap();
+    assert!(!dsh_initial.mcp_configured);
+    assert!(!dsh_initial.hook_enabled);
+
+    let preview =
+        preview_mcp_patch(&paths, "dsh", ConnectScope::FullArchive, None, &bin_str).unwrap();
+    assert_eq!(
+        preview.config_path.replace('\\', "/"),
+        desktop_dir
+            .join("cordis.patch.yml")
+            .to_string_lossy()
+            .replace('\\', "/")
+    );
+    assert!(preview.additional_patches.iter().any(|p| {
+        p.config_path
+            .replace('\\', "/")
+            .ends_with("profiles/tui/package.json")
+    }));
+    apply_mcp_patch(&mem_home.backups_dir(), &preview).unwrap();
+
+    let after_mcp = detect_agents(&paths);
+    let dsh_after_mcp = after_mcp.iter().find(|a| a.agent == "dsh").unwrap();
+    assert!(dsh_after_mcp.mcp_configured);
+    assert!(!dsh_after_mcp.hook_enabled);
+
+    let desktop_patch = desktop_dir.join("cordis.patch.yml");
+    let tui_patch = root.join(".dsh/profiles/tui/cordis.patch.yml");
+    let desktop_after = fs::read_to_string(&desktop_patch).unwrap();
+    assert!(desktop_after.contains("other-plugin"));
+    assert!(desktop_after.contains("keep: true"));
+    assert!(!desktop_after.contains("id: memory-recall-mcp"));
+    assert!(desktop_after.contains("# >>> memory-recall-mcp-start >>>"));
+    // MCP patch leaves the legacy hook row for the hook toggle to replace.
+    assert!(desktop_after.contains("@deepseek-ai/dsh-hooks-claude-code"));
+    assert!(root.join(".dsh/profiles/tui/package.json").exists());
+    assert!(fs::read_to_string(&tui_patch)
+        .unwrap()
+        .contains("# >>> memory-recall-mcp-start >>>"));
+
+    let hooks_path = root.join(".dsh/memory-recall-hooks.json");
+    fs::create_dir_all(hooks_path.parent().unwrap()).unwrap();
+    fs::write(
+        &hooks_path,
+        json!({
+            "hooks": {
+                "SessionStart": [{
+                    "matcher": "",
+                    "hooks": [{
+                        "type": "command",
+                        "command": "mrecall hook session-start --agent dsh",
+                        "_managed_by": "memory-recall"
+                    }]
+                }],
+                "UserPromptSubmit": [{
+                    "matcher": "",
+                    "hooks": [{
+                        "type": "command",
+                        "command": "mrecall hook user-prompt-submit --agent dsh",
+                        "_managed_by": "memory-recall"
+                    }]
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let status = set_hook_enabled_with_bin(
+        &paths,
+        &mem_home.backups_dir(),
+        "dsh",
+        true,
+        &bin_str,
+    )
+    .unwrap();
+    assert!(status.enabled);
+    let hooks_json = fs::read_to_string(&hooks_path).unwrap();
+    assert!(hooks_json.contains("SessionStart"));
+    assert!(hooks_json.contains("UserPromptSubmit"));
+    assert!(hooks_json.contains("--agent dsh"));
+
+    for patch_path in [&desktop_patch, &tui_patch] {
+        let raw = fs::read_to_string(patch_path).unwrap();
+        assert!(raw.contains("# >>> memory-recall-hooks-start >>>"));
+        assert!(raw.contains("@deepseek-ai/dsh-hooks-claude-code"));
+        assert!(raw.contains("memory-recall-hooks.json"));
+        assert!(!raw.contains("id: hooks-claude-code"));
+    }
+    let desktop_hooks = fs::read_to_string(&desktop_patch).unwrap();
+    assert!(desktop_hooks.contains("other-plugin"));
+    assert!(desktop_hooks.contains("keep: true"));
+    assert!(!desktop_hooks.contains("id: memory-recall-mcp"));
+    assert!(!desktop_hooks.contains("C:/old/memory-recall-hooks.json"));
+
+    let detected = detect_agents(&paths);
+    let dsh = detected.iter().find(|a| a.agent == "dsh").unwrap();
+    assert!(dsh.mcp_configured);
+    assert!(dsh.hook_enabled);
+    assert!(dsh.prompt_recall_enabled);
+    assert!(dsh.hook_binary_valid);
+    assert_eq!(dsh.hook_binary_path.as_deref(), Some(bin_str.as_str()));
+    let hooks = list_hooks(&paths);
+    let dsh_hook = hooks.iter().find(|h| h.agent == "dsh").unwrap();
+    assert!(dsh_hook.installed && dsh_hook.enabled);
+    let plan = inspect_uninstall_plan(&mem_home, &paths).unwrap();
+    let dsh_item = plan.agents.iter().find(|a| a.agent == "dsh").unwrap();
+    assert!(dsh_item.hook_config_path.is_some());
+
+    set_hook_enabled_with_bin(
+        &paths,
+        &mem_home.backups_dir(),
+        "dsh",
+        false,
+        &bin_str,
+    )
+    .unwrap();
+    assert!(!fs::read_to_string(&desktop_patch)
+        .unwrap()
+        .contains("memory-recall-hooks-start"));
+    assert!(!fs::read_to_string(&tui_patch)
+        .unwrap()
+        .contains("memory-recall-hooks-start"));
+
+    let report = execute_uninstall(
+        &mem_home,
+        &paths,
+        &UninstallOptions {
+            remove_agent_integrations: true,
+            remove_cli_links: false,
+            disable_watch: false,
+            purge_data_dir: false,
+        },
+    )
+    .unwrap();
+    assert!(report.warnings.is_empty(), "warnings: {:?}", report.warnings);
+    let desktop_final = fs::read_to_string(&desktop_patch).unwrap();
+    assert!(desktop_final.contains("other-plugin"));
+    assert!(desktop_final.contains("keep: true"));
+    assert!(!desktop_final.contains("memory-recall-mcp-start"));
+    assert!(!fs::read_to_string(&tui_patch)
+        .unwrap()
+        .contains("memory-recall-mcp-start"));
+}
+
+#[test]
 fn connect_and_uninstall_roundtrip_new_agents_dsh_yaml_and_trae_hooks() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
@@ -62,8 +256,9 @@ fn connect_and_uninstall_roundtrip_new_agents_dsh_yaml_and_trae_hooks() {
     for dir in [".cursor", ".gemini", ".workbuddy", ".dsh", ".trae-cn", ".pi", ".hermes"] {
         fs::create_dir_all(root.join(dir)).unwrap();
     }
+    fs::create_dir_all(root.join(".dsh/profiles/tui")).unwrap();
     fs::write(
-        root.join(".dsh/cordis.patch.yml"),
+        root.join(".dsh/profiles/tui/cordis.patch.yml"),
         "- insert:\n    - id: other-plugin\n      name: \"other\"\n",
     )
     .unwrap();
@@ -90,9 +285,10 @@ fn connect_and_uninstall_roundtrip_new_agents_dsh_yaml_and_trae_hooks() {
         apply_mcp_patch(&mem_home.backups_dir(), &preview).unwrap();
         install_skill(&paths, &skill_src, agent, &mem_home.backups_dir()).unwrap();
     }
-    let dsh_after = fs::read_to_string(root.join(".dsh/cordis.patch.yml")).unwrap();
+    let dsh_after = fs::read_to_string(root.join(".dsh/profiles/tui/cordis.patch.yml")).unwrap();
     assert!(dsh_after.contains("other-plugin"));
     assert!(dsh_after.contains("# >>> memory-recall-mcp-start >>>"));
+    assert!(root.join(".dsh/profiles/tui/package.json").exists());
 
     // Trae CN capture hooks
     let hs = set_hook_enabled_with_bin(
@@ -155,7 +351,7 @@ fn connect_and_uninstall_roundtrip_new_agents_dsh_yaml_and_trae_hooks() {
     .unwrap();
     assert!(report.warnings.is_empty());
 
-    let dsh_cleaned = fs::read_to_string(root.join(".dsh/cordis.patch.yml")).unwrap();
+    let dsh_cleaned = fs::read_to_string(root.join(".dsh/profiles/tui/cordis.patch.yml")).unwrap();
     assert!(dsh_cleaned.contains("other-plugin"));
     assert!(!dsh_cleaned.contains("memory-recall-mcp-start"));
 

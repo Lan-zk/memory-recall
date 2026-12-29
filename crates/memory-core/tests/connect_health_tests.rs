@@ -212,8 +212,8 @@ fn detects_dead_mcp_and_hook_binaries_across_json_toml_yaml_and_quoted_spaces() 
     )
     .unwrap();
 
-    // DSH YAML MCP (missing inside managed markers).
-    let dsh_cfg = tmp.path().join(".dsh/cordis.patch.yml");
+    // DSH YAML MCP in the tui profile (desktop profile is absent).
+    let dsh_cfg = tmp.path().join(".dsh/profiles/tui/cordis.patch.yml");
     fs::create_dir_all(dsh_cfg.parent().unwrap()).unwrap();
     fs::write(
         &dsh_cfg,

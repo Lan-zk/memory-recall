@@ -618,7 +618,7 @@ pub fn build_cli() -> Command {
                     Arg::new("agent")
                         .long("agent")
                         .default_value("all")
-                        .help("Agent name (claude, codex, antigravity, zcode, or all)"),
+                        .help("Agent name (claude, codex, antigravity, dsh, zcode, or all)"),
                 )
                 .arg(
                     Arg::new("with-prompt-recall")

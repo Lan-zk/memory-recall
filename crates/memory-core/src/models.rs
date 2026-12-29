@@ -644,6 +644,16 @@ pub struct ConfigPatchPreview {
     pub unified_diff: String,
     pub proposed_content: String,
     pub original_exists: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_patches: Vec<ConfigFilePatch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigFilePatch {
+    pub config_path: String,
+    pub unified_diff: String,
+    pub proposed_content: String,
+    pub original_exists: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -652,6 +662,8 @@ pub struct ConfigApplyResult {
     pub config_path: String,
     pub backup_path: Option<String>,
     pub bytes_written: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

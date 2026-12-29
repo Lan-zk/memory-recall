@@ -89,7 +89,10 @@ pub fn inspect_uninstall_plan(home: &MemoryHome, paths: &HomePaths) -> Result<Un
 
         let hook_config_path = if spec.hook_supported {
             let hook_cfg = paths.hook_config_path(spec.id)?;
-            if hook_cfg.exists() && has_managed_hooks(&hook_cfg) {
+            let has_json_hooks = hook_cfg.exists() && has_managed_hooks(&hook_cfg);
+            let has_dsh_bridge =
+                spec.id == "dsh" && paths.dsh_any_hooks_bridge_installed();
+            if has_json_hooks || has_dsh_bridge {
                 Some(hook_cfg.to_string_lossy().into_owned())
             } else {
                 None

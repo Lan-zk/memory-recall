@@ -147,7 +147,7 @@ mrecall --project . overview --include-subagents --limit 20 --json
   mrecall connect diff --agent claude --scope project --project-dir .
   mrecall connect test-mcp
   ```
-- **Hooks 安装**（支持 `claude`、`codex`、`antigravity`、`zcode`；默认仅安装 `SessionStart`，如需每次提问/调用前自动做项目级关键词召回，显式加 `--with-prompt-recall`；Claude/Codex/ZCode 输出 `hookSpecificOutput.additionalContext`，Antigravity 写入 `~/.gemini/config/hooks.json` 的独立 `memory-recall` 顶层节点并输出严格 protojson `injectSteps`（`PreInvocation` 仅在 `invocationNum == 0` 触发）；`trae_cn` 安装 `UserPromptSubmit`/`Stop` 安全采集 Hook）：
+- **Hooks 安装**（支持 `claude`、`codex`、`antigravity`、`dsh`、`zcode`；默认仅安装 `SessionStart`，如需每次提问/调用前自动做项目级关键词召回，显式加 `--with-prompt-recall`；Claude/Codex/ZCode 输出 `hookSpecificOutput.additionalContext`，Antigravity 写入 `~/.gemini/config/hooks.json` 的独立 `memory-recall` 顶层节点并输出严格 protojson `injectSteps`（`PreInvocation` 仅在 `invocationNum == 0` 触发）；DSH 写入 `~/.dsh/memory-recall-hooks.json`，并通过官方 `dsh-hooks-claude-code` 插件桥接到 desktop 与 tui profile；`trae_cn` 安装 `UserPromptSubmit`/`Stop` 安全采集 Hook）：
   ```bash
   mrecall install-hooks --agent claude
   mrecall install-hooks --agent antigravity
