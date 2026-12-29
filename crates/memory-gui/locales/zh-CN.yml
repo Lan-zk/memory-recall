@@ -312,14 +312,9 @@ overview:
 
 route:
   title: "实时记忆流转"
-  write_tier: "写入 %{tier}"
-  hit_tier: "%{tier} 命中"
-  miss_tier: "%{tier} 未命中"
-  idle_summary: "L0 %{l0} 简报 · L1 %{l1} 索引 · L2 %{l2} 会话待命"
-  last_event_summary: "上次 %{time} · %{detail}"
   badge_replay: "回放 %{hour}"
   badge_live: "实时监听"
-  badge_standby: "待命监听"
+  badge_standby: "空闲"
   back_live: "回到实时"
   open_cache: "打开记忆缓存"
   view_session: "查看会话"

@@ -312,14 +312,9 @@ overview:
 
 route:
   title: "Live Memory Flow"
-  write_tier: "Write %{tier}"
-  hit_tier: "%{tier} hit"
-  miss_tier: "%{tier} miss"
-  idle_summary: "L0 %{l0} briefs · L1 %{l1} index · L2 %{l2} sessions ready"
-  last_event_summary: "Last %{time} · %{detail}"
   badge_replay: "Replay %{hour}"
   badge_live: "Live"
-  badge_standby: "Standby"
+  badge_standby: "Idle"
   back_live: "Back to Live"
   open_cache: "Open Cache"
   view_session: "View Session"

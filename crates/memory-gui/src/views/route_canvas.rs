@@ -66,6 +66,33 @@ fn is_event_live(event_epoch: i64, now_epoch: i64) -> bool {
     now_epoch.saturating_sub(event_epoch) <= LIVE_SIGNAL_WINDOW_SECS
 }
 
+/// Latest cache event per agent inside the live window, newest agent first.
+/// Replay passes a single event; live mode surfaces every concurrently active agent.
+fn live_signal_events<'a>(
+    events: &[&'a CacheEventRecord],
+    now_epoch: i64,
+) -> Vec<&'a CacheEventRecord> {
+    let mut seen: Vec<String> = Vec::new();
+    let mut out: Vec<&'a CacheEventRecord> = Vec::new();
+    for &ev in events {
+        if !is_event_live(ev.created_epoch, now_epoch) {
+            continue;
+        }
+        let norm = normalize_agent_id(&ev.agent);
+        let key = if norm.is_empty() {
+            ev.agent.trim().to_ascii_lowercase()
+        } else {
+            norm.to_string()
+        };
+        if seen.iter().any(|k| *k == key) {
+            continue;
+        }
+        seen.push(key);
+        out.push(ev);
+    }
+    out
+}
+
 const TOP_AGENTS: [&str; 5] = ["claude", "codex", "antigravity", "opencode", "dsh"];
 const ALL_ROUTE_AGENTS: [&str; 16] = [
     "claude",
@@ -204,7 +231,10 @@ struct FlowModel {
     l2_events: i64,
     l2_slices: Vec<L2SourceSlice>,
     active_project: String,
+    /// Newest live signal; drives single-readout consumers (burst driver, edge pills).
     signal: Option<ActiveSignal>,
+    /// Every concurrently live signal (one per active agent; a single entry in replay).
+    signals: Vec<ActiveSignal>,
     inspect: Option<RouteCanvasTarget>,
     hovered: Option<RouteCanvasTarget>,
     pinned: Option<RouteCanvasTarget>,
@@ -398,26 +428,6 @@ fn l2_write_bar_wave(bar_idx: usize, target_bar: usize, q: f32, env: f32) -> f32
     wave * spatial * env
 }
 
-fn format_event_summary(ev: &CacheEventRecord) -> String {
-    let ctx_part = if !ev.session_title.is_empty() {
-        format!(" · {}", truncate_chars(&ev.session_title, 18))
-    } else if !ev.project.is_empty() {
-        format!(" · {}", truncate_chars(&ev.project, 16))
-    } else {
-        String::new()
-    };
-    let is_write = ev.operation == "write" || ev.operation == "sync";
-    let arrow = if is_write { "→" } else { "←" };
-    let tier_part = if is_write {
-        t!("route.write_tier", tier = cache_tier_label(&ev.tier)).into_owned()
-    } else if ev.hit {
-        t!("route.hit_tier", tier = cache_tier_label(&ev.tier)).into_owned()
-    } else {
-        t!("route.miss_tier", tier = cache_tier_label(&ev.tier)).into_owned()
-    };
-    format!("{}{ctx_part} {arrow} {tier_part}", agent_short_name(&ev.agent))
-}
-
 pub fn render_route_canvas(
     app: &MemoryRecallApp,
     compact: bool,
@@ -457,29 +467,16 @@ pub fn render_route_canvas(
         latest_ev.filter(|e| is_event_live(e.created_epoch, now_epoch))
     };
 
-    let model = build_flow_model(app, compact, active_l0_all, active_l1_all, active_ev);
+    let live_events: Vec<&CacheEventRecord> = if is_replay {
+        active_ev.into_iter().collect()
+    } else {
+        live_signal_events(&filtered_events, now_epoch)
+    };
+
+    let model = build_flow_model(app, compact, active_l0_all, active_l1_all, &live_events);
     let animate_live = app.route_replay_enabled && !app.is_demo_mode;
     let canvas_h = if compact { CANVAS_H_COMPACT } else { CANVAS_H };
     let layout = StageLayout::new(compact);
-
-    let active_summary = match active_ev {
-        Some(ev) => format_event_summary(ev),
-        None => match latest_ev {
-            Some(last) => t!(
-                "route.last_event_summary",
-                time = short_hhmm(&last.created_at),
-                detail = format_event_summary(last)
-            )
-            .into_owned(),
-            None => t!(
-                "route.idle_summary",
-                l0 = model.l0_count,
-                l1 = model.l1_total,
-                l2 = format_int_commas(model.l2_sessions)
-            )
-            .into_owned(),
-        },
-    };
 
     let status_badge = if let Some((_, b)) = scrub_bucket {
         pill(
@@ -516,17 +513,7 @@ pub fn render_route_canvas(
                         .flex_shrink_0()
                         .child(t!("route.title").into_owned()),
                 )
-                .child(status_badge)
-                .when(!compact, |el| {
-                    el.child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(FONT_CAPTION))
-                            .text_color(rgb(pal().ink_muted))
-                            .child(active_summary.clone()),
-                    )
-                }),
+                .child(status_badge),
         )
         .child(
             h_flex()
@@ -860,7 +847,7 @@ pub fn render_route_canvas(
         .child(edge_pills)
         .when_some(tooltip_overlay, |el, tt| el.child(tt));
 
-    let inspector_dock = render_stage_inspector_dock(&model, active_summary, compact, cx);
+    let inspector_dock = render_stage_inspector_dock(&model, compact, cx);
     let scrubber = render_24h_scrubber(hourly, scrub_bucket, cx);
     let ticker = render_recent_ticker(&filtered_events, active_ev, scrub_bucket, cx);
 
@@ -1563,7 +1550,7 @@ fn render_edge_tier_pills(
         ..Hsla::from(rgb(p.bg_card))
     };
 
-    let active_tier = model.signal.as_ref().map(|s| s.tier_idx);
+    let tier_live = |tier: usize| model.signals.iter().any(|s| s.tier_idx == tier);
     let hover_l0 = matches!(model.inspect, Some(RouteCanvasTarget::Hub));
     let hover_l1 = matches!(model.inspect, Some(RouteCanvasTarget::Orb(_)));
     let hover_l2 = matches!(model.inspect, Some(RouteCanvasTarget::L2Band));
@@ -1731,7 +1718,7 @@ fn render_edge_tier_pills(
                     l0_label,
                     p.indigo,
                     p.indigo_wash,
-                    active_tier == Some(0) || hover_l0,
+                    tier_live(0) || hover_l0,
                     CacheDrillLevel::L0,
                     RouteCanvasTarget::Hub,
                     cx,
@@ -1747,7 +1734,7 @@ fn render_edge_tier_pills(
                     t!("route.l1_pill").into_owned(),
                     p.teal,
                     p.teal_soft,
-                    active_tier == Some(1) || hover_l1,
+                    tier_live(1) || hover_l1,
                     CacheDrillLevel::L1,
                     RouteCanvasTarget::Orb(l1_hover_orb),
                     cx,
@@ -1763,7 +1750,7 @@ fn render_edge_tier_pills(
                     t!("route.l2_pill").into_owned(),
                     p.ochre,
                     p.ochre_soft,
-                    active_tier == Some(2) || hover_l2,
+                    tier_live(2) || hover_l2,
                     CacheDrillLevel::L2,
                     RouteCanvasTarget::L2Band,
                     cx,
@@ -1820,7 +1807,7 @@ fn render_edge_tier_pills(
                 .child(make_right_pill(
                     p.teal,
                     l1_right_text,
-                    Hsla::from(rgb(if active_tier == Some(1) || hover_l1 {
+                    Hsla::from(rgb(if tier_live(1) || hover_l1 {
                         p.teal_border
                     } else {
                         p.border_soft
@@ -1836,7 +1823,7 @@ fn render_edge_tier_pills(
                 .child(make_right_pill(
                     p.ochre,
                     l2_right_text,
-                    Hsla::from(rgb(if active_tier == Some(2) || hover_l2 {
+                    Hsla::from(rgb(if tier_live(2) || hover_l2 {
                         p.ochre_border
                     } else {
                         p.border_soft
@@ -1852,7 +1839,6 @@ fn render_edge_tier_pills(
 
 fn render_stage_inspector_dock(
     model: &FlowModel,
-    active_summary: String,
     compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
@@ -2078,20 +2064,11 @@ fn render_stage_inspector_dock(
             ));
         }
         None => {
-            left = left
-                .child(status_dot(if model.signal.is_some() {
-                    p.ok_dot
-                } else {
-                    p.dot_idle
-                }))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(FONT_CAPTION))
-                        .text_color(rgb(p.ink_2))
-                        .child(active_summary),
-                );
+            left = left.child(status_dot(if !model.signals.is_empty() {
+                p.ok_dot
+            } else {
+                p.dot_idle
+            }));
             right = right.child(
                 div()
                     .font_family(MONO_FONT)
@@ -2148,7 +2125,7 @@ fn agent_idx_from_str(agent: &str, selected: &[&'static str]) -> Option<usize> {
 
 fn select_top_agents(
     app: &MemoryRecallApp,
-    active_external_agent: Option<&'static str>,
+    active_external_agents: &[&'static str],
 ) -> Vec<&'static str> {
     let orca_bot_sessions: i64 = app
         .snapshot
@@ -2202,21 +2179,40 @@ fn select_top_agents(
             .then_with(|| b.4.cmp(&a.4))
             .then_with(|| a.5.cmp(&b.5))
     });
-    let mut picked: Vec<&'static str> = ranked.into_iter().take(5).map(|x| x.0).collect();
-    if picked.len() < 5 {
-        for &fb in &TOP_AGENTS {
-            if !picked.contains(&fb) && picked.len() < 5 {
-                picked.push(fb);
-            }
+    let rank_order: Vec<&'static str> = ranked.iter().map(|x| x.0).collect();
+    // Active agents claim orbit seats first (most recent first), then fill by 7d activity.
+    let mut picked: Vec<&'static str> = Vec::with_capacity(5);
+    for &id in active_external_agents {
+        if picked.len() >= 5 {
+            break;
         }
-    }
-    if let Some(id) = active_external_agent {
         if !picked.contains(&id) {
-            if let Some(last) = picked.last_mut() {
-                *last = id;
-            }
+            picked.push(id);
         }
     }
+    for &id in &rank_order {
+        if picked.len() >= 5 {
+            break;
+        }
+        if !picked.contains(&id) {
+            picked.push(id);
+        }
+    }
+    for &fb in &TOP_AGENTS {
+        if picked.len() >= 5 {
+            break;
+        }
+        if !picked.contains(&fb) {
+            picked.push(fb);
+        }
+    }
+    // Restore the stable 7d ranking order so orbit slots do not jump between frames.
+    picked.sort_by_key(|id| {
+        rank_order
+            .iter()
+            .position(|r| r == id)
+            .unwrap_or(usize::MAX)
+    });
     picked
 }
 
@@ -2620,24 +2616,91 @@ fn build_l1_orbs(
     (orbs, top_kinds)
 }
 
+fn build_active_signal(
+    ev: &CacheEventRecord,
+    agents: &[AgentNode],
+    l1_orbs: &[L1Orb],
+    dark: bool,
+) -> ActiveSignal {
+    let p = pal();
+    let norm_ag = normalize_agent_id(&ev.agent);
+    let agent_idx = agents.iter().position(|a| a.id == norm_ag);
+    let tier_idx = match ev.tier.to_ascii_lowercase().as_str() {
+        "l0" => 0,
+        "l1" => 1,
+        _ => 2,
+    };
+    let is_write = ev.operation == "write" || ev.operation == "sync";
+    let color = match tier_idx {
+        0 => p.indigo,
+        1 => p.teal,
+        _ => {
+            if dark {
+                p.ochre
+            } else {
+                p.ochre_border
+            }
+        }
+    };
+    let orb_idx = resolve_signal_orb_idx(ev, l1_orbs, agent_idx);
+    let pill_text = if is_write {
+        t!(
+            "route.sig_write",
+            tier = cache_tier_label(&ev.tier),
+            count = ev.items_returned.max(1)
+        )
+        .into_owned()
+    } else if ev.hit {
+        if ev.tokens_served > 0 {
+            t!("route.sig_hit_tok", tok = format_int_commas(ev.tokens_served)).into_owned()
+        } else {
+            t!(
+                "route.sig_hit_items",
+                tier = cache_tier_label(&ev.tier),
+                count = ev.items_returned.max(1)
+            )
+            .into_owned()
+        }
+    } else {
+        t!("route.sig_miss", tier = cache_tier_label(&ev.tier)).into_owned()
+    };
+
+    ActiveSignal {
+        agent_idx,
+        tier_idx,
+        orb_idx,
+        items_count: ev.items_returned.max(1) as usize,
+        is_write,
+        hit: ev.hit,
+        color,
+        pill_text,
+    }
+}
+
 fn build_flow_model(
     app: &MemoryRecallApp,
     compact: bool,
     active_l0_all: &[&MemoryRecord],
     active_l1_all: &[&MemoryRecord],
-    active_ev: Option<&CacheEventRecord>,
+    active_events: &[&CacheEventRecord],
 ) -> FlowModel {
     let p = pal();
     let dark = is_dark_mode();
-    let active_agent_norm = active_ev
-        .map(|e| normalize_agent_id(&e.agent))
-        .unwrap_or("");
-    let active_external_agent = ALL_ROUTE_AGENTS
+    // Active agents in recency order, deduped by normalized id.
+    let active_ids: Vec<&'static str> = active_events
         .iter()
-        .copied()
-        .find(|&id| id == active_agent_norm);
+        .filter_map(|ev| {
+            let norm = normalize_agent_id(&ev.agent);
+            ALL_ROUTE_AGENTS.iter().copied().find(|&id| id == norm)
+        })
+        .fold(Vec::new(), |mut acc, id| {
+            if !acc.contains(&id) {
+                acc.push(id);
+            }
+            acc
+        });
 
-    let selected_agents = select_top_agents(app, active_external_agent);
+    let selected_agents = select_top_agents(app, &active_ids);
     let orca_bot_sessions_total: i64 = app
         .snapshot
         .projects
@@ -2713,7 +2776,7 @@ fn build_flow_model(
                 calls_7d,
                 writes_7d,
                 latest_session_title,
-                is_active: active_ev.is_some() && active_agent_norm == id,
+                is_active: active_ids.contains(&id),
             }
         })
         .collect();
@@ -2759,63 +2822,15 @@ fn build_flow_model(
         })
         .collect();
 
-    let signal = active_ev.map(|ev| {
-        let norm_ag = normalize_agent_id(&ev.agent);
-        let agent_idx = agents.iter().position(|a| a.id == norm_ag);
-        let tier_idx = match ev.tier.to_ascii_lowercase().as_str() {
-            "l0" => 0,
-            "l1" => 1,
-            _ => 2,
-        };
-        let is_write = ev.operation == "write" || ev.operation == "sync";
-        let color = match tier_idx {
-            0 => p.indigo,
-            1 => p.teal,
-            _ => {
-                if dark {
-                    p.ochre
-                } else {
-                    p.ochre_border
-                }
-            }
-        };
-        let orb_idx = resolve_signal_orb_idx(ev, &l1_orbs, agent_idx);
-        let pill_text = if is_write {
-            t!(
-                "route.sig_write",
-                tier = cache_tier_label(&ev.tier),
-                count = ev.items_returned.max(1)
-            )
-            .into_owned()
-        } else if ev.hit {
-            if ev.tokens_served > 0 {
-                t!("route.sig_hit_tok", tok = format_int_commas(ev.tokens_served)).into_owned()
-            } else {
-                t!(
-                    "route.sig_hit_items",
-                    tier = cache_tier_label(&ev.tier),
-                    count = ev.items_returned.max(1)
-                )
-                .into_owned()
-            }
-        } else {
-            t!("route.sig_miss", tier = cache_tier_label(&ev.tier)).into_owned()
-        };
-
-        ActiveSignal {
-            agent_idx,
-            tier_idx,
-            orb_idx,
-            items_count: ev.items_returned.max(1) as usize,
-            is_write,
-            hit: ev.hit,
-            color,
-            pill_text,
-        }
-    });
+    let signals: Vec<ActiveSignal> = active_events
+        .iter()
+        .map(|ev| build_active_signal(ev, &agents, &l1_orbs, dark))
+        .collect();
+    let signal = signals.first().cloned();
 
     let inspect = app.route_hover_target.or(app.route_pinned_target);
-    let active_project = active_ev
+    let active_project = active_events
+        .first()
         .map(|e| e.project.clone())
         .unwrap_or_default();
 
@@ -2831,6 +2846,7 @@ fn build_flow_model(
         l2_slices,
         active_project,
         signal,
+        signals,
         inspect,
         hovered: app.route_hover_target,
         pinned: app.route_pinned_target,
@@ -3534,10 +3550,10 @@ fn paint_ambient_scene(
     let dark = is_dark_mode();
     let t = phase.clamp(0.0, 1.0);
     let inspect = model.inspect;
-    let active_sig = if suppress_ambient_signal {
-        None
+    let active_sigs: &[ActiveSignal] = if suppress_ambient_signal {
+        &[]
     } else {
-        model.signal.as_ref()
+        &model.signals
     };
 
     // Strictly decoupled layer focus masks (Point 3.3).
@@ -3545,19 +3561,18 @@ fn paint_ambient_scene(
     let mut focus_agent_lean = [0.0_f32; 5];
     let mut focus_orb = vec![0.0_f32; model.l1_orbs.len()];
     let mut archive_glow = [0.0_f32; L2_BAR_COUNT];
-    let mut read_l2_bar: Option<usize> = None;
+    let mut read_l2_bars: Vec<usize> = Vec::new();
     let mut emphasize_all_l2 = false;
-    let mut sector_target: Option<(f32, u32)> = None;
-    let mut sector_span: f32 = 0.22;
-    let mut write_res: Option<WriteResonanceEval> = None;
-    let mut write_tier_hex: u32 = p.teal;
+    let mut sector_targets: Vec<(f32, u32, f32)> = Vec::new();
+    let mut write_flows: Vec<(usize, WriteResonanceEval, u32)> = Vec::new();
+    let mut read_flows: Vec<(usize, f32)> = Vec::new();
 
     match inspect {
         Some(RouteCanvasTarget::Agent(ai)) => {
             if ai < 5 {
                 focus_agent[ai] = 1.0;
                 if let Some(ag) = model.agents.get(ai) {
-                    sector_target = Some((layout.agent_angle(ai), ag.aurora));
+                    sector_targets.push((layout.agent_angle(ai), ag.aurora, 0.22));
                 }
             }
         }
@@ -3573,30 +3588,42 @@ fn paint_ambient_scene(
             emphasize_all_l2 = true;
         }
         None => {
-            if let Some(sig) = active_sig {
+            // Several agents can be live at once: accumulate each one's masks and flows.
+            for (sig_idx, sig) in active_sigs.iter().enumerate() {
+                let phase_off = sig
+                    .agent_idx
+                    .map(|i| i as f32 * 0.137 + 0.05)
+                    .unwrap_or(0.0);
+                let prog = if animate_live {
+                    (t + phase_off).fract()
+                } else {
+                    DEMO_PHASE
+                };
                 if sig.is_write {
-                    let prog = if animate_live { t } else { DEMO_PHASE };
                     let wr = eval_write_resonance(sig.tier_idx, prog);
                     let tw_hex = tier_write_color(sig.tier_idx, dark);
-                    write_tier_hex = tw_hex;
-                    write_res = Some(wr);
+                    write_flows.push((sig_idx, wr, tw_hex));
                     if let Some(ai) = sig.agent_idx {
                         if ai < 5 {
-                            focus_agent[ai] = 0.28_f32.max(wr.ag_env);
-                            focus_agent_lean[ai] = wr.ag_env * 8.0;
-                            sector_span = 0.22 + wr.ag_env * 0.12;
+                            focus_agent[ai] = focus_agent[ai].max(0.28_f32.max(wr.ag_env));
+                            focus_agent_lean[ai] = focus_agent_lean[ai].max(wr.ag_env * 8.0);
                             if let Some(ag) = model.agents.get(ai) {
                                 let blended = mix_hsla(
                                     Hsla::from(rgb(ag.aurora)),
                                     Hsla::from(rgb(tw_hex)),
                                     (wr.ag_env * 0.72).clamp(0.0, 1.0),
                                 );
-                                sector_target = Some((layout.agent_angle(ai), hsla_to_u32_rgb(blended)));
+                                sector_targets.push((
+                                    layout.agent_angle(ai),
+                                    hsla_to_u32_rgb(blended),
+                                    0.22 + wr.ag_env * 0.12,
+                                ));
                             }
                         }
                     }
                     if sig.tier_idx == 1 && sig.orb_idx < focus_orb.len() {
-                        focus_orb[sig.orb_idx] = (wr.orb_sat_boost * 0.90).max(0.0);
+                        focus_orb[sig.orb_idx] =
+                            focus_orb[sig.orb_idx].max((wr.orb_sat_boost * 0.90).max(0.0));
                         let target_cluster = model.l1_orbs[sig.orb_idx].cluster;
                         for (j, orb) in model.l1_orbs.iter().enumerate() {
                             if j != sig.orb_idx && orb.cluster == target_cluster {
@@ -3622,11 +3649,12 @@ fn paint_ambient_scene(
                         }
                     }
                 } else {
+                    read_flows.push((sig_idx, prog));
                     if let Some(ai) = sig.agent_idx {
                         if ai < 5 {
                             focus_agent[ai] = 1.0;
                             if let Some(ag) = model.agents.get(ai) {
-                                sector_target = Some((layout.agent_angle(ai), ag.aurora));
+                                sector_targets.push((layout.agent_angle(ai), ag.aurora, 0.22));
                             }
                         }
                     }
@@ -3641,7 +3669,7 @@ fn paint_ambient_scene(
                         } else {
                             L2_BAR_COUNT / 2
                         };
-                        read_l2_bar = Some(bi);
+                        read_l2_bars.push(bi);
                     }
                 }
             }
@@ -3745,8 +3773,8 @@ fn paint_ambient_scene(
         );
     }
 
-    // Gliding luminous arc sector highlight behind active/inspected agent
-    if let Some((ang, col_hex)) = sector_target {
+    // Gliding luminous arc sector highlights behind active/inspected agents
+    for &(ang, col_hex, span) in &sector_targets {
         let sec_col = Hsla::from(rgb(col_hex));
         stroke_ellipse_arc(
             window,
@@ -3754,8 +3782,8 @@ fn paint_ambient_scene(
             g.hub_y,
             g.orbit_rx,
             g.orbit_ry,
-            ang - sector_span,
-            ang + sector_span,
+            ang - span,
+            ang + span,
             16,
             2.4,
             Hsla {
@@ -3788,7 +3816,8 @@ fn paint_ambient_scene(
             }
         }
     }
-    if let Some(bi) = read_l2_bar {
+    for &bi in &read_l2_bars {
+        let bi = bi.min(L2_BAR_COUNT - 1);
         launch_swell[bi] = launch_swell[bi].max(0.85);
         if bi > 0 {
             launch_swell[bi - 1] = launch_swell[bi - 1].max(0.32);
@@ -3814,8 +3843,11 @@ fn paint_ambient_scene(
         eval_condensation_streams(&model.l1_orbs, &orb_positions, &l2_bars, &slots);
 
     // Inject Option C Beat 2 whisper caustic washes & Beat 3 L1 droplet resonance for ambient writes
-    if let (Some(sig), Some(wr)) = (active_sig, write_res) {
-        let tier_col = Hsla::from(rgb(write_tier_hex));
+    for &(sig_idx, wr, tw_hex) in &write_flows {
+        let Some(sig) = active_sigs.get(sig_idx) else {
+            continue;
+        };
+        let tier_col = Hsla::from(rgb(tw_hex));
         if wr.wash_in_alpha > 0.003 {
             if let Some(ai) = sig.agent_idx {
                 let ag_pt = g.agent_pos(ai, 1.0);
@@ -3977,65 +4009,67 @@ fn paint_ambient_scene(
         );
     }
 
-    // 7. Ambient live flow layer: Option C write resonance vs untouched recall aurora beam!
-    if let Some(sig) = active_sig {
-        if sig.is_write {
-            if let Some(wr) = write_res {
-                let tier_col = Hsla::from(rgb(write_tier_hex));
-                if let (Some(ai), Some(rq)) = (sig.agent_idx, wr.ag_ripple_q) {
-                    let ag_pt = g.agent_pos(ai, 1.0);
-                    paint_agent_acoustic_rings(
-                        window,
-                        ag_pt.0,
-                        ag_pt.1,
-                        layout.medallion_size * 0.5 + 4.0,
-                        rq,
-                        tier_col,
-                    );
-                }
-                if sig.tier_idx == 1 {
-                    if let (Some(rq), Some(&opt), Some(orb)) = (
-                        wr.land_q,
-                        orb_positions.get(sig.orb_idx),
-                        model.l1_orbs.get(sig.orb_idx),
-                    ) {
-                        paint_l1_water_rings(window, opt.0, opt.1, orb.radius, rq, tier_col);
-                    }
-                }
-            }
-        } else {
-            let prog = if animate_live { t } else { DEMO_PHASE };
-            let color = if let Some(ai) = sig.agent_idx {
-                model
-                    .agents
-                    .get(ai)
-                    .map(|a| a.aurora)
-                    .unwrap_or(sig.color)
-            } else {
-                sig.color
-            };
-            let orb_opt = if sig.tier_idx == 0 {
-                None
-            } else if !model.l1_orbs.is_empty() {
-                Some(sig.orb_idx)
-            } else {
-                None
-            };
-            paint_recall_aurora_beam(
+    // 7. Ambient live flow layer: concurrent write resonances vs recall aurora beams
+    for &(sig_idx, wr, tw_hex) in &write_flows {
+        let Some(sig) = active_sigs.get(sig_idx) else {
+            continue;
+        };
+        let tier_col = Hsla::from(rgb(tw_hex));
+        if let (Some(ai), Some(rq)) = (sig.agent_idx, wr.ag_ripple_q) {
+            let ag_pt = g.agent_pos(ai, 1.0);
+            paint_agent_acoustic_rings(
                 window,
-                &g,
-                &orb_positions,
-                &l2_bars,
-                model,
-                sig.agent_idx,
-                orb_opt,
-                sig.tier_idx == 2,
-                prog,
-                t,
-                color,
-                dark,
+                ag_pt.0,
+                ag_pt.1,
+                layout.medallion_size * 0.5 + 4.0,
+                rq,
+                tier_col,
             );
         }
+        if sig.tier_idx == 1 {
+            if let (Some(rq), Some(&opt), Some(orb)) = (
+                wr.land_q,
+                orb_positions.get(sig.orb_idx),
+                model.l1_orbs.get(sig.orb_idx),
+            ) {
+                paint_l1_water_rings(window, opt.0, opt.1, orb.radius, rq, tier_col);
+            }
+        }
+    }
+    for &(sig_idx, prog) in &read_flows {
+        let Some(sig) = active_sigs.get(sig_idx) else {
+            continue;
+        };
+        let color = if let Some(ai) = sig.agent_idx {
+            model
+                .agents
+                .get(ai)
+                .map(|a| a.aurora)
+                .unwrap_or(sig.color)
+        } else {
+            sig.color
+        };
+        let orb_opt = if sig.tier_idx == 0 {
+            None
+        } else if !model.l1_orbs.is_empty() {
+            Some(sig.orb_idx)
+        } else {
+            None
+        };
+        paint_recall_aurora_beam(
+            window,
+            &g,
+            &orb_positions,
+            &l2_bars,
+            model,
+            sig.agent_idx,
+            orb_opt,
+            sig.tier_idx == 2,
+            prog,
+            t,
+            color,
+            dark,
+        );
     }
 
     // 8. Concentric selection rings & micro-docking cradles centered strictly on (pt.0, pt.1)
@@ -5036,7 +5070,7 @@ fn compute_hub_prism_bezel(
             return resolve_write_bezel(b.agent_idx, b.tier_idx, b.orb_idx, b.bar_idx, b.progress);
         }
     } else if animate_live {
-        if let Some(sig) = model.signal.as_ref().filter(|s| s.is_write) {
+        if let Some(sig) = model.signals.iter().find(|s| s.is_write) {
             return resolve_write_bezel(sig.agent_idx, sig.tier_idx, Some(sig.orb_idx), None, t);
         }
     }
@@ -5208,7 +5242,10 @@ fn paint_core_and_burst_scene(
         .map(|o| g.droplet_pos(o, t, animate_live))
         .collect();
     let need_bars = burst.is_some_and(|b| b.is_write || b.from_l2)
-        || model.signal.as_ref().is_some_and(|s| s.is_write && s.tier_idx == 2);
+        || model
+            .signals
+            .iter()
+            .any(|s| s.is_write && s.tier_idx == 2);
     let l2_bars = if need_bars {
         compute_l2_bars(
             &g,
@@ -5609,7 +5646,7 @@ fn paint_3d_m_core(
 
     // 4. Shockwave ring (flip 0..1400ms OR live signal hub ripple)
     let sw_opt = pose.shockwave.or_else(|| {
-        if model.signal.is_some() && animate_live {
+        if !model.signals.is_empty() && animate_live {
             hub_ripple_progress(t)
         } else {
             None
@@ -6280,7 +6317,8 @@ mod tests {
     use super::{
         build_l1_orbs, compute_coin_pose, compute_l2_bars, eval_condensation_streams,
         eval_write_resonance, format_compact_count, format_int_commas, hub_ripple_progress,
-        is_event_live, l2_bar_height, l2_traveling_crest, normalize_agent_id, project_3d,
+        is_event_live, l2_bar_height, l2_traveling_crest, live_signal_events,
+        normalize_agent_id, project_3d,
         resolve_signal_orb_idx, sample_condensation_slots, shortest_angle_diff, tier_write_color,
         ActiveCondensationSlot, FlowModel, StageGeom, StageLayout, AMBIENT_CONDENSATION_SEED,
         CANVAS_H, L2_BAR_COUNT, LIVE_SIGNAL_WINDOW_SECS, TOP_AGENTS,
@@ -6490,6 +6528,40 @@ mod tests {
     }
 
     #[test]
+    fn live_signal_events_keeps_latest_per_agent_inside_window() {
+        let mk_ev = |id: i64, agent: &str, epoch: i64| CacheEventRecord {
+            id,
+            tier: "l1".into(),
+            channel: "hook".into(),
+            agent: agent.into(),
+            project: "proj".into(),
+            session_id: "s".into(),
+            session_title: String::new(),
+            operation: "read".into(),
+            action: "recall".into(),
+            hit: true,
+            items_returned: 1,
+            tokens_served: 0,
+            latency_ms: 10,
+            detail: String::new(),
+            created_at: String::new(),
+            created_epoch: epoch,
+        };
+        let now = 10_000;
+        let stale = mk_ev(1, "claude", now - LIVE_SIGNAL_WINDOW_SECS - 5);
+        let claude_new = mk_ev(2, "claude-code", now - 10);
+        let claude_old = mk_ev(3, "claude", now - 40);
+        let orca = mk_ev(4, "orca_bot", now - 20);
+        let events: Vec<&CacheEventRecord> = vec![&claude_new, &orca, &claude_old, &stale];
+        let live = live_signal_events(&events, now);
+        let ids: Vec<i64> = live.iter().map(|e| e.id).collect();
+        assert_eq!(ids, vec![2, 4]);
+
+        let all_stale: Vec<&CacheEventRecord> = vec![&stale];
+        assert!(live_signal_events(&all_stale, now).is_empty());
+    }
+
+    #[test]
     fn periodic_loop_continuity_zero_seam() {
         let layout = StageLayout::new(false);
         let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1024.0), px(CANVAS_H)));
@@ -6561,6 +6633,7 @@ mod tests {
             l2_slices: Vec::new(),
             active_project: "hot-proj".into(),
             signal: None,
+            signals: Vec::new(),
             inspect: None,
             hovered: None,
             pinned: None,
