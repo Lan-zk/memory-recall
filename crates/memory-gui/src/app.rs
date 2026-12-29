@@ -450,12 +450,7 @@ impl MemoryRecallApp {
             .or_else(|| initial_snapshot.connect_agents.iter().find(|a| a.detected))
             .map(|a| a.agent.clone())
             .unwrap_or_else(|| "codex".to_string());
-        let initial_connect_scope = initial_snapshot
-            .connect_agents
-            .iter()
-            .find(|a| a.agent == initial_connect_agent)
-            .map(scope_from_agent_status)
-            .unwrap_or(ConnectScope::FullArchive);
+        let initial_connect_scope = ConnectScope::FullArchive;
 
         let conv_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("app.ph_conv_search"))
@@ -3220,14 +3215,8 @@ impl MemoryRecallApp {
     // Connect Center actions
     // -----------------------------------------------------------------------
     pub fn select_connect_agent(&mut self, agent_id: String, cx: &mut Context<Self>) {
-        self.connect_agent_id = agent_id.clone();
-        self.connect_scope = self
-            .snapshot
-            .connect_agents
-            .iter()
-            .find(|a| a.agent == agent_id)
-            .map(scope_from_agent_status)
-            .unwrap_or(ConnectScope::FullArchive);
+        self.connect_agent_id = agent_id;
+        self.connect_scope = ConnectScope::FullArchive;
         self.connect_ping = None;
         self.connect_diff_open = false;
         self.connect_diff_batch = false;
@@ -3387,6 +3376,94 @@ impl MemoryRecallApp {
                         app.refresh_uninstall_plan(cx);
                     }
                     Err(e) => app.show_toast_tone(t!("app.write_failed", err = e), ToastTone::Error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn connect_agent_all(&mut self, agent: String, cx: &mut Context<Self>) {
+        if self.connect_applying {
+            return;
+        }
+        let Some(status) = self
+            .snapshot
+            .connect_agents
+            .iter()
+            .find(|a| a.agent == agent)
+            .cloned()
+        else {
+            return;
+        };
+        if !status.detected {
+            return;
+        }
+        let hp = self.home_paths.clone();
+        let backups = self.home.backups_dir();
+        let mrecall_bin = resolve_connect_mrecall(&self.home, self.is_demo_mode);
+        let skill_src =
+            resolve_bundled_skill_path().unwrap_or_else(|| ensure_demo_skill_source(&self.home));
+        let agent_key = agent.clone();
+        self.connect_applying = true;
+        self.connect_writing_agents.insert(agent.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut failures = Vec::new();
+                    if status.mcp_supported {
+                        if let Err(e) = preview_mcp_patch(
+                            &hp,
+                            &agent,
+                            ConnectScope::FullArchive,
+                            None,
+                            &mrecall_bin,
+                        )
+                        .and_then(|preview| apply_mcp_patch(&backups, &preview))
+                        {
+                            failures.push(format!("MCP: {e}"));
+                        }
+                    }
+                    if status.skill_supported {
+                        if let Err(e) = install_skill(&hp, &skill_src, &agent, &backups) {
+                            failures.push(format!("Skill: {e}"));
+                        }
+                    }
+                    if status.hook_supported {
+                        if let Err(e) =
+                            set_hook_enabled_with_bin(&hp, &backups, &agent, true, &mrecall_bin)
+                        {
+                            failures.push(format!("Hooks: {e}"));
+                        }
+                    }
+                    if failures.is_empty() {
+                        Ok::<(), memory_core::MemoryError>(())
+                    } else {
+                        Err(memory_core::MemoryError::Config(failures.join("; ")))
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.connect_applying = false;
+                app.connect_writing_agents.remove(&agent_key);
+                match res {
+                    Ok(()) => {
+                        app.connect_diff_open = false;
+                        app.connect_diff_batch = false;
+                        app.show_toast_tone(
+                            t!("app.connect_agent_done", agent = &agent_key),
+                            ToastTone::Ok,
+                            cx,
+                        );
+                        app.reload_snapshot(cx);
+                        app.refresh_connect_preview(cx);
+                        app.refresh_uninstall_plan(cx);
+                    }
+                    Err(e) => {
+                        app.show_toast_tone(t!("app.write_failed", err = e), ToastTone::Error, cx)
+                    }
                 }
                 cx.notify();
             });
@@ -3555,7 +3632,7 @@ impl MemoryRecallApp {
         let plan = build_batch_connect_plan_filtered(
             &self.snapshot.connect_agents,
             &self.connect_batch_selected,
-            self.connect_batch_scope,
+            Some(ConnectScope::FullArchive),
         );
         if plan.items.is_empty() {
             self.show_toast_tone(t!("app.batch_connect_empty"), ToastTone::Info, cx);
@@ -3573,7 +3650,7 @@ impl MemoryRecallApp {
         let plan = build_batch_connect_plan_filtered(
             &self.snapshot.connect_agents,
             &self.connect_batch_selected,
-            self.connect_batch_scope,
+            Some(ConnectScope::FullArchive),
         );
         if plan.items.is_empty() {
             self.connect_batch_open = false;
@@ -3840,9 +3917,7 @@ impl MemoryRecallApp {
             })
             .map(|a| (a.agent.clone(), a.display_name.clone(), a.config_path.clone()))
             .collect();
-        let scope = self
-            .connect_batch_scope
-            .unwrap_or(ConnectScope::FullArchive);
+        let scope = ConnectScope::FullArchive;
         let project_dir = self
             .snapshot
             .projects

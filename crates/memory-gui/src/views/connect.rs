@@ -23,7 +23,7 @@ use crate::app::MemoryRecallApp;
 use crate::state::{
     agent_has_broken_wiring, build_batch_connect_plan_filtered, clamp_horizontal_scroll,
     count_wired_agents, find_agent_telemetry, format_relative_age, is_agent_wired,
-    scope_from_agent_status, sort_connect_agents_for_bus, ConnectFilter, ToastTone,
+    sort_connect_agents_for_bus, ConnectFilter,
 };
 use crate::theme::{
     action_btn, agent_aurora_color, agent_brand_icon, agent_chip_colors, agent_short_name,
@@ -423,14 +423,8 @@ fn sync_batch_selection_single(this: &mut MemoryRecallApp, cx: &mut Context<Memo
             .cloned()
             .unwrap_or_default();
         if !only.is_empty() {
-            this.connect_agent_id = only.clone();
-            this.connect_scope = this
-                .snapshot
-                .connect_agents
-                .iter()
-                .find(|a| a.agent == only)
-                .map(scope_from_agent_status)
-                .unwrap_or(ConnectScope::FullArchive);
+            this.connect_agent_id = only;
+            this.connect_scope = ConnectScope::FullArchive;
             this.connect_ping = None;
             this.connect_diff_open = false;
             this.connect_diff_batch = false;
@@ -1583,7 +1577,7 @@ fn render_single_deck(
             app.connect_applying,
             app.connect_applying || !mcp_supported,
             cx.listener(move |this, _, _, cx| {
-                this.apply_mcp_config(write_aid.clone(), cx);
+                this.connect_agent_all(write_aid.clone(), cx);
             }),
         ));
 
@@ -1708,23 +1702,9 @@ fn render_single_deck(
                     .rounded(px(8.))
                     .bg(rgb(p.tab_bar))
                     .child(segmented_track_option(
-                        "cn-scope-project",
-                        t!("connect.scope_project").into_owned(),
-                        app.connect_scope == ConnectScope::ProjectScoped,
-                        false,
-                        false,
-                        |this, cx| {
-                            if this.connect_scope != ConnectScope::ProjectScoped {
-                                this.connect_scope = ConnectScope::ProjectScoped;
-                                this.refresh_connect_preview(cx);
-                            }
-                        },
-                        cx,
-                    ))
-                    .child(segmented_track_option(
                         "cn-scope-all",
                         t!("connect.scope_all").into_owned(),
-                        app.connect_scope == ConnectScope::FullArchive,
+                        true,
                         false,
                         false,
                         |this, cx| {
@@ -2026,19 +2006,7 @@ fn render_batch_deck(
     let hooks_disabled = hook_applicable.saturating_sub(hooks_enabled);
     let hooks_unsupported = count.saturating_sub(hook_applicable);
 
-    let mut global_count = 0usize;
-    let mut project_count = 0usize;
-    for ag in selected_agents.iter().filter(|a| a.detected && a.mcp_supported) {
-        let is_project = match app.connect_batch_scope {
-            Some(scope) => scope == ConnectScope::ProjectScoped,
-            None => ag.configured_scope.as_deref() == Some("project_scoped"),
-        };
-        if is_project {
-            project_count += 1;
-        } else {
-            global_count += 1;
-        }
-    }
+    let global_count = mcp_applicable;
     let skip_count = count.saturating_sub(mcp_applicable);
 
     // --- avatars ---
@@ -2164,87 +2132,21 @@ fn render_batch_deck(
         ));
 
     // --- module 1: batch MCP ---
-    let all_proj_active = app.connect_batch_scope == Some(ConnectScope::ProjectScoped)
-        || (app.connect_batch_scope.is_none()
-            && mcp_applicable > 0
-            && project_count == mcp_applicable);
-    let all_glob_active = app.connect_batch_scope == Some(ConnectScope::FullArchive)
-        || (app.connect_batch_scope.is_none()
-            && mcp_applicable > 0
-            && global_count == mcp_applicable);
-
-    let batch_mcp_body = v_flex()
+    let batch_mcp_body = h_flex()
         .w_full()
-        .gap(px(SPACE_2))
-        .child(
-            h_flex()
-                .items_center()
-                .gap(px(SPACE_1))
-                .flex_wrap()
-                .child(pill(
-                    t!("connect.deck_batch_chip_global", count = global_count).into_owned(),
-                    PillTone::Accent,
-                ))
-                .child(pill(
-                    t!("connect.deck_batch_chip_project", count = project_count).into_owned(),
-                    PillTone::Accent,
-                ))
-                .when(skip_count > 0, |el| {
-                    el.child(pill(
-                        t!("connect.deck_batch_chip_skip", count = skip_count).into_owned(),
-                        PillTone::Neutral,
-                    ))
-                }),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .gap(px(SPACE_1))
-                .p(px(SPACE_1))
-                .rounded(px(8.))
-                .bg(rgb(p.indigo_soft))
-                .child(segmented_track_option(
-                    "cn-bmcp-project",
-                    t!("connect.deck_batch_btn_project").into_owned(),
-                    all_proj_active,
-                    mcp_applicable == 0,
-                    true,
-                    |this, cx| {
-                        this.connect_batch_scope = Some(ConnectScope::ProjectScoped);
-                        this.connect_batch_diff = None;
-                        this.connect_batch_diff_loading = false;
-                        this.show_toast_tone(
-                            t!(
-                                "app.batch_scope_staged",
-                                scope = t!("connect.scope_project")
-                            )
-                            .into_owned(),
-                            ToastTone::Info,
-                            cx,
-                        );
-                    },
-                    cx,
-                ))
-                .child(segmented_track_option(
-                    "cn-bmcp-global",
-                    t!("connect.deck_batch_btn_global").into_owned(),
-                    all_glob_active,
-                    mcp_applicable == 0,
-                    true,
-                    |this, cx| {
-                        this.connect_batch_scope = Some(ConnectScope::FullArchive);
-                        this.connect_batch_diff = None;
-                        this.connect_batch_diff_loading = false;
-                        this.show_toast_tone(
-                            t!("app.batch_scope_staged", scope = t!("connect.scope_all"))
-                                .into_owned(),
-                            ToastTone::Info,
-                            cx,
-                        );
-                    },
-                    cx,
-                )),
-        )
+        .items_center()
+        .gap(px(SPACE_1))
+        .flex_wrap()
+        .child(pill(
+            t!("connect.deck_batch_chip_global", count = global_count).into_owned(),
+            PillTone::Accent,
+        ))
+        .when(skip_count > 0, |el| {
+            el.child(pill(
+                t!("connect.deck_batch_chip_skip", count = skip_count).into_owned(),
+                PillTone::Neutral,
+            ))
+        })
         .into_any_element();
 
     // --- module 2: batch skill ---

@@ -1772,7 +1772,7 @@ pub fn render_batch_connect_modal(
     let plan = build_batch_connect_plan_filtered(
         &app.snapshot.connect_agents,
         &app.connect_batch_selected,
-        app.connect_batch_scope,
+        Some(ConnectScope::FullArchive),
     );
     let running = app.connect_batch_running;
     let count = plan.items.len();
@@ -2165,16 +2165,7 @@ pub fn render_connect_diff_modal(
         .iter()
         .find(|a| a.agent == app.connect_agent_id);
 
-    let effective_scope = if is_batch {
-        app.connect_batch_scope.unwrap_or(ConnectScope::FullArchive)
-    } else {
-        app.connect_scope
-    };
-    let scope_label = if effective_scope == ConnectScope::ProjectScoped {
-        t!("connect.scope_project").into_owned()
-    } else {
-        t!("connect.scope_all").into_owned()
-    };
+    let scope_label = t!("connect.scope_all").into_owned();
 
     let (title, subtitle, copy_path_opt): (String, String, Option<String>) = if is_batch {
         let names = selected_mcp
