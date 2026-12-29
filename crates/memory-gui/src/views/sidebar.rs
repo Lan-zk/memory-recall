@@ -3,7 +3,9 @@
 //! Visual hierarchy rules:
 //! - Single-layer frosted chrome (inherited from outer root), zero bordered unselected nav items.
 //! - Primary nav stays fixed (`实时总览` / `记忆缓存` / `会话与交接`), while the middle rail
-//!   adapts strictly to the active view so every click operates on the current page:
+//!   adapts strictly to the active view so every click operates on the current page.
+//!   Operation controls (section toggles, filter/search inputs, action rows) stay pinned;
+//!   only content rows scroll inside the middle rail:
 //!   - `Overview`: `已接入回流` vs `仅旁路采集` source health groups.
 //!   - `Project` (`记忆缓存`): inline-searchable project archive with `全部项目` + `L0`/`L1·N` badges.
 //!   - `Conversations` / `Transfer`: combinable `按来源筛选` 2-col chip cloud × `按项目筛选` list.
@@ -340,34 +342,58 @@ fn tier_badge(label: String, is_l0: bool) -> AnyElement {
         .into_any_element()
 }
 
+/// Split middle-rail output into pinned controls and the scrollable content body.
+struct SidebarContextual {
+    fixed_top: Option<AnyElement>,
+    scroll_body: Option<AnyElement>,
+    fixed_bottom: Option<AnyElement>,
+}
+
+fn sidebar_scroll_area(id: &'static str, content: AnyElement) -> AnyElement {
+    v_flex()
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scrollbar()
+        .child(content)
+        .into_any_element()
+}
+
 fn render_overview_sources_section(
     app: &MemoryRecallApp,
     cx: &mut Context<MemoryRecallApp>,
-) -> AnyElement {
+) -> SidebarContextual {
     let sources = collect_visible_sources(app);
     if sources.is_empty() {
-        return v_flex()
-            .gap(px(SPACE_1))
-            .child(section_label(
-                t!("nav.local_sources").into_owned(),
-                t!("nav.active_count", count = 0).into_owned(),
-                false,
-            ))
-            .child(nav_row(
-                "sb-src-empty",
-                false,
-                false,
-                status_dot(pal().dot_idle).into_any_element(),
-                t!("nav.no_local_sources").into_owned(),
-                false,
-                None,
-                cx.listener(|this, _, _, cx| {
-                    this.settings_tab = SettingsTab::Sources;
-                    this.set_view(ActiveView::Settings);
-                    cx.notify();
-                }),
-            ))
-            .into_any_element();
+        return SidebarContextual {
+            fixed_top: None,
+            scroll_body: Some(sidebar_scroll_area(
+                "sidebar-overview-scroll",
+                v_flex()
+                    .gap(px(SPACE_1))
+                    .child(section_label(
+                        t!("nav.local_sources").into_owned(),
+                        t!("nav.active_count", count = 0).into_owned(),
+                        false,
+                    ))
+                    .child(nav_row(
+                        "sb-src-empty",
+                        false,
+                        false,
+                        status_dot(pal().dot_idle).into_any_element(),
+                        t!("nav.no_local_sources").into_owned(),
+                        false,
+                        None,
+                        cx.listener(|this, _, _, cx| {
+                            this.settings_tab = SettingsTab::Sources;
+                            this.set_view(ActiveView::Settings);
+                            cx.notify();
+                        }),
+                    ))
+                    .into_any_element(),
+            )),
+            fixed_bottom: None,
+        };
     }
 
     let wired: Vec<_> = sources.iter().copied().filter(|s| s.2).collect();
@@ -489,7 +515,14 @@ fn render_overview_sources_section(
         container = container.child(group);
     }
 
-    container.into_any_element()
+    SidebarContextual {
+        fixed_top: None,
+        scroll_body: Some(sidebar_scroll_area(
+            "sidebar-overview-scroll",
+            container.into_any_element(),
+        )),
+        fixed_bottom: None,
+    }
 }
 
 fn render_cache_projects_section(
@@ -497,7 +530,7 @@ fn render_cache_projects_section(
     all_merged: &[memory_core::ProjectSummary],
     curated_pool: &[&memory_core::ProjectSummary],
     cx: &mut Context<MemoryRecallApp>,
-) -> AnyElement {
+) -> SidebarContextual {
     let total_projects = all_merged.len();
     let projects_open = app.sidebar_projects_open;
     let query = app.sidebar_project_query.trim().to_lowercase();
@@ -515,7 +548,17 @@ fn render_cache_projects_section(
     );
 
     if !projects_open {
-        return v_flex().gap(px(SPACE_1)).child(header).into_any_element();
+        return SidebarContextual {
+            fixed_top: Some(
+                v_flex()
+                    .flex_shrink_0()
+                    .gap(px(SPACE_1))
+                    .child(header)
+                    .into_any_element(),
+            ),
+            scroll_body: None,
+            fixed_bottom: None,
+        };
     }
 
     // Precompute per-project (has_l0, l1_count) across active project-scoped memories.
@@ -531,24 +574,28 @@ fn render_cache_projects_section(
         }
     }
 
-    let mut body = v_flex().gap(px(SPACE_1)).child(
-        div().pb(px(SPACE_1)).child(
-            Input::new(&app.sidebar_project_search_input)
-                .h(px(26.))
-                .cleanable(true)
-                .aria_label(t!("nav.filter_projects_aria").into_owned())
-                .prefix(
-                    Icon::new(IconName::Search)
-                        .xsmall()
-                        .text_color(rgb(pal().ink_muted)),
-                ),
-        ),
-    );
+    let mut fixed_top = v_flex()
+        .flex_shrink_0()
+        .gap(px(SPACE_1))
+        .child(header)
+        .child(
+            div().pb(px(SPACE_1)).child(
+                Input::new(&app.sidebar_project_search_input)
+                    .h(px(26.))
+                    .cleanable(true)
+                    .aria_label(t!("nav.filter_projects_aria").into_owned())
+                    .prefix(
+                        Icon::new(IconName::Search)
+                            .xsmall()
+                            .text_color(rgb(pal().ink_muted)),
+                    ),
+            ),
+        );
 
     if query.is_empty() {
         let all_active =
             app.cache_scope == CacheScope::AllProjects && app.project_tab == ProjectTab::Context;
-        body = body.child(sub_nav_row(
+        fixed_top = fixed_top.child(sub_nav_row(
             "sb-cache-all-projects",
             all_active,
             false,
@@ -572,6 +619,8 @@ fn render_cache_projects_section(
             }),
         ));
     }
+
+    let mut body = v_flex().gap(px(SPACE_1));
 
     let mut visible_projects: Vec<&memory_core::ProjectSummary> = if !query.is_empty() {
         all_merged
@@ -775,24 +824,34 @@ fn render_cache_projects_section(
         }
     }
 
-    body = body.child(nav_row(
-        "sb-proj-all",
-        false,
-        false,
-        Icon::new(IconName::Folder)
-            .xsmall()
-            .text_color(rgb(pal().ink_muted))
-            .flex_shrink_0()
-            .into_any_element(),
-        t!("nav.manage_all_projects", count = total_projects).into_owned(),
-        false,
-        None,
-        cx.listener(|this, _, window, cx| {
-            this.open_project_picker(window, cx);
-        }),
-    ));
-
-    v_flex().gap(px(SPACE_1)).child(header).child(body).into_any_element()
+    SidebarContextual {
+        fixed_top: Some(fixed_top.into_any_element()),
+        scroll_body: Some(sidebar_scroll_area(
+            "sidebar-projects-scroll",
+            body.into_any_element(),
+        )),
+        fixed_bottom: Some(
+            v_flex()
+                .flex_shrink_0()
+                .child(nav_row(
+                    "sb-proj-all",
+                    false,
+                    false,
+                    Icon::new(IconName::Folder)
+                        .xsmall()
+                        .text_color(rgb(pal().ink_muted))
+                        .flex_shrink_0()
+                        .into_any_element(),
+                    t!("nav.manage_all_projects", count = total_projects).into_owned(),
+                    false,
+                    None,
+                    cx.listener(|this, _, window, cx| {
+                        this.open_project_picker(window, cx);
+                    }),
+                ))
+                .into_any_element(),
+        ),
+    }
 }
 
 fn collapsible_filter_header(
@@ -888,7 +947,7 @@ fn render_conv_filters_section(
     all_merged: &[memory_core::ProjectSummary],
     curated_pool: &[&memory_core::ProjectSummary],
     cx: &mut Context<MemoryRecallApp>,
-) -> AnyElement {
+) -> SidebarContextual {
     let sources = collect_visible_sources(app);
     let active_sources_cnt = sources.len();
     let total_projects = all_merged.len();
@@ -1100,9 +1159,11 @@ fn render_conv_filters_section(
         }),
     );
 
-    let mut projects_section = v_flex().gap(px(SPACE_1)).child(projects_header);
+    let mut projects_fixed = v_flex().gap(px(SPACE_1)).child(projects_header);
+    let mut projects_scroll: Option<AnyElement> = None;
+    let mut projects_bottom: Option<AnyElement> = None;
     if projects_open {
-        projects_section = projects_section.child(
+        projects_fixed = projects_fixed.child(
             div().pb(px(SPACE_1)).child(
                 Input::new(&app.sidebar_project_search_input)
                     .h(px(26.))
@@ -1115,6 +1176,8 @@ fn render_conv_filters_section(
                     ),
             ),
         );
+
+        let mut body = v_flex().gap(px(SPACE_1));
 
         let mut visible_projects: Vec<&memory_core::ProjectSummary> = if !query.is_empty() {
             all_merged
@@ -1175,7 +1238,7 @@ fn render_conv_filters_section(
         let bar_fill: u32 = if dark { 0x6ca3de1e } else { 0x2563a813 };
 
         if visible_projects.is_empty() && orca_bots.is_empty() {
-            projects_section = projects_section.child(
+            body = body.child(
                 div()
                     .px(px(SPACE_2))
                     .py(px(SPACE_1))
@@ -1290,7 +1353,7 @@ fn render_conv_filters_section(
                         )),
                 );
 
-                projects_section = projects_section.child(row_outer);
+                body = body.child(row_outer);
             }
 
             if !orca_bots.is_empty() {
@@ -1315,7 +1378,7 @@ fn render_conv_filters_section(
                         .xsmall()
                         .text_color(rgb(pal().ink_muted)),
                     );
-                projects_section = projects_section.child(sub_nav_row(
+                body = body.child(sub_nav_row(
                     "sb-conv-orca-bots-group",
                     group_active,
                     false,
@@ -1362,7 +1425,7 @@ fn render_conv_filters_section(
                             })
                             .into_any_element()
                         };
-                        projects_section = projects_section.child(
+                        body = body.child(
                             div().pl(px(14.)).child(sub_nav_row(
                                 SharedString::from(format!("sb-conv-bot-{pid}")),
                                 active,
@@ -1384,11 +1447,17 @@ fn render_conv_filters_section(
             }
         }
 
-        projects_section = projects_section.child(
+        projects_scroll = Some(sidebar_scroll_area(
+            "sidebar-conv-projects-scroll",
+            body.into_any_element(),
+        ));
+
+        projects_bottom = Some(
             div()
                 .id("sb-conv-proj-all")
                 .w_full()
                 .min_w_0()
+                .flex_shrink_0()
                 .h(px(28.))
                 .px(px(SPACE_2))
                 .rounded(px(7.))
@@ -1416,15 +1485,23 @@ fn render_conv_filters_section(
                         .min_w_0()
                         .truncate()
                         .child(t!("nav.filter_all_projects", count = total_projects).into_owned()),
-                ),
+                )
+                .into_any_element(),
         );
     }
 
-    v_flex()
-        .gap(px(SPACE_SECTION))
-        .child(sources_section)
-        .child(projects_section)
-        .into_any_element()
+    SidebarContextual {
+        fixed_top: Some(
+            v_flex()
+                .flex_shrink_0()
+                .gap(px(SPACE_SECTION))
+                .child(sources_section)
+                .child(projects_fixed)
+                .into_any_element(),
+        ),
+        scroll_body: projects_scroll,
+        fixed_bottom: projects_bottom,
+    }
 }
 
 pub fn render_sidebar(
@@ -1455,7 +1532,7 @@ pub fn render_sidebar(
         }
     };
 
-    let contextual_section: Option<AnyElement> = match app.active_view {
+    let contextual_section: Option<SidebarContextual> = match app.active_view {
         ActiveView::Overview => Some(render_overview_sources_section(app, cx)),
         ActiveView::Project => Some(render_cache_projects_section(
             app,
@@ -1472,15 +1549,16 @@ pub fn render_sidebar(
         ActiveView::Connect | ActiveView::Settings => None,
     };
 
-    let mut scroll_col = v_flex()
-        .id("sidebar-nav-scroll")
-        .flex_1()
-        .min_h_0()
-        .gap(px(SPACE_3))
-        .overflow_y_scrollbar()
-        // Primary workspace nav (fixed order across all views)
+    let mut col = v_flex()
+        .w(width)
+        .h_full()
+        .flex_shrink_0()
+        .p(px(SPACE_2))
+        .gap(px(SPACE_2))
+        // Primary workspace nav (fixed order across all views, pinned above the scroll area)
         .child(
             v_flex()
+                .flex_shrink_0()
                 .gap(px(SPACE_1))
                 .child(nav_row(
                     "nav-overview",
@@ -1578,25 +1656,34 @@ pub fn render_sidebar(
         );
 
     if let Some(section) = contextual_section {
-        scroll_col = scroll_col.child(
-            div()
-                .pt(px(SPACE_3))
-                .border_t_1()
-                .border_color(rgba(pal().chrome_border_rgba))
-                .child(section),
-        );
+        // Operation controls stay pinned; only content rows scroll.
+        let mut region = v_flex()
+            .flex_1()
+            .min_h_0()
+            .mt(px(SPACE_1))
+            .gap(px(SPACE_1))
+            .pt(px(SPACE_3))
+            .border_t_1()
+            .border_color(rgba(pal().chrome_border_rgba));
+        if let Some(top) = section.fixed_top {
+            region = region.child(top);
+        }
+        if let Some(body) = section.scroll_body {
+            region = region.child(body);
+        }
+        if let Some(bottom) = section.fixed_bottom {
+            region = region.child(bottom);
+        }
+        col = col.child(region);
+    } else {
+        col = col.child(div().flex_1().min_h_0());
     }
 
-    v_flex()
-        .w(width)
-        .h_full()
-        .flex_shrink_0()
-        .p(px(SPACE_2))
-        .gap(px(SPACE_2))
-        .child(scroll_col)
+    col
         // Footer utility nav
         .child(
             v_flex()
+                .flex_shrink_0()
                 .pt(px(SPACE_2))
                 .border_t_1()
                 .border_color(rgba(pal().chrome_border_rgba))
