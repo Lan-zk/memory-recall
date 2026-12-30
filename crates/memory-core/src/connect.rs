@@ -2839,7 +2839,7 @@ fn patch_codex_toml(original: &str, binary_path: &str, args: &[String]) -> Strin
     result
 }
 
-fn normalize_agent(agent: &str) -> Result<&'static str> {
+pub(crate) fn normalize_agent(agent: &str) -> Result<&'static str> {
     match agent.trim().to_ascii_lowercase().as_str() {
         "claude" | "claude-code" | "claude_code" | "claudecode" => Ok("claude"),
         "codex" | "codex-cli" | "codex_cli" => Ok("codex"),

@@ -12,8 +12,8 @@ use anyhow::{bail, Context, Result};
 use clap::ArgMatches;
 use memory_core::adapters::generic::{import_generic_file, save_turn, sync_generic_path};
 use memory_core::{
-    adopt_native_memory, apply_mcp_patch, approve_memory, archive_memory, build_handoff_draft,
-    clone_home_for_dev, delete_memory, describe_schema, detect_agents,
+    adopt_native_memory, apply_mcp_patch, approve_memory, archive_memory, build_connect_guide,
+    build_handoff_draft, clone_home_for_dev, delete_memory, describe_schema, detect_agents,
     detect_caller_agent_from_env, discover_by_needle, distill_project_memories, estimate_tokens,
     evaluate_auto_organize_candidates, execute_readonly_sql, execute_uninstall,
     find_similar_memories, get_daily_organize_usage, get_memory, get_project_context,
@@ -1790,6 +1790,23 @@ fn cmd_connect(home: &MemoryHome, sub: &ArgMatches, json_mode: bool) -> Result<(
             }
             if !res.ok {
                 std::process::exit(1);
+            }
+        }
+        Some(("guide", s)) => {
+            let agent = s
+                .get_one::<String>("agent")
+                .map(String::as_str)
+                .unwrap_or("generic");
+            let bin = current_binary_path();
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf));
+            let skill_src = locate_default_skill_from(exe_dir.as_deref(), None);
+            let guide = build_connect_guide(&paths, agent, &bin, skill_src.as_deref())?;
+            if json_mode {
+                output::print_json(&guide)?;
+            } else {
+                print!("{}", guide.text);
             }
         }
         Some(("install-skill", s)) => {

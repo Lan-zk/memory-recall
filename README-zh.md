@@ -268,6 +268,10 @@ mrecall connect install-skill --agent claude
 # 无损合并安装生命周期 Hooks（claude | codex | antigravity | zcode | trae_cn | all；trae_cn 安装 UserPromptSubmit/Stop 采集 Hook）
 mrecall install-hooks --agent claude
 mrecall install-hooks --agent claude --with-prompt-recall   # 可选：每次提问时自动做项目级关键词召回
+
+# 生成一段可直接发给用户自己 Agent 的接入说明，让它自行完成配置与验证
+mrecall connect guide --agent pi
+mrecall connect guide --agent generic --json
 ```
 
 ---

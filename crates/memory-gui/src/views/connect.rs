@@ -17,9 +17,10 @@ use gpui_kit::component::{h_flex, v_flex, Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use memory_core::{now_iso_and_epoch, AgentConnectStatus, ConnectScope};
+use memory_core::{build_connect_guide, now_iso_and_epoch, AgentConnectStatus, ConnectScope};
 
 use crate::app::MemoryRecallApp;
+use crate::paths::{resolve_bundled_skill_path, resolve_connect_mrecall};
 use crate::state::{
     agent_has_broken_wiring, build_batch_connect_plan_filtered, clamp_horizontal_scroll,
     count_wired_agents, find_agent_telemetry, format_relative_age, is_agent_wired,
@@ -27,8 +28,8 @@ use crate::state::{
 };
 use crate::theme::{
     action_btn, agent_aurora_color, agent_brand_icon, agent_chip_colors, agent_short_name,
-    card_surface, empty_state_card, icon_action_btn, is_dark_mode, notice_banner, pal, pill,
-    spinner_action_btn, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META,
+    card_surface, code_well, empty_state_card, icon_action_btn, is_dark_mode, notice_banner, pal,
+    pill, spinner_action_btn, BtnKind, PillTone, FONT_CAPTION, FONT_CARD_TITLE, FONT_MONO_META,
     FONT_PAGE_TITLE, FONT_SECTION_TITLE, FONT_UI_SM, MONO_FONT, SPACE_1, SPACE_2, SPACE_3,
     SPACE_CARD, SPACE_GROUP, SPACE_INLINE, SPACE_PAGE, SPACE_PAGE_COMPACT, SPACE_SECTION,
     SPACE_WELL,
@@ -1366,6 +1367,218 @@ fn render_batch_empty(
 // Bottom deck: single cartridge console
 // ---------------------------------------------------------------------------
 
+/// Ready-to-send prompt card placed under the single-agent deck: users can copy the
+/// generated instructions into their own agent instead of writing config files by hand.
+/// Purely presentational — nothing here mutates agent configuration on disk.
+fn render_connect_guide_card(
+    app: &MemoryRecallApp,
+    ag: &AgentConnectStatus,
+    cx: &mut Context<MemoryRecallApp>,
+) -> AnyElement {
+    let p = pal();
+    let bin = resolve_connect_mrecall(&app.home, app.is_demo_mode);
+    let skill_src = resolve_bundled_skill_path();
+    let Ok(guide) = build_connect_guide(&app.home_paths, &ag.agent, &bin, skill_src.as_deref())
+    else {
+        return div().into_any_element();
+    };
+
+    let header_left = h_flex()
+        .items_center()
+        .gap(px(SPACE_3))
+        .min_w(px(240.))
+        .flex_1()
+        .child(
+            div()
+                .size(px(36.))
+                .flex_shrink_0()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(rgb(p.indigo_border))
+                .bg(rgb(p.indigo_soft))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::new(IconName::SquareTerminal)
+                        .small()
+                        .text_color(rgb(p.indigo)),
+                ),
+        )
+        .child(
+            v_flex()
+                .min_w_0()
+                .gap(px(SPACE_1))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_size(px(FONT_SECTION_TITLE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(p.ink_focal))
+                                .child(t!("connect.guide_title").into_owned()),
+                        )
+                        .child(pill(
+                            t!("connect.guide_tag", name = guide.display_name.as_str())
+                                .into_owned(),
+                            PillTone::Accent,
+                        )),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .line_height(px(16.))
+                        .text_color(rgb(p.ink_muted))
+                        .child(
+                            t!("connect.guide_desc", name = guide.display_name.as_str())
+                                .into_owned(),
+                        ),
+                ),
+        );
+
+    let copy_all_text = guide.text.clone();
+    let copy_mcp_text = guide.mcp_snippet.clone();
+    let header_right = h_flex()
+        .items_center()
+        .gap(px(SPACE_2))
+        .flex_wrap()
+        .flex_shrink_0()
+        .child(action_btn(
+            "cn-guide-copy-mcp",
+            t!("connect.guide_copy_mcp").into_owned(),
+            BtnKind::Secondary,
+            Some(IconName::Copy),
+            true,
+            copy_mcp_text.is_none(),
+            cx.listener(move |this, _, _, cx| {
+                if let Some(text) = copy_mcp_text.clone() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    this.show_toast(t!("connect.guide_copied_mcp").into_owned(), cx);
+                }
+            }),
+        ))
+        .child(action_btn(
+            "cn-guide-copy-all",
+            t!("connect.guide_copy_all").into_owned(),
+            BtnKind::Primary,
+            Some(IconName::Copy),
+            true,
+            false,
+            cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy_all_text.clone()));
+                this.show_toast(t!("connect.guide_copied_all").into_owned(), cx);
+            }),
+        ));
+
+    let guide_well = code_well()
+        .id("cn-guide-text")
+        .flex_1()
+        .min_w(px(0.))
+        .max_h(px(176.))
+        .overflow_y_scrollbar()
+        .child(guide.text.clone());
+
+    let mut steps: Vec<String> = Vec::new();
+    if ag.mcp_supported {
+        steps.push(t!("connect.guide_step_mcp").into_owned());
+    }
+    if ag.skill_supported {
+        steps.push(t!("connect.guide_step_skill").into_owned());
+    }
+    if ag.hook_supported {
+        steps.push(t!("connect.guide_step_hooks").into_owned());
+    }
+    if steps.is_empty() {
+        steps.push(t!("connect.guide_step_capture").into_owned());
+    }
+    steps.push(t!("connect.guide_step_verify").into_owned());
+
+    let side_panel = v_flex()
+        .w(px(232.))
+        .flex_shrink_0()
+        .gap(px(SPACE_GROUP))
+        .child(
+            div()
+                .text_size(px(FONT_CAPTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.ink_2))
+                .child(t!("connect.guide_side_title").into_owned()),
+        )
+        .children(steps.into_iter().enumerate().map(|(idx, step)| {
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(px(SPACE_2))
+                .child(
+                    div()
+                        .size(px(16.))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(rgb(p.bg_well))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .font_family(MONO_FONT)
+                        .text_size(px(FONT_MONO_META))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.ink_muted))
+                        .child(format!("{}", idx + 1)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(FONT_CAPTION))
+                        .line_height(px(16.))
+                        .text_color(rgb(p.ink))
+                        .child(step),
+                )
+        }))
+        .child(
+            h_flex()
+                .items_center()
+                .gap(px(SPACE_INLINE))
+                .child(
+                    Icon::new(IconName::ShieldCheck)
+                        .xsmall()
+                        .text_color(rgb(p.ok_dot)),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_CAPTION))
+                        .line_height(px(16.))
+                        .text_color(rgb(p.ink_muted))
+                        .child(t!("connect.guide_safe_note").into_owned()),
+                ),
+        );
+
+    card_surface()
+        .w_full()
+        .gap(px(SPACE_WELL))
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(px(SPACE_3))
+                .flex_wrap()
+                .child(header_left)
+                .child(header_right),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .items_start()
+                .gap(px(SPACE_3))
+                .child(guide_well)
+                .child(side_panel),
+        )
+        .into_any_element()
+}
+
 fn render_single_deck(
     app: &MemoryRecallApp,
     ag: &AgentConnectStatus,
@@ -1385,10 +1598,13 @@ fn render_single_deck(
     let hook_healthy = is_hook_healthy(ag);
     let is_writing = app.connect_writing_agents.contains(&ag.agent);
 
+    let guide_card = render_connect_guide_card(app, ag, cx);
+
     if !ag.detected {
-        return card_surface()
+        return v_flex()
             .w_full()
-            .child(empty_state_card(
+            .gap(px(SPACE_SECTION))
+            .child(card_surface().w_full().child(empty_state_card(
                 IconName::Plug,
                 t!("connect.agent_missing", name = ag.display_name.as_str()).into_owned(),
                 ag.config_path.clone(),
@@ -1407,7 +1623,8 @@ fn render_single_deck(
                     )
                     .into_any_element(),
                 ),
-            ))
+            )))
+            .child(guide_card)
             .into_any_element();
     }
 
@@ -1967,7 +2184,12 @@ fn render_single_deck(
             t!("connect.preview_failed", error = err).into_owned(),
         ));
     }
-    deck.into_any_element()
+    v_flex()
+        .w_full()
+        .gap(px(SPACE_SECTION))
+        .child(deck)
+        .child(guide_card)
+        .into_any_element()
 }
 
 // ---------------------------------------------------------------------------

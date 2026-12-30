@@ -572,6 +572,16 @@ pub fn build_cli() -> Command {
                         ),
                 )
                 .subcommand(
+                    Command::new("guide")
+                        .about("Generate a ready-to-send prompt that lets an agent configure memory-recall itself")
+                        .arg(
+                            Arg::new("agent")
+                                .long("agent")
+                                .default_value("generic")
+                                .help("Agent id or alias, or 'generic' for a custom client"),
+                        ),
+                )
+                .subcommand(
                     Command::new("install-skill")
                         .about("Install memory-recall SKILL.md into an agent's skills directory")
                         .arg(Arg::new("agent").long("agent").required(true))

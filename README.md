@@ -268,6 +268,10 @@ mrecall connect install-skill --agent claude
 # Non-destructive lifecycle hooks (claude, codex, antigravity, zcode, trae_cn, or all; trae_cn installs UserPromptSubmit/Stop capture hooks)
 mrecall install-hooks --agent claude
 mrecall install-hooks --agent claude --with-prompt-recall   # optional per-prompt keyword recall
+
+# Generate a copy-paste prompt that lets the user's own agent configure memory-recall
+mrecall connect guide --agent pi
+mrecall connect guide --agent generic --json
 ```
 
 ---

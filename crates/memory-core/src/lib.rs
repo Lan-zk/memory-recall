@@ -8,6 +8,7 @@ pub mod ai_provider;
 pub mod auto_organize;
 pub mod config;
 pub mod connect;
+pub mod connect_guide;
 pub mod db;
 pub mod distill;
 pub mod error;
@@ -68,6 +69,9 @@ pub use connect::{
     set_hook_enabled, set_hook_enabled_with_bin, set_hook_enabled_with_options,
     stable_mrecall_binary_path, test_agent_mcp_connection, test_mcp_binary, DevAgentRoutingGuard,
     DevRoutingRestoreReport, HomePaths,
+};
+pub use connect_guide::{
+    build_connect_guide, ConnectGuide, GENERIC_AGENT,
 };
 pub use db::{MemoryDb, LIVE_SIGNAL_FILE_NAME};
 pub use distill::{build_agent_summary_prompt, distill_project_memories, is_candidate_noise};
