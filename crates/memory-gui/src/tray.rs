@@ -211,7 +211,9 @@ pub fn configure_frosted_backdrop(window: &mut Window) {
     #[cfg(target_os = "macos")]
     window.set_background_appearance(WindowBackgroundAppearance::Blurred);
     #[cfg(target_os = "windows")]
-    window.set_background_appearance(WindowBackgroundAppearance::MicaBackdrop);
+    if crate::theme::mica_backdrop_available() {
+        window.set_background_appearance(WindowBackgroundAppearance::MicaBackdrop);
+    }
 }
 
 fn should_disable_os_tray(is_demo_mode: bool, is_dev_mode: bool) -> bool {

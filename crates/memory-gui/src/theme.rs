@@ -11,9 +11,15 @@
 //! - Main workspace sits inside an ~86% quiet matte glass floating inset sheet
 //!   (`bg_inset_rgba` + `border_inset_rgba`) while inner cards stay crisp (`bg_card`)
 //!   for zero readability noise over any wallpaper.
+//! - Windows 10 (build < 22621) has no Mica system backdrop: GPUI silently skips
+//!   `MicaBackdrop` there, and Win10's acrylic variant (`Blurred`) paints the
+//!   non-client resize border as a visible rim, so `pal()` swaps the frosted chrome
+//!   tokens for opaque equivalents composited over `bg_inset` instead of revealing
+//!   the raw desktop.
 //! - Follows OS Light/Dark appearance automatically unless overridden in Settings.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::LazyLock;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::spinner::Spinner;
@@ -386,12 +392,93 @@ pub const DARK_PALETTE: Palette = Palette {
     indigo_tint_strong: 0x1f344d,
 };
 
+/// Windows 10 (build < 22621) lacks `DWMWA_SYSTEMBACKDROP_TYPE`; GPUI's
+/// `dwm_set_window_composition_attribute` skips `MicaBackdrop` there, so the
+/// frosted chrome tokens would reveal the sharp desktop behind the window.
+pub(crate) fn mica_backdrop_available() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *AVAILABLE.get_or_init(|| windows_build_number() >= 22621)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_build_number() -> u32 {
+    #[repr(C)]
+    struct OsVersionInfoW {
+        size: u32,
+        major_version: u32,
+        minor_version: u32,
+        build_number: u32,
+        platform_id: u32,
+        csd_version: [u16; 128],
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        // RtlGetVersion instead of GetVersionExW, which reports the shimmed version.
+        fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
+    }
+    let mut info = OsVersionInfoW {
+        size: std::mem::size_of::<OsVersionInfoW>() as u32,
+        major_version: 0,
+        minor_version: 0,
+        build_number: 0,
+        platform_id: 0,
+        csd_version: [0; 128],
+    };
+    let status = unsafe { RtlGetVersion(&mut info) };
+    if status == 0 {
+        info.build_number
+    } else {
+        0
+    }
+}
+
+/// Alpha-composite `0xRRGGBBAA` over an opaque `0xRRGGBB`, returning `0xRRGGBBFF`.
+fn blend_over_opaque(fg_rgba: u32, base_rgb: u32) -> u32 {
+    let alpha = fg_rgba & 0xff;
+    let blend = |fg_shift: u32, base_shift: u32| -> u32 {
+        let fg = (fg_rgba >> fg_shift) & 0xff;
+        let bg = (base_rgb >> base_shift) & 0xff;
+        ((fg * alpha + bg * (255 - alpha) + 127) / 255) & 0xff
+    };
+    (blend(24, 16) << 24) | (blend(16, 8) << 16) | (blend(8, 0) << 8) | 0xff
+}
+
+/// Opaque stand-in for the frosted chrome tokens when no native Mica backdrop
+/// exists: each translucent chrome color is pre-composited over the solid inset base.
+fn opaque_chrome_fallback(base: &Palette) -> Palette {
+    let solid = base.bg_inset;
+    Palette {
+        chrome_rgba: blend_over_opaque(base.chrome_rgba, solid),
+        titlebar_rgba: blend_over_opaque(base.titlebar_rgba, solid),
+        sidebar_rgba: blend_over_opaque(base.sidebar_rgba, solid),
+        statusbar_rgba: blend_over_opaque(base.statusbar_rgba, solid),
+        chrome_border_rgba: blend_over_opaque(base.chrome_border_rgba, solid),
+        bg_inset_rgba: blend_over_opaque(base.bg_inset_rgba, solid),
+        border_inset_rgba: blend_over_opaque(base.border_inset_rgba, solid),
+        ..*base
+    }
+}
+
+static LIGHT_PALETTE_OPAQUE: LazyLock<Palette> =
+    LazyLock::new(|| opaque_chrome_fallback(&LIGHT_PALETTE));
+static DARK_PALETTE_OPAQUE: LazyLock<Palette> =
+    LazyLock::new(|| opaque_chrome_fallback(&DARK_PALETTE));
+
 #[inline]
 pub fn pal() -> &'static Palette {
-    if is_dark_mode() {
-        &DARK_PALETTE
-    } else {
-        &LIGHT_PALETTE
+    let opaque_chrome = !mica_backdrop_available();
+    match (is_dark_mode(), opaque_chrome) {
+        (true, true) => &DARK_PALETTE_OPAQUE,
+        (true, false) => &DARK_PALETTE,
+        (false, true) => &LIGHT_PALETTE_OPAQUE,
+        (false, false) => &LIGHT_PALETTE,
     }
 }
 
@@ -1666,7 +1753,35 @@ pub fn memory_kind_tone(kind: &str) -> PillTone {
 
 #[cfg(test)]
 mod tests {
-    use super::{agent_brand_svg_bytes, agent_compact_name, agent_dot_color};
+    use super::{
+        agent_brand_svg_bytes, agent_compact_name, agent_dot_color, blend_over_opaque,
+        opaque_chrome_fallback, DARK_PALETTE, LIGHT_PALETTE,
+    };
+
+    #[test]
+    fn opaque_chrome_fallback_makes_frosted_tokens_solid() {
+        assert_eq!(blend_over_opaque(0xffffff00, 0x123456), 0x123456ff);
+        assert_eq!(blend_over_opaque(0xffffff80, 0x000000), 0x808080ff);
+
+        for base in [&LIGHT_PALETTE, &DARK_PALETTE] {
+            let opaque = opaque_chrome_fallback(base);
+            for token in [
+                opaque.chrome_rgba,
+                opaque.titlebar_rgba,
+                opaque.sidebar_rgba,
+                opaque.statusbar_rgba,
+                opaque.chrome_border_rgba,
+                opaque.bg_inset_rgba,
+                opaque.border_inset_rgba,
+            ] {
+                assert_eq!(token & 0xff, 0xff, "chrome token stayed translucent");
+            }
+            assert_eq!(opaque.bg_inset, base.bg_inset);
+            assert_eq!(opaque.bg_card, base.bg_card);
+            assert_eq!(opaque.ink, base.ink);
+            assert_eq!(opaque.scroll_thumb_rgba, base.scroll_thumb_rgba);
+        }
+    }
 
     #[test]
     fn canonical_agents_have_brand_svgs_and_colors() {
