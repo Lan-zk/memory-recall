@@ -83,7 +83,7 @@ flowchart LR
 | **Gemini CLI** | ✅ (`session-*.json(l)`) | ✅ `gemini --resume <id>` | ✅ MCP + Skill | — |
 | **WorkBuddy** | ✅ (`projects/**/*.jsonl`) | ✅ JSONL + SQLite index | ✅ MCP + Skill | — |
 | **Hermes** | ✅ (read-only `state.db`) | ✅ `hermes --resume <id>` (when DB found) | — (capture only) | — |
-| **Pi CLI** | ✅ (active-branch JSONL) | ✅ `pi --session <path>` | — (capture only) | — |
+| **Pi CLI** | ✅ (active-branch JSONL) | ✅ `pi --session <path>` | ✅ MCP + Skill | — |
 | **oh-my-pi (`omp`)** | ✅ (`.jsonl` / `.jsonl.gz`) | ✅ `omp --session <path>` | — (capture only) | — |
 | **Qwen Work** | ✅ (SQLite / JSONL / JSON) | ✅ SQLite / JSONL write-back | — (capture only) | — |
 | **Trae CN** | ✅ (opt-in Hook + manual `.md`) | 📝 Handoff draft | ✅ Capture Hooks (`hooks.json`) | — |

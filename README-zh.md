@@ -83,7 +83,7 @@ flowchart LR
 | **Gemini CLI** | ✅（`session-*.json(l)`） | ✅ `gemini --resume <id>` | ✅ MCP + Skill | — |
 | **WorkBuddy** | ✅（`projects/**/*.jsonl`） | ✅ JSONL + SQLite 索引 | ✅ MCP + Skill | — |
 | **Hermes** | ✅（只读 `state.db`） | ✅ `hermes --resume <id>`（存在库时） | —（仅采集） | — |
-| **Pi CLI** | ✅（活跃分支 JSONL） | ✅ `pi --session <path>` | —（仅采集） | — |
+| **Pi CLI** | ✅（活跃分支 JSONL） | ✅ `pi --session <path>` | ✅ MCP + Skill | — |
 | **oh-my-pi (`omp`)** | ✅（`.jsonl` / `.jsonl.gz`） | ✅ `omp --session <path>` | —（仅采集） | — |
 | **千问办公** | ✅（SQLite / JSONL / JSON） | ✅ SQLite / JSONL 回写 | —（仅采集） | — |
 | **Trae CN** | ✅（Hook 主动采集 + 手动 `.md`） | 📝 交接提示词草稿 | ✅ 采集 Hooks（`hooks.json`） | — |

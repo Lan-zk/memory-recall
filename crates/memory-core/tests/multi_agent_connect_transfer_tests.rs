@@ -275,11 +275,13 @@ fn connect_and_uninstall_roundtrip_new_agents_dsh_yaml_and_trae_hooks() {
     .unwrap();
 
     // Sync-only agents reject MCP / Skill operations cleanly
-    assert!(preview_mcp_patch(&paths, "pi", ConnectScope::FullArchive, None, "mrecall").is_err());
+    assert!(
+        preview_mcp_patch(&paths, "hermes", ConnectScope::FullArchive, None, "mrecall").is_err()
+    );
     assert!(install_skill(&paths, &skill_src, "hermes", &mem_home.backups_dir()).is_err());
 
-    // MCP + Skill patch for cursor, gemini_cli, workbuddy, and DSH YAML
-    for agent in ["cursor", "gemini_cli", "workbuddy", "dsh"] {
+    // MCP + Skill patch for cursor, gemini_cli, workbuddy, DSH YAML, and Pi CLI
+    for agent in ["cursor", "gemini_cli", "workbuddy", "dsh", "pi"] {
         let preview =
             preview_mcp_patch(&paths, agent, ConnectScope::FullArchive, None, "mrecall").unwrap();
         apply_mcp_patch(&mem_home.backups_dir(), &preview).unwrap();
@@ -312,11 +314,18 @@ fn connect_and_uninstall_roundtrip_new_agents_dsh_yaml_and_trae_hooks() {
     assert!(find("workbuddy").mcp_configured && find("workbuddy").skill_installed);
     assert!(find("dsh").mcp_configured && find("dsh").skill_installed);
     assert!(find("trae_cn").hook_enabled && !find("trae_cn").mcp_supported);
-    assert!(find("pi").detected && !find("pi").mcp_supported && !find("pi").hook_supported);
+    assert!(find("pi").detected
+        && find("pi").mcp_supported
+        && find("pi").mcp_configured
+        && find("pi").skill_installed
+        && !find("pi").hook_supported);
     assert_eq!(
         find("pi").config_path,
-        root.join(".pi/agent/sessions").to_string_lossy()
+        root.join(".pi").join("agent").join("mcp.json").to_string_lossy()
     );
+    let pi_mcp = fs::read_to_string(root.join(".pi/agent/mcp.json")).unwrap();
+    assert!(pi_mcp.contains("\"mcpServers\"") && pi_mcp.contains("\"memory-recall\""));
+    assert!(root.join(".pi/agent/skills/memory-recall/SKILL.md").is_file());
     assert_eq!(
         find("omp").config_path,
         root.join(".omp/agent/sessions").to_string_lossy()
@@ -337,7 +346,7 @@ fn connect_and_uninstall_roundtrip_new_agents_dsh_yaml_and_trae_hooks() {
 
     // Uninstall plan & execution must cleanly remove everything without touching user entries
     let plan = inspect_uninstall_plan(&mem_home, &paths).unwrap();
-    assert_eq!(plan.agents.len(), 5);
+    assert_eq!(plan.agents.len(), 6);
     let report = execute_uninstall(
         &mem_home,
         &paths,
@@ -358,6 +367,10 @@ fn connect_and_uninstall_roundtrip_new_agents_dsh_yaml_and_trae_hooks() {
     let trae_cleaned = fs::read_to_string(root.join(".trae-cn/hooks.json")).unwrap();
     assert!(trae_cleaned.contains("echo keep-me"));
     assert!(!trae_cleaned.contains("trae-capture"));
+
+    let pi_cleaned = fs::read_to_string(root.join(".pi/agent/mcp.json")).unwrap();
+    assert!(!pi_cleaned.contains("memory-recall"));
+    assert!(!root.join(".pi/agent/skills/memory-recall/SKILL.md").exists());
 }
 
 #[test]

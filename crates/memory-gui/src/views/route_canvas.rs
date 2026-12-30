@@ -93,7 +93,6 @@ fn live_signal_events<'a>(
     out
 }
 
-const TOP_AGENTS: [&str; 5] = ["claude", "codex", "antigravity", "opencode", "dsh"];
 const ALL_ROUTE_AGENTS: [&str; 16] = [
     "claude",
     "codex",
@@ -476,7 +475,7 @@ pub fn render_route_canvas(
     let model = build_flow_model(app, compact, active_l0_all, active_l1_all, &live_events);
     let animate_live = app.route_replay_enabled && !app.is_demo_mode;
     let canvas_h = if compact { CANVAS_H_COMPACT } else { CANVAS_H };
-    let layout = StageLayout::new(compact);
+    let layout = StageLayout::new(compact).with_agent_count(model.agents.len());
 
     let status_badge = if let Some((_, b)) = scrub_bucket {
         pill(
@@ -1304,14 +1303,14 @@ fn render_agent_hover_tooltip(
     let top_y = base_y + dy + layout.medallion_size * 0.5 + 32.0;
     let status_text = if ag.wired {
         t!("route.agent_wired").into_owned()
-    } else if ag.detected {
+    } else if ag.detected || ag.is_active {
         t!("route.agent_detected").into_owned()
     } else {
         t!("route.agent_missing").into_owned()
     };
     let status_tone = if ag.wired {
         PillTone::Ok
-    } else if ag.detected {
+    } else if ag.detected || ag.is_active {
         PillTone::Ochre
     } else {
         PillTone::Neutral
@@ -1853,14 +1852,14 @@ fn render_stage_inspector_dock(
             if let Some(ag) = model.agents.get(idx) {
                 let status_text = if ag.wired {
                     t!("route.agent_wired").into_owned()
-                } else if ag.detected {
+                } else if ag.detected || ag.is_active {
                     t!("route.agent_detected").into_owned()
                 } else {
                     t!("route.agent_missing").into_owned()
                 };
                 let status_tone = if ag.wired {
                     PillTone::Ok
-                } else if ag.detected {
+                } else if ag.detected || ag.is_active {
                     PillTone::Ochre
                 } else {
                     PillTone::Neutral
@@ -2180,30 +2179,37 @@ fn select_top_agents(
             .then_with(|| a.5.cmp(&b.5))
     });
     let rank_order: Vec<&'static str> = ranked.iter().map(|x| x.0).collect();
-    // Active agents claim orbit seats first (most recent first), then fill by 7d activity.
+    let detected_ids: Vec<&'static str> = ranked
+        .iter()
+        .filter(|x| x.3 || active_external_agents.contains(&x.0))
+        .map(|x| x.0)
+        .collect();
+    pick_orbit_seats(&rank_order, &detected_ids, active_external_agents)
+}
+
+/// Pick at most 5 orbit seats: active agents first (recency order), then remaining detected
+/// agents in rank order. Uninstalled/undetected agents never occupy a seat, so fewer than 5
+/// agents simply leaves empty arc slots; the result is re-sorted into stable rank order.
+fn pick_orbit_seats(
+    rank_order: &[&'static str],
+    detected_ids: &[&'static str],
+    active_external_agents: &[&'static str],
+) -> Vec<&'static str> {
     let mut picked: Vec<&'static str> = Vec::with_capacity(5);
     for &id in active_external_agents {
         if picked.len() >= 5 {
             break;
         }
-        if !picked.contains(&id) {
+        if ALL_ROUTE_AGENTS.contains(&id) && !picked.contains(&id) {
             picked.push(id);
         }
     }
-    for &id in &rank_order {
+    for &id in detected_ids {
         if picked.len() >= 5 {
             break;
         }
         if !picked.contains(&id) {
             picked.push(id);
-        }
-    }
-    for &fb in &TOP_AGENTS {
-        if picked.len() >= 5 {
-            break;
-        }
-        if !picked.contains(&fb) {
-            picked.push(fb);
         }
     }
     // Restore the stable 7d ranking order so orbit slots do not jump between frames.
@@ -2956,6 +2962,7 @@ struct StageLayout {
     dock_pull: f32,
     l1_y: f32,
     l2_max_bar_h: f32,
+    agent_count: usize,
 }
 
 impl StageLayout {
@@ -2972,6 +2979,7 @@ impl StageLayout {
                 dock_pull: 0.0,
                 l1_y: 294.0,
                 l2_max_bar_h: 42.0,
+                agent_count: AGENT_ANGLE_OFFSETS.len(),
             }
         } else {
             Self {
@@ -2985,12 +2993,30 @@ impl StageLayout {
                 dock_pull: 0.0,
                 l1_y: 362.0,
                 l2_max_bar_h: 54.0,
+                agent_count: AGENT_ANGLE_OFFSETS.len(),
             }
         }
     }
 
+    /// Spread `count` medallions symmetrically around the top of the orbital arc.
+    const fn with_agent_count(mut self, count: usize) -> Self {
+        self.agent_count = count;
+        self
+    }
+
     fn agent_angle(self, idx: usize) -> f32 {
-        -FRAC_PI_2 + AGENT_ANGLE_OFFSETS[idx.min(4)]
+        let count = self.agent_count.clamp(1, AGENT_ANGLE_OFFSETS.len());
+        let last = count - 1;
+        let offset = if count == AGENT_ANGLE_OFFSETS.len() {
+            AGENT_ANGLE_OFFSETS[idx.min(last)]
+        } else if last == 0 {
+            0.0
+        } else {
+            let span =
+                AGENT_ANGLE_OFFSETS[AGENT_ANGLE_OFFSETS.len() - 1] - AGENT_ANGLE_OFFSETS[0];
+            AGENT_ANGLE_OFFSETS[0] + span * (idx.min(last) as f32) / (last as f32)
+        };
+        -FRAC_PI_2 + offset
     }
 
     /// Exact `(base_nx, base_y, dock_dx, dock_dy)` matching both canvas and `relative()` overlays.
@@ -6318,15 +6344,17 @@ mod tests {
         build_l1_orbs, compute_coin_pose, compute_l2_bars, eval_condensation_streams,
         eval_write_resonance, format_compact_count, format_int_commas, hub_ripple_progress,
         is_event_live, l2_bar_height, l2_traveling_crest, live_signal_events,
-        normalize_agent_id, project_3d,
+        normalize_agent_id, pick_orbit_seats, project_3d,
         resolve_signal_orb_idx, sample_condensation_slots, shortest_angle_diff, tier_write_color,
         ActiveCondensationSlot, FlowModel, StageGeom, StageLayout, AMBIENT_CONDENSATION_SEED,
-        CANVAS_H, L2_BAR_COUNT, LIVE_SIGNAL_WINDOW_SECS, TOP_AGENTS,
+        CANVAS_H, L2_BAR_COUNT, LIVE_SIGNAL_WINDOW_SECS,
     };
     use crate::theme::pal;
     use std::f32::consts::PI;
     use gpui_kit::{point, px, size, Bounds};
     use memory_core::{CacheEventRecord, MemoryRecord, NativeMemoryRecord};
+
+    const TEST_AGENTS: [&str; 5] = ["claude", "codex", "antigravity", "opencode", "dsh"];
 
     fn mk_mem(id: &str, kind: &str, project: &str, updated_at: &str) -> MemoryRecord {
         MemoryRecord {
@@ -6415,7 +6443,7 @@ mod tests {
 
     #[test]
     fn l1_orbs_reflect_real_kinds_only_and_handle_empty() {
-        let (empty_orbs, empty_kinds) = build_l1_orbs(&[], &[], false, true, &TOP_AGENTS);
+        let (empty_orbs, empty_kinds) = build_l1_orbs(&[], &[], false, true, &TEST_AGENTS);
         assert!(empty_orbs.is_empty());
         assert!(empty_kinds.is_empty());
 
@@ -6428,7 +6456,7 @@ mod tests {
             mk_native("n1", "fact", "alpha", None),
             mk_native("n2", "decision", "alpha", Some("1")), // already adopted, must not duplicate
         ];
-        let (orbs, top_kinds) = build_l1_orbs(&refs, &natives, false, true, &TOP_AGENTS);
+        let (orbs, top_kinds) = build_l1_orbs(&refs, &natives, false, true, &TEST_AGENTS);
         assert_eq!(orbs.len(), 5, "adopted native memory should not duplicate");
         assert_eq!(top_kinds.len(), 2);
         assert_eq!(top_kinds[0].1, 2);
@@ -6499,7 +6527,7 @@ mod tests {
             })
             .collect();
         let refs: Vec<&MemoryRecord> = recs.iter().collect();
-        let (orbs, _) = build_l1_orbs(&refs, &[], false, false, &TOP_AGENTS);
+        let (orbs, _) = build_l1_orbs(&refs, &[], false, false, &TEST_AGENTS);
         let ardea_idx = orbs.iter().position(|o| o.project == "ardea").unwrap();
         let ev = CacheEventRecord {
             id: 42,
@@ -6569,7 +6597,7 @@ mod tests {
         let m1 = mk_mem("1", "decision", "a", "2026-12-27T12:00:00Z");
         let m2 = mk_mem("2", "verify", "b", "2026-12-27T11:00:00Z");
         let refs = [&m1, &m2];
-        let (orbs, _) = build_l1_orbs(&refs, &[], false, true, &TOP_AGENTS);
+        let (orbs, _) = build_l1_orbs(&refs, &[], false, true, &TEST_AGENTS);
 
         for orb in &orbs {
             let p0 = g.droplet_pos(orb, 0.0, true);
@@ -6619,7 +6647,7 @@ mod tests {
             })
             .collect();
         let refs: Vec<&MemoryRecord> = recs.iter().collect();
-        let (orbs, _) = build_l1_orbs(&refs, &[], false, true, &TOP_AGENTS);
+        let (orbs, _) = build_l1_orbs(&refs, &[], false, true, &TEST_AGENTS);
 
         let dummy_model = FlowModel {
             agents: Vec::new(),
@@ -6741,7 +6769,7 @@ mod tests {
             .map(|i| mk_mem(&i.to_string(), "decision", "proj-a", &format!("2026-12-27T1{i}:00:00Z")))
             .collect();
         let refs: Vec<&MemoryRecord> = recs.iter().collect();
-        let (orbs, _) = build_l1_orbs(&refs, &[], false, true, &TOP_AGENTS);
+        let (orbs, _) = build_l1_orbs(&refs, &[], false, true, &TEST_AGENTS);
         let s1 = sample_condensation_slots(&orbs, "proj-a", false, 3.25, AMBIENT_CONDENSATION_SEED);
         let s2 = sample_condensation_slots(&orbs, "proj-a", false, 3.25, AMBIENT_CONDENSATION_SEED);
         assert_eq!(s1.len(), s2.len());
@@ -6819,5 +6847,69 @@ mod tests {
         assert_eq!(normalize_agent_id("agy"), "antigravity");
         assert_eq!(normalize_agent_id("builtin:openai"), "builtin");
         assert_eq!(normalize_agent_id("builtin"), "builtin");
+    }
+
+    #[test]
+    fn orbit_seats_only_include_detected_or_active_agents() {
+        let rank = [
+            "claude",
+            "codex",
+            "antigravity",
+            "opencode",
+            "dsh",
+            "zcode",
+            "pi",
+        ];
+        // Only claude and pi are installed: uninstalled zcode/dsh must not fill empty seats.
+        let picked = pick_orbit_seats(&rank, &["pi", "claude"], &[]);
+        assert_eq!(picked, vec!["claude", "pi"]);
+        // No detected or active agents leaves the orbit empty.
+        assert!(pick_orbit_seats(&rank, &[], &[]).is_empty());
+        // Active agents claim seats first even if detection missed them.
+        let picked = pick_orbit_seats(
+            &rank,
+            &[
+                "claude",
+                "codex",
+                "antigravity",
+                "opencode",
+                "dsh",
+                "pi",
+            ],
+            &["pi"],
+        );
+        assert_eq!(
+            picked,
+            vec!["claude", "codex", "antigravity", "opencode", "pi"]
+        );
+        // Unknown ids never take a seat.
+        assert!(pick_orbit_seats(&rank, &[], &["unknown"]).is_empty());
+    }
+
+    #[test]
+    fn stage_layout_spreads_variable_agent_counts_symmetrically() {
+        let top = -std::f32::consts::FRAC_PI_2;
+        let full = StageLayout::new(false);
+
+        let single = StageLayout::new(false).with_agent_count(1);
+        assert!((single.agent_angle(0) - top).abs() < 1e-6);
+
+        let two = StageLayout::new(false).with_agent_count(2);
+        assert!((two.agent_angle(0) - full.agent_angle(0)).abs() < 1e-6);
+        assert!((two.agent_angle(1) - full.agent_angle(4)).abs() < 1e-6);
+
+        let three = StageLayout::new(false).with_agent_count(3);
+        assert!((three.agent_angle(1) - top).abs() < 1e-6);
+        assert!(((three.agent_angle(0) - top) + (three.agent_angle(2) - top)).abs() < 1e-5);
+
+        let four = StageLayout::new(false).with_agent_count(4);
+        assert!((four.agent_angle(0) - full.agent_angle(0)).abs() < 1e-6);
+        assert!((four.agent_angle(3) - full.agent_angle(4)).abs() < 1e-6);
+        assert!(((four.agent_angle(1) - top) + (four.agent_angle(2) - top)).abs() < 1e-5);
+
+        // Five agents keep the original fixed template offsets.
+        for idx in 0..5 {
+            assert!((full.agent_angle(idx) - StageLayout::new(true).with_agent_count(5).agent_angle(idx)).abs() < 1e-6);
+        }
     }
 }

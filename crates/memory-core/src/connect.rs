@@ -132,8 +132,8 @@ pub(crate) const KNOWN_AGENTS: &[AgentSpec] = &[
     AgentSpec {
         id: "pi",
         display: "Pi CLI",
-        mcp_supported: false,
-        skill_supported: false,
+        mcp_supported: true,
+        skill_supported: true,
         hook_supported: false,
     },
     AgentSpec {
@@ -264,6 +264,15 @@ impl HomePaths {
             })
     }
 
+    /// Pi CLI agent config directory (`$PI_CODING_AGENT_DIR` or `~/.pi/agent`).
+    fn pi_agent_dir(&self) -> PathBuf {
+        if self.is_isolated {
+            self.home_dir.join(".pi").join("agent")
+        } else {
+            crate::adapters::pi_omp::resolve_pi_agent_dir(&self.home_dir)
+        }
+    }
+
     fn has_cli_binary(&self, bin: &str) -> bool {
         if self.is_isolated {
             return false;
@@ -356,6 +365,7 @@ impl HomePaths {
             "cursor" => Ok(self.home_dir.join(".cursor/mcp.json")),
             "gemini_cli" => Ok(self.home_dir.join(".gemini/settings.json")),
             "workbuddy" => Ok(self.home_dir.join(".workbuddy/mcp.json")),
+            "pi" => Ok(self.pi_agent_dir().join("mcp.json")),
             other => Err(MemoryError::Unsupported(format!(
                 "MCP auto-configuration is not supported for {other}"
             ))),
@@ -479,6 +489,7 @@ impl HomePaths {
             "cursor" => Ok(self.home_dir.join(".cursor/skills/memory-recall/SKILL.md")),
             "gemini_cli" => Ok(self.home_dir.join(".gemini/skills/memory-recall/SKILL.md")),
             "workbuddy" => Ok(self.home_dir.join(".workbuddy/skills/memory-recall/SKILL.md")),
+            "pi" => Ok(self.pi_agent_dir().join("skills/memory-recall/SKILL.md")),
             other => Err(MemoryError::Unsupported(format!(
                 "skills are not supported for {other}"
             ))),

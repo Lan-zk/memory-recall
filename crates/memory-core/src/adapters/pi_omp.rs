@@ -18,36 +18,46 @@ use crate::text::{normalize_timestamp, truncate_chars};
 
 const OMP_MAX_DECOMPRESSED_BYTES: u64 = 256 << 20;
 
+fn expand_home_path(raw: &str, home: &Path) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        return Some(home.join(rest));
+    }
+    let p = PathBuf::from(trimmed);
+    p.is_absolute().then_some(p)
+}
+
+/// Resolve the Pi CLI agent config directory honoring `PI_CODING_AGENT_DIR`
+/// (default `~/.pi/agent`), where `mcp.json`, `skills/`, and `settings.json` live.
+pub fn resolve_pi_agent_dir(home: &Path) -> PathBuf {
+    std::env::var("PI_CODING_AGENT_DIR")
+        .ok()
+        .and_then(|v| expand_home_path(&v, home))
+        .unwrap_or_else(|| home.join(".pi/agent"))
+}
+
 /// Resolve Pi CLI sessions directory honoring `PI_CODING_AGENT_DIR`,
 /// `PI_CODING_AGENT_SESSION_DIR`, and `<agent>/settings.json` `sessionDir`.
 pub fn resolve_pi_sessions_dir(home: &Path) -> PathBuf {
-    let expand = |raw: &str| -> Option<PathBuf> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
-            return Some(home.join(rest));
-        }
-        let p = PathBuf::from(trimmed);
-        p.is_absolute().then_some(p)
-    };
-
-    let agent_dir = std::env::var("PI_CODING_AGENT_DIR")
-        .ok()
-        .and_then(|v| expand(&v))
-        .unwrap_or_else(|| home.join(".pi/agent"));
+    let agent_dir = resolve_pi_agent_dir(home);
 
     if let Some(custom) = std::env::var("PI_CODING_AGENT_SESSION_DIR")
         .ok()
-        .and_then(|v| expand(&v))
+        .and_then(|v| expand_home_path(&v, home))
     {
         return custom;
     }
 
     if let Ok(raw) = fs::read_to_string(agent_dir.join("settings.json")) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            if let Some(custom) = val.get("sessionDir").and_then(Value::as_str).and_then(expand) {
+            if let Some(custom) = val
+                .get("sessionDir")
+                .and_then(Value::as_str)
+                .and_then(|v| expand_home_path(v, home))
+            {
                 return custom;
             }
         }
