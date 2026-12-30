@@ -2,6 +2,19 @@
 
 All notable changes to Memory Recall are documented in this file.
 
+## [0.2.11] - 2026-12-30
+
+### 🧭 记忆防过时、单活防冲突与三路开场画像
+- **纯 Rust 源码锚点引擎（`anchors.rs`）**：写入期实测校验 `(path, symbol)` 锚点（单文件 `<= 512 KB`、密钥过滤、唯一文件名解析、每卡上限 3 个）；读取期基于当前 `cwd`（兼容 Git / Orca Worktree `.git` 文件）做无状态静默抑制，绝不改写共享库。
+- **三路 `SessionStart` 自动画像**：子代理或 `MEMORY_RECALL_CLEAN=1`（同时注入无头整理/交接 CLI 子进程）走 `subagent_clean`（0 Token）；Git 仓库/Worktree 主会话走 `repo_clean_contract`（精简 L0 + 最多 12 条 / `900 tok` `<context_pointers>` 超薄路径线索表，惰性回填存量线索）；`orca_bot` / `grok_bot` / 非 Git 目录走 `companion_partner`（`2000 tok` 连续搭档全文摘要）；全部画像移除开场 `<status ... />` 提醒。
+- **整理演化与单活防冲突**：修复增量整理触发 `L0_REGROUND_INTERVAL` 或淘汰后重接地误抹 `<existing_l0>` 的问题；`DirectApply` 高置信重叠新卡将旧卡转为 `stale` 并记录 `superseded_by_id`，弱置信重叠挑战卡直接丢弃；12 槽热缓存 LRU 淘汰优先保护 `rule` 红线，并纳入回滚快照；按证据强度判断记忆更新并细化 L0 准入与 L1 经验提取（`b5d275f`）。
+- **CLI / MCP / 文档同步**：新增 `mrecall memory audit [--apply]` 及 `add`/`propose`/`l1-write` 的 `--anchor <PATH[:SYMBOL]>`；MCP `get_project_context` 支持 `cwd` 过滤，`memory_l1_write` / `propose_project_memory` 支持 `anchors` 与 `cwd`；同步更新 `SKILL.md`、`AGENTS.md`、中英文 README。
+
+### 🔌 多 Agent 接入与桌面端优化
+- **DSH 与 Pi CLI 接入**：支持 DSH desktop/tui 的 MCP 与 Hooks 接入，支持 Pi CLI 的 MCP / Skill 接入；实时流转仅展示已检测或活跃 Agent。
+- **接入体验统一**：接入页统一全库并合并一键接入；新增按 Agent 生成的接入说明（CLI + GUI）。
+- **Windows 兼容修复**：Win10 无 Mica 时使用不透明 chrome 兜底调色板，避免外框透出桌面。
+
 ## [0.2.10] - 2026-12-29
 
 ### 🔄 实时记忆流转多 Agent 并发
