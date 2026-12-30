@@ -114,10 +114,10 @@ flowchart LR
 - **纯 Rust 进程内 HTTP 引擎**：基于 `reqwest` + `rustls-tls` + `socks`，零 Node / Python 依赖；原生内置 **OpenAI**、**Claude (Anthropic)**、**Gemini**、**DeepSeek**、**Kimi**、**Qwen（通义千问）**、**智谱 GLM**、**MiniMax**、**Ollama** 以及任意 OpenAI / Anthropic 兼容网关支持。
 - **一键只读识别与预览导入**：支持从本机 **`cc-switch`**、**`Magpie`** 或粘贴的 JSON 中只读扫描已有模型与密钥，先预览勾选再导入，无需重复填表。
 - **本地 CLI 兜底与零 LLM 蒸馏**：不配 API Key 也能用——既可调用本机已装好的无头 CLI（`mrecall organize --agent claude|codex|opencode|dsh`，支持 `--rollback <run_id>` 一键回滚 L0），也可运行完全确定性的零 LLM 提取（`mrecall distill`）。
-- **防冲突 L0/L1 演进与热缓存轮换**：向整理模型传入活跃 L1 的 ID、日期与摘要以显式淘汰被推翻的旧决策；12 槽热缓存（`auto_load`）采用 LRU 轮换并纳入回滚快照；全量整理按尾部轮次采样保住最终结论；淘汰旧卡后自动触发 L0 脱锚重写，增量截断时免除长冷却以尽快追平。
+- **防冲突 L0/L1 演进与源码锚点保鲜**：向整理模型传入活跃 L1 的 ID、日期与摘要，被推翻的旧决策直接转为带 `superseded_by_id` 的 `stale` 状态（不再双卡并存冲突），弱置信重叠提议直接丢弃；12 槽热缓存 LRU 轮换优先保护 `rule` 红线并纳入回滚快照；增量整理保留 `<existing_l0>`（仅全量整理执行周期/淘汰后重接地）；写入期可选校验并绑定最多 3 个仓库相对 `(path, symbol)` 锚点（纯本地零 LLM），增量截断时免除长冷却以尽快追平。
 
 ### 零 Node 依赖的 CLI（`mrecall`）、MCP Server 与 Agent Skill
-- **`mrecall` 命令行**：单文件纯 Rust 二进制，包揽增量同步、文件监听、中英文 BM25 检索、记忆治理、原生迁移与接入自检（自动维护 `<MEMORY_RECALL_HOME>/bin/mrecall(.exe)` 稳定入口，Antigravity 优先写入 `~/.gemini/config/mcp_config.json` 与 `~/.gemini/config/hooks.json` 并输出严格 protojson `injectSteps`，Codex 自动补全 `[features] hooks = true`，Claude/Codex/ZCode 的 `session-start` / `user-prompt-submit` 输出标准 `hookSpecificOutput.additionalContext`）。
+- **`mrecall` 命令行**：单文件纯 Rust 二进制，包揽增量同步、文件监听、中英文 BM25 检索、记忆治理（含默认只读的 `mrecall memory audit [--apply]` 与 `--anchor path[:symbol]`）、原生迁移与接入自检（自动维护 `<MEMORY_RECALL_HOME>/bin/mrecall(.exe)` 稳定入口，Antigravity 优先写入 `~/.gemini/config/mcp_config.json` 与 `~/.gemini/config/hooks.json` 并输出严格 protojson `injectSteps`，Codex 自动补全 `[features] hooks = true`，`session-start` 按三路画像自动分流：子代理或 `MEMORY_RECALL_CLEAN=1` 零注入、Git 仓库/Worktree 主会话输出精简 L0 与按当前工作树静默过滤的 `<context_pointers>` 超薄路径线索、Bot/非 Git 伴随会话保持连续搭档全文摘要）。
 - **`memory-mcp` 服务**：高性能 stdio JSON-RPC 2.0 服务（兼容换行分隔与 `Content-Length` 帧协议），提供 **17 个 MCP 工具**与 **4 个 MCP 资源**，所有调用耗时与脱敏参数均记录在 `mcp_traces` 审计表中。
 - **开箱即用的 Agent Skill（[`skills/memory-recall`](skills/memory-recall/SKILL.md)）**：让 Agent 在听到“上次怎么修的”“接着刚才 Codex 的进度做”或同一报错连续失败两次时主动检索记忆，彻底告别脆弱的 Node 包装脚本。
 

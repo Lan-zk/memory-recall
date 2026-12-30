@@ -6376,6 +6376,8 @@ mod tests {
             created_at: updated_at.into(),
             updated_at: updated_at.into(),
             invalidated_at: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         }
     }
 

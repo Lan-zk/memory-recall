@@ -326,6 +326,21 @@ pub enum ConflictResolution {
     Merge,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MemoryAnchor {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorVerdict {
+    Unanchored,
+    Verified,
+    Suppressed,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryRecord {
     pub id: String,
@@ -346,9 +361,13 @@ pub struct MemoryRecord {
     pub created_at: String,
     pub updated_at: String,
     pub invalidated_at: Option<String>,
+    #[serde(default)]
+    pub anchors: Vec<MemoryAnchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MemoryInput {
     pub id: Option<String>,
     pub scope: String,
@@ -363,6 +382,10 @@ pub struct MemoryInput {
     pub source_session_id: Option<String>,
     pub source_event_id: Option<i64>,
     pub source_agent: Option<String>,
+    #[serde(default)]
+    pub anchors: Vec<MemoryAnchor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -418,6 +441,8 @@ pub struct ColdCardIndexItem {
     pub kind: String,
     pub title: String,
     pub token_estimate: i64,
+    #[serde(default)]
+    pub anchors: Vec<MemoryAnchor>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

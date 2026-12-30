@@ -126,6 +126,8 @@ pub fn distill_project_memories(
             source_session_id: Some(c.session_id),
             source_event_id: Some(c.event_id),
             source_agent: Some(c.source_agent),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         };
         if auto_approve {
             let mut m = propose_memory(db, &input)?;

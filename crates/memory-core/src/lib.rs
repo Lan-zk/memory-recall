@@ -5,6 +5,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 
 pub mod adapters;
 pub mod ai_provider;
+pub mod anchors;
 pub mod auto_organize;
 pub mod config;
 pub mod connect;
@@ -40,6 +41,11 @@ pub use ai_provider::{
     uses_anthropic_messages_api, AiApiStyle, AiAuthMethod, AiConfig, AiConfigItem,
     AiConnectionTestResult, AiModelListItem, AiProvider, AiReasoningLevel, BuiltinLlmResponse,
     DbxImportReport, DEFAULT_MAX_RETRIES, MAGPIE_GATEWAY_IMPORT_ID, MAX_MAX_RETRIES,
+};
+pub use anchors::{
+    audit_project_memories, evaluate_anchors, find_git_worktree_root, format_anchor_scope,
+    ground_anchors, parse_anchor_spec, text_has_anchor_hints, MemoryAuditItem, MemoryAuditReport,
+    MAX_CARD_ANCHORS,
 };
 pub use auto_organize::{
     evaluate_auto_organize_candidates, get_daily_organize_usage, get_organize_watermark,
@@ -88,11 +94,12 @@ pub use i18n::{
 };
 pub use markdown_sync::{has_static_ai_memory_sync, sync_project_markdown};
 pub use memory_mgr::{
-    approve_memory, archive_memory, bulk_resolve_legacy_pending, delete_memory,
-    find_similar_memories, get_memory, get_project_context, get_project_context_with_options,
-    invalidate_memory, list_memories, propose_memory, prune_noise_memories, read_l0,
-    resolve_conflict, search_memories, upsert_memory, write_l0, MEMORY_GUARDRAIL_NOTICE,
-    MEMORY_GUARDRAIL_NOTICE_ZH,
+    approve_memory, archive_memory, backfill_project_anchors, bulk_resolve_legacy_pending,
+    delete_memory, find_similar_memories, get_memory, get_project_context,
+    get_project_context_for_cwd, get_project_context_with_options, invalidate_memory,
+    list_memories, propose_memory, prune_noise_memories, read_l0, resolve_conflict,
+    search_memories, supersede_memory, update_memory_anchors, upsert_memory, write_l0,
+    MEMORY_GUARDRAIL_NOTICE, MEMORY_GUARDRAIL_NOTICE_ZH,
 };
 pub use models::*;
 pub use native_memories::{

@@ -754,6 +754,8 @@ fn cli_hooks_trae_single_stdin_stop_fail_closed_session_start_and_recall_snr() {
             source_session_id: None,
             source_event_id: None,
             source_agent: Some("claude".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -1224,4 +1226,229 @@ fn cli_feedback_mr_f2_f3_f4_f5_f6_f7_and_orca_bot_attribution() {
             .any(|u| u["agent"] == "orca_bot"),
         "expected orca_bot telemetry in {stats}"
     );
+}
+
+#[test]
+fn session_start_three_profiles_anchors_and_memory_audit() {
+    let fake_home = TempDir::new().unwrap();
+    let mem_home = TempDir::new().unwrap();
+    let home_obj = memory_core::MemoryHome::from_path(mem_home.path());
+    home_obj.ensure_dirs().unwrap();
+    let tmp = TempDir::new().unwrap();
+    let wt_dir = tmp.path().join("orca-wt");
+    fs::create_dir_all(wt_dir.join("src")).unwrap();
+    // Simulate a Git/Orca worktree where `.git` is a regular file.
+    fs::write(wt_dir.join(".git"), "gitdir: /repo/.git/worktrees/orca-wt\n").unwrap();
+    fs::write(
+        wt_dir.join("src/watcher.rs"),
+        "pub const WATCH_TARGET: &str = \".live-signal\";\n",
+    )
+    .unwrap();
+    let wt_str = wt_dir.to_string_lossy().into_owned();
+    let project_name = memory_core::resolve_project_key(&wt_str);
+
+    // Write L0 brief and an anchored pitfall card + unanchored rule + unanchored decision via CLI.
+    let db = memory_core::MemoryDb::open_home(&home_obj).unwrap();
+    memory_core::write_l0(&db, &project_name, "Repo invariant brief.", Some("claude")).unwrap();
+    drop(db);
+
+    let large_body = format!(
+        "Watching memory.db triggers Windows NTFS WAL loop. {}",
+        "detailed_regression_context ".repeat(160)
+    );
+    let anchored_card = run_json(mrecall_cmd(&fake_home, &mem_home).args([
+        "--project",
+        &wt_str,
+        "memory",
+        "l1-write",
+        "--kind",
+        "pitfall",
+        "--title",
+        "DB signal only watches .live-signal",
+        "--body",
+        &large_body,
+        "--anchor",
+        "src/watcher.rs:.live-signal",
+        "--anchor",
+        "src/missing.rs:nope",
+        "--auto-load",
+    ]));
+    assert_eq!(anchored_card["anchors"].as_array().unwrap().len(), 1);
+    assert_eq!(anchored_card["anchors"][0]["path"], "src/watcher.rs");
+    assert_eq!(anchored_card["anchors"][0]["symbol"], ".live-signal");
+    let anchored_id = anchored_card["id"].as_str().unwrap().to_string();
+
+    let _ = run_json(mrecall_cmd(&fake_home, &mem_home).args([
+        "--project",
+        &wt_str,
+        "memory",
+        "l1-write",
+        "--kind",
+        "rule",
+        "--title",
+        "Zero Node runtime invariant",
+        "--body",
+        "Never ship Node or Python runtime dependencies.",
+        "--auto-load",
+    ]));
+    let _ = run_json(mrecall_cmd(&fake_home, &mem_home).args([
+        "--project",
+        &wt_str,
+        "memory",
+        "l1-write",
+        "--kind",
+        "decision",
+        "--title",
+        "Unanchored historical decision",
+        "--body",
+        "Historical decision already reflected in code.",
+        "--auto-load",
+    ]));
+
+    // 1. SubagentClean via MEMORY_RECALL_CLEAN=1 -> 0 tokens
+    let mut clean_child = mrecall_cmd(&fake_home, &mem_home)
+        .env("MEMORY_RECALL_CLEAN", "1")
+        .args(["--project", &wt_str, "hook", "session-start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    clean_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(json!({"cwd": wt_str}).to_string().as_bytes())
+        .unwrap();
+    let clean_json: Value = serde_json::from_slice(&clean_child.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!(clean_json["profile"], "subagent_clean");
+    assert_eq!(clean_json["tokens"], 0);
+    assert_eq!(clean_json["summary"], "");
+
+    // 2. SubagentClean via parentConversationId JSON payload -> 0 tokens
+    let mut sub_child = mrecall_cmd(&fake_home, &mem_home)
+        .args(["--project", &wt_str, "hook", "session-start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    sub_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(
+            json!({"cwd": wt_str, "parentConversationId": "parent-123"})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+    let sub_json: Value = serde_json::from_slice(&sub_child.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!(sub_json["profile"], "subagent_clean");
+    assert_eq!(sub_json["tokens"], 0);
+
+    // 3. RepoCleanContract -> `<context_pointers>`, omits `<status ... />`, hides unanchored decision
+    let mut repo_child = mrecall_cmd(&fake_home, &mem_home)
+        .args(["--project", &wt_str, "hook", "session-start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    repo_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(json!({"cwd": wt_str}).to_string().as_bytes())
+        .unwrap();
+    let repo_json: Value = serde_json::from_slice(&repo_child.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!(repo_json["profile"], "repo_clean_contract");
+    let repo_summary = repo_json["summary"].as_str().unwrap();
+    assert!(repo_summary.contains("<context_pointers "), "missing context_pointers: {repo_summary}");
+    assert!(repo_summary.contains(&format!("[src/watcher.rs] pitfall: DB signal only watches .live-signal (id:{anchored_id})")));
+    assert!(repo_summary.contains("[project-wide] rule: Zero Node runtime invariant"));
+    assert!(!repo_summary.contains("Unanchored historical decision"));
+    assert!(!repo_summary.contains("<status "));
+    assert!(repo_json["tokens"].as_u64().unwrap() <= 900);
+
+    // 4. Rename symbol in worktree -> card silently suppressed, DB stays active; restore -> reappears
+    fs::write(
+        wt_dir.join("src/watcher.rs"),
+        "pub const WATCH_TARGET: &str = \".other-signal\";\n",
+    )
+    .unwrap();
+    let mut sup_child = mrecall_cmd(&fake_home, &mem_home)
+        .args(["--project", &wt_str, "hook", "session-start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    sup_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(json!({"cwd": wt_str}).to_string().as_bytes())
+        .unwrap();
+    let sup_json: Value = serde_json::from_slice(&sup_child.wait_with_output().unwrap().stdout).unwrap();
+    assert!(!sup_json["summary"].as_str().unwrap().contains(&anchored_id));
+
+    // Dry-run audit detects mismatch without mutating DB; apply marks stale.
+    let audit_dry = run_json(mrecall_cmd(&fake_home, &mem_home).args([
+        "--project",
+        &wt_str,
+        "memory",
+        "audit",
+    ]));
+    assert_eq!(audit_dry["mismatched"].as_array().unwrap().len(), 1);
+    assert_eq!(audit_dry["invalidated_count"], 0);
+
+    // Restore symbol -> card reappears before --apply.
+    fs::write(
+        wt_dir.join("src/watcher.rs"),
+        "pub const WATCH_TARGET: &str = \".live-signal\";\n",
+    )
+    .unwrap();
+    let mut rest_child = mrecall_cmd(&fake_home, &mem_home)
+        .args(["--project", &wt_str, "hook", "session-start"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    rest_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(json!({"cwd": wt_str}).to_string().as_bytes())
+        .unwrap();
+    let rest_json: Value = serde_json::from_slice(&rest_child.wait_with_output().unwrap().stdout).unwrap();
+    assert!(rest_json["summary"].as_str().unwrap().contains(&anchored_id));
+
+    // Remove file and apply audit -> marks stale.
+    fs::remove_file(wt_dir.join("src/watcher.rs")).unwrap();
+    let audit_apply = run_json(mrecall_cmd(&fake_home, &mem_home).args([
+        "--project",
+        &wt_str,
+        "memory",
+        "audit",
+        "--apply",
+    ]));
+    assert_eq!(audit_apply["invalidated_count"], 1);
+    let db = memory_core::MemoryDb::open_home(&home_obj).unwrap();
+    assert_eq!(memory_core::get_memory(&db, &anchored_id).unwrap().unwrap().status, "stale");
+    drop(db);
+
+    // 5. CompanionPartner via orca_bot -> full `<key_memories>` summary
+    let mut bot_child = mrecall_cmd(&fake_home, &mem_home)
+        .args(["--project", &wt_str, "hook", "session-start", "--agent", "orca_bot"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    bot_child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(json!({"cwd": wt_str}).to_string().as_bytes())
+        .unwrap();
+    let bot_json: Value = serde_json::from_slice(&bot_child.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!(bot_json["profile"], "companion_partner");
+    assert!(bot_json["summary"].as_str().unwrap().contains("<key_memories>"));
+    assert!(!bot_json["summary"].as_str().unwrap().contains("<status "));
 }

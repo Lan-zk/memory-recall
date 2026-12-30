@@ -197,7 +197,9 @@ impl MemoryDb {
                 token_estimate INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                invalidated_at TEXT
+                invalidated_at TEXT,
+                anchors_json TEXT NOT NULL DEFAULT '[]',
+                superseded_by_id TEXT
             );
 
             CREATE INDEX IF NOT EXISTS idx_memories_scope_proj ON memories(scope, project, status, updated_at DESC);
@@ -424,6 +426,28 @@ impl MemoryDb {
                 "ALTER TABLE organize_runs ADD COLUMN l1_snapshot_json TEXT NOT NULL DEFAULT ''",
                 [],
             )?;
+        }
+
+        // Idempotent migration for code-anchor grounding and single-active supersession columns.
+        let mut mem_col_stmt = self.conn.prepare("PRAGMA table_info(memories)")?;
+        let existing_mem_cols: BTreeSet<String> = mem_col_stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(mem_col_stmt);
+        for (col, ddl) in [
+            (
+                "anchors_json",
+                "ALTER TABLE memories ADD COLUMN anchors_json TEXT NOT NULL DEFAULT '[]'",
+            ),
+            (
+                "superseded_by_id",
+                "ALTER TABLE memories ADD COLUMN superseded_by_id TEXT",
+            ),
+        ] {
+            if !existing_mem_cols.contains(col) {
+                self.conn.execute(ddl, [])?;
+            }
         }
         Ok(())
     }

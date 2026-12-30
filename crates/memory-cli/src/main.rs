@@ -12,21 +12,25 @@ use anyhow::{bail, Context, Result};
 use clap::ArgMatches;
 use memory_core::adapters::generic::{import_generic_file, save_turn, sync_generic_path};
 use memory_core::{
-    adopt_native_memory, apply_mcp_patch, approve_memory, archive_memory, build_connect_guide,
-    build_handoff_draft, clone_home_for_dev, delete_memory, describe_schema, detect_agents,
-    detect_caller_agent_from_env, discover_by_needle, distill_project_memories, estimate_tokens,
+    adopt_native_memory, apply_mcp_patch, approve_memory, archive_memory, audit_project_memories,
+    backfill_project_anchors, build_connect_guide, build_handoff_draft, clone_home_for_dev,
+    delete_memory, describe_schema, detect_agents, detect_caller_agent_from_env,
+    discover_by_needle, distill_project_memories, estimate_tokens,
     evaluate_auto_organize_candidates, execute_readonly_sql, execute_uninstall,
-    find_similar_memories, get_daily_organize_usage, get_memory, get_project_context,
-    get_project_context_with_options, has_prod_mrecall_backup, inspect_uninstall_plan,
-    install_skill, invalidate_memory, is_noise_project_path, is_orca_bot_env, is_orca_bot_path,
-    list_handoffs, list_hooks, list_memories, list_native_memories, list_organize_runs,
-    migrate_session_native, normalize_caller_agent, now_iso_and_epoch, parse_date_bound,
+    find_git_worktree_root, find_similar_memories, format_anchor_scope, get_daily_organize_usage,
+    get_memory, get_project_context, get_project_context_for_cwd,
+    get_project_context_with_options, ground_anchors, has_prod_mrecall_backup,
+    inspect_uninstall_plan, install_skill, invalidate_memory, is_noise_project_path,
+    is_orca_bot_env, is_orca_bot_path, is_orca_bot_project, list_handoffs, list_hooks,
+    list_memories, list_native_memories, list_organize_runs, migrate_session_native,
+    normalize_caller_agent, now_iso_and_epoch, parse_anchor_spec, parse_date_bound,
     preview_mcp_patch, preview_organize_scope, propose_memory, prune_noise_memories,
     read_active_dev_home_override, read_l0, redact_secrets, redact_with_count, resolve_conflict,
     resolve_project_key, restore_dev_agent_routing, rollback_organize_run_brief,
-    run_agent_organize, run_auto_organize_tick, save_handoff, search_memories, set_hook_enabled, set_hook_enabled_with_options,
-    stable_mrecall_binary_path, sync_all, sync_native_memories, sync_project_markdown,
-    sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots, AppConfig,
+    run_agent_organize, run_auto_organize_tick, save_handoff, search_memories, set_hook_enabled,
+    set_hook_enabled_with_options, stable_mrecall_binary_path, sync_all, sync_native_memories,
+    sync_project_markdown, sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots,
+    AppConfig,
     AutoOrganizeTickReport, ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths,
     MemoryDb, MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest, NewCacheEvent,
     OrganizeRequest, OrganizeWriteMode, SaveHandoffRequest, SearchHit, SearchQuery, SessionFilter,
@@ -1192,6 +1196,9 @@ fn cmd_memory(
             } else {
                 resolve_project_name(global_project)
             };
+            let title = s.get_one::<String>("title").unwrap().to_string();
+            let body = read_body_arg(s)?;
+            let anchors = resolve_cli_anchors(s, global_project, &title, &body);
             let rec = upsert_memory(
                 &db,
                 &MemoryInput {
@@ -1200,14 +1207,16 @@ fn cmd_memory(
                     project,
                     tier: s.get_one::<String>("tier").unwrap().to_string(),
                     kind: s.get_one::<String>("kind").unwrap().to_string(),
-                    title: s.get_one::<String>("title").unwrap().to_string(),
+                    title,
                     summary: s.get_one::<String>("summary").unwrap().to_string(),
-                    body: read_body_arg(s)?,
+                    body,
                     status: s.get_one::<String>("status").cloned(),
                     auto_load: s.get_flag("auto-load"),
                     source_session_id: s.get_one::<String>("source-session").cloned(),
                     source_event_id: s.get_one::<i64>("source-event").copied(),
                     source_agent: s.get_one::<String>("source-agent").cloned(),
+                    anchors,
+                    superseded_by_id: None,
                 },
             )?;
             let similar = find_similar_memories(
@@ -1268,6 +1277,9 @@ fn cmd_memory(
             } else {
                 resolve_project_name(global_project)
             };
+            let title = s.get_one::<String>("title").unwrap().to_string();
+            let body = read_body_arg(s)?;
+            let anchors = resolve_cli_anchors(s, global_project, &title, &body);
             let rec = propose_memory(
                 &db,
                 &MemoryInput {
@@ -1276,14 +1288,16 @@ fn cmd_memory(
                     project,
                     tier: s.get_one::<String>("tier").unwrap().to_string(),
                     kind: s.get_one::<String>("kind").unwrap().to_string(),
-                    title: s.get_one::<String>("title").unwrap().to_string(),
+                    title,
                     summary: s.get_one::<String>("summary").unwrap().to_string(),
-                    body: read_body_arg(s)?,
+                    body,
                     status: None,
                     auto_load: s.get_flag("auto-load"),
                     source_session_id: s.get_one::<String>("source-session").cloned(),
                     source_event_id: s.get_one::<i64>("source-event").copied(),
                     source_agent: s.get_one::<String>("source-agent").cloned(),
+                    anchors,
+                    superseded_by_id: None,
                 },
             )?;
             let (sid_hint, stitle_hint) = db
@@ -1523,6 +1537,9 @@ fn cmd_memory(
             } else {
                 resolve_project_name(global_project)
             };
+            let title = s.get_one::<String>("title").unwrap().to_string();
+            let body = read_body_arg(s)?;
+            let anchors = resolve_cli_anchors(s, global_project, &title, &body);
             let rec = upsert_memory(
                 &db,
                 &MemoryInput {
@@ -1531,14 +1548,16 @@ fn cmd_memory(
                     project,
                     tier: "l1".to_string(),
                     kind: s.get_one::<String>("kind").unwrap().to_string(),
-                    title: s.get_one::<String>("title").unwrap().to_string(),
+                    title,
                     summary: s.get_one::<String>("summary").unwrap().to_string(),
-                    body: read_body_arg(s)?,
+                    body,
                     status: s.get_one::<String>("status").cloned(),
                     auto_load: s.get_flag("auto-load"),
                     source_session_id: s.get_one::<String>("source-session").cloned(),
                     source_event_id: s.get_one::<i64>("source-event").copied(),
                     source_agent: s.get_one::<String>("source-agent").cloned(),
+                    anchors,
+                    superseded_by_id: None,
                 },
             )?;
             let similar = find_similar_memories(
@@ -1589,6 +1608,39 @@ fn cmd_memory(
                     for h in &similar {
                         println!("    - {} [{}] ({:.2}) {}", h.id, h.kind, h.score, h.title);
                     }
+                }
+            }
+        }
+        Some(("audit", s)) => {
+            let apply = s.get_flag("apply");
+            let project = resolve_project_name(global_project);
+            let audit_cwd = global_project
+                .map(PathBuf::from)
+                .filter(|p| p.exists())
+                .or_else(|| std::env::current_dir().ok())
+                .ok_or_else(|| anyhow::anyhow!("unable to determine current directory for audit"))?;
+            let report = audit_project_memories(&db, &project, &audit_cwd, apply)?;
+            if json_mode {
+                output::print_json(&report)?;
+            } else {
+                println!(
+                    "Audit `{}` (repo: {}): Verified: {} | Unanchored: {} | Mismatched: {}",
+                    report.project,
+                    report.repo_root,
+                    report.verified.len(),
+                    report.unanchored.len(),
+                    report.mismatched.len()
+                );
+                for item in &report.mismatched {
+                    println!(
+                        "  - [mismatched] {} ({}) {} — {}",
+                        item.id, item.kind, item.title, item.reason
+                    );
+                }
+                if apply {
+                    println!("Marked {} mismatched card(s) as stale.", report.invalidated_count);
+                } else if !report.mismatched.is_empty() {
+                    println!("Dry-run only. Re-run with --apply to mark mismatched cards as stale.");
                 }
             }
         }
@@ -2042,17 +2094,112 @@ fn looks_like_recap(prompt: &str) -> bool {
     false
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecallProfile {
+    SubagentClean,
+    CompanionPartner,
+    RepoCleanContract,
+}
+
+impl RecallProfile {
+    fn as_str(self) -> &'static str {
+        match self {
+            RecallProfile::SubagentClean => "subagent_clean",
+            RecallProfile::CompanionPartner => "companion_partner",
+            RecallProfile::RepoCleanContract => "repo_clean_contract",
+        }
+    }
+}
+
+fn is_clean_mode_env() -> bool {
+    std::env::var("MEMORY_RECALL_CLEAN")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+fn is_subagent_hook_payload(payload: &Value, payload_sid: Option<&str>, db: &MemoryDb) -> bool {
+    if is_clean_mode_env() {
+        return true;
+    }
+    if payload_sid.is_some_and(memory_core::is_subagent_session_id) {
+        return true;
+    }
+    for key in [
+        "parentConversationId",
+        "parent_conversation_id",
+        "parentSessionId",
+        "parent_session_id",
+    ] {
+        if payload
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+        {
+            return true;
+        }
+    }
+    if payload
+        .get("nestingDepth")
+        .or_else(|| payload.get("nesting_depth"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        > 0
+    {
+        return true;
+    }
+    if payload
+        .get("isSubagent")
+        .or_else(|| payload.get("is_subagent"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    if let Some(sid) = payload_sid {
+        if let Ok(Some(detail)) = db.get_session_detail(sid, 1) {
+            if detail.session.is_subagent {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn resolve_cli_anchors(
+    s: &ArgMatches,
+    global_project: Option<&str>,
+    title: &str,
+    body: &str,
+) -> Vec<memory_core::MemoryAnchor> {
+    let explicit: Vec<memory_core::MemoryAnchor> = s
+        .get_many::<String>("anchor")
+        .map(|vals| vals.filter_map(|v| parse_anchor_spec(v)).collect())
+        .unwrap_or_default();
+    let cwd = global_project
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .or_else(|| {
+            if global_project.is_none() {
+                std::env::current_dir().ok()
+            } else {
+                None
+            }
+        });
+    let Some(root) = cwd.as_deref().and_then(find_git_worktree_root) else {
+        return Vec::new();
+    };
+    ground_anchors(&root, &explicit, &format!("{title}\n{body}"))
+}
+
 fn assemble_session_start_summary(
     project: &str,
     guardrail: &str,
     l0_body: Option<&str>,
     ho_title: Option<&str>,
     l1_items: &[String],
-    pending_count: usize,
-    conflict_count: usize,
 ) -> String {
-    let has_status = pending_count > 0 || conflict_count > 0;
-    if l0_body.is_none() && ho_title.is_none() && l1_items.is_empty() && !has_status {
+    if l0_body.is_none() && ho_title.is_none() && l1_items.is_empty() {
         return String::new();
     }
     let mut lines = Vec::new();
@@ -2073,10 +2220,37 @@ fn assemble_session_start_summary(
         }
         lines.push("</key_memories>".to_string());
     }
-    if has_status {
-        lines.push(format!(
-            "<status pending_proposals=\"{pending_count}\" conflicts=\"{conflict_count}\" />"
-        ));
+    lines.push("</memory-recall-context>".to_string());
+    lines.join("\n")
+}
+
+fn assemble_repo_context_summary(
+    project: &str,
+    guardrail: &str,
+    l0_body: Option<&str>,
+    ho_title: Option<&str>,
+    pointer_items: &[String],
+) -> String {
+    if l0_body.is_none() && ho_title.is_none() && pointer_items.is_empty() {
+        return String::new();
+    }
+    let mut lines = Vec::new();
+    lines.push(format!("<memory-recall-context project=\"{project}\">"));
+    lines.push("<guardrail>".to_string());
+    lines.push(guardrail.to_string());
+    lines.push("</guardrail>".to_string());
+    if let Some(body) = l0_body {
+        lines.push(format!("<project_brief>{body}</project_brief>"));
+    }
+    if let Some(title) = ho_title {
+        lines.push(format!("<active_handoff>{title}</active_handoff>"));
+    }
+    if !pointer_items.is_empty() {
+        lines.push("<context_pointers note=\"Read full card via `memory_l1_read` (memory_id) or `mrecall memory l1-read --id <id>` ONLY when touching matching files/topics\">".to_string());
+        for item in pointer_items {
+            lines.push(format!("- {item}"));
+        }
+        lines.push("</context_pointers>".to_string());
     }
     lines.push("</memory-recall-context>".to_string());
     lines.join("\n")
@@ -2174,16 +2348,212 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
 
     match sub.subcommand() {
         Some(("session-start", _)) => {
-            const SESSION_START_BUDGET: usize = 2000;
+            const COMPANION_SESSION_START_BUDGET: usize = 2000;
+            const REPO_SESSION_START_BUDGET: usize = 900;
+            const MAX_CONTEXT_POINTERS: usize = 12;
+
             let start = Instant::now();
-            let ctx = get_project_context(&db, &project, SESSION_START_BUDGET)?;
-            let elapsed = start.elapsed().as_millis() as i64;
+            let effective_cwd: Option<PathBuf> = cwd_hint
+                .map(PathBuf::from)
+                .or_else(|| global_project.map(PathBuf::from).filter(|p| p.exists()))
+                .or_else(|| {
+                    if global_project.is_none() {
+                        std::env::current_dir().ok()
+                    } else {
+                        None
+                    }
+                });
+
+            let (profile, repo_root) = if is_subagent_hook_payload(&payload, payload_sid, &db) {
+                (RecallProfile::SubagentClean, None)
+            } else if hook_agent == "orca_bot"
+                || hook_agent == "grok_bot"
+                || is_orca_bot_project(&project, cwd_hint.unwrap_or(""))
+            {
+                (RecallProfile::CompanionPartner, None)
+            } else if let Some(root) = effective_cwd.as_deref().and_then(find_git_worktree_root) {
+                (RecallProfile::RepoCleanContract, Some(root))
+            } else {
+                (RecallProfile::CompanionPartner, None)
+            };
+
+            if profile == RecallProfile::SubagentClean {
+                let elapsed = start.elapsed().as_millis() as i64;
+                let _ = db.record_cache_event(&NewCacheEvent {
+                    tier: "l0".into(),
+                    channel: "hook".into(),
+                    agent: hook_agent.clone(),
+                    project: project.clone(),
+                    session_id: hook_sid.clone(),
+                    session_title: hook_stitle.clone(),
+                    operation: "read".into(),
+                    action: "hook:session-start".into(),
+                    hit: false,
+                    items_returned: 0,
+                    tokens_served: 0,
+                    latency_ms: elapsed,
+                    detail: format!("profile={}", profile.as_str()),
+                });
+                if use_antigravity_protojson {
+                    output::print_json(&json!({}))?;
+                } else {
+                    output::print_json(&json!({
+                        "hook": "session-start",
+                        "project": project,
+                        "profile": profile.as_str(),
+                        "tokens": 0,
+                        "summary": "",
+                        "has_active_handoff": false,
+                        "pending_count": 0,
+                        "conflict_count": 0,
+                    }))?;
+                }
+                return Ok(());
+            }
+
             let guardrail = if hook_prefers_zh(home) {
                 memory_core::MEMORY_GUARDRAIL_NOTICE_ZH
             } else {
                 MEMORY_GUARDRAIL_NOTICE
             };
 
+            let (ctx, summary, emitted_l1_items, l1_block_tag) = match profile {
+                RecallProfile::RepoCleanContract => {
+                    let root = repo_root.as_deref().expect("repo_root present");
+                    let _ = backfill_project_anchors(&db, &project, root);
+                    let ctx = get_project_context_for_cwd(
+                        &db,
+                        &project,
+                        100_000,
+                        true,
+                        Some(root),
+                    )?;
+                    let l0_body = ctx
+                        .l0_summary
+                        .as_ref()
+                        .map(|l0| redact_secrets(&l0.summary));
+                    let ho_title = ctx
+                        .active_handoff
+                        .as_ref()
+                        .map(|ho| redact_secrets(&ho.title));
+
+                    let mut candidates: Vec<&memory_core::MemoryRecord> = ctx
+                        .l1_cards
+                        .iter()
+                        .filter(|c| {
+                            !c.anchors.is_empty() || (c.auto_load && c.kind == "rule")
+                        })
+                        .collect();
+                    candidates.sort_by(|a, b| {
+                        let prio = |c: &memory_core::MemoryRecord| -> u8 {
+                            if !c.anchors.is_empty() && matches!(c.kind.as_str(), "rule" | "pitfall")
+                            {
+                                0
+                            } else if c.anchors.is_empty() && c.auto_load && c.kind == "rule" {
+                                1
+                            } else {
+                                2
+                            }
+                        };
+                        prio(a)
+                            .cmp(&prio(b))
+                            .then_with(|| b.auto_load.cmp(&a.auto_load))
+                            .then_with(|| b.updated_at.cmp(&a.updated_at))
+                    });
+
+                    let mut emitted: Vec<String> = Vec::new();
+                    for card in candidates.into_iter().take(MAX_CONTEXT_POINTERS) {
+                        let scope_label = format_anchor_scope(&card.anchors);
+                        let item = format!(
+                            "[{}] {}: {} (id:{})",
+                            scope_label,
+                            card.kind,
+                            redact_secrets(&card.title),
+                            card.id
+                        );
+                        emitted.push(item);
+                        let candidate = assemble_repo_context_summary(
+                            &project,
+                            guardrail,
+                            l0_body.as_deref(),
+                            ho_title.as_deref(),
+                            &emitted,
+                        );
+                        if estimate_tokens(&candidate) > REPO_SESSION_START_BUDGET {
+                            emitted.pop();
+                            break;
+                        }
+                    }
+                    let summary = assemble_repo_context_summary(
+                        &project,
+                        guardrail,
+                        l0_body.as_deref(),
+                        ho_title.as_deref(),
+                        &emitted,
+                    );
+                    (ctx, summary, emitted, "context_pointers")
+                }
+                RecallProfile::CompanionPartner => {
+                    let ctx = get_project_context(&db, &project, COMPANION_SESSION_START_BUDGET)?;
+                    let l0_body = ctx
+                        .l0_summary
+                        .as_ref()
+                        .map(|l0| redact_secrets(&l0.summary));
+                    let ho_title = ctx
+                        .active_handoff
+                        .as_ref()
+                        .map(|ho| redact_secrets(&ho.title));
+
+                    let mut emitted: Vec<String> = Vec::new();
+                    for card in &ctx.l1_cards {
+                        let date = if card.updated_at.len() >= 10 {
+                            &card.updated_at[..10]
+                        } else if card.created_at.len() >= 10 {
+                            &card.created_at[..10]
+                        } else {
+                            "-"
+                        };
+                        let raw_summary = if !card.summary.trim().is_empty() {
+                            card.summary.trim()
+                        } else {
+                            card.body.trim()
+                        };
+                        let summary_part =
+                            memory_core::truncate_chars(&redact_secrets(raw_summary), 90);
+                        let item = format!(
+                            "[{} {} id:{}] {}: {}",
+                            card.kind,
+                            date,
+                            card.id,
+                            redact_secrets(&card.title),
+                            summary_part
+                        );
+                        emitted.push(item);
+                        let candidate = assemble_session_start_summary(
+                            &project,
+                            guardrail,
+                            l0_body.as_deref(),
+                            ho_title.as_deref(),
+                            &emitted,
+                        );
+                        if estimate_tokens(&candidate) > COMPANION_SESSION_START_BUDGET {
+                            emitted.pop();
+                            break;
+                        }
+                    }
+                    let summary = assemble_session_start_summary(
+                        &project,
+                        guardrail,
+                        l0_body.as_deref(),
+                        ho_title.as_deref(),
+                        &emitted,
+                    );
+                    (ctx, summary, emitted, "key_memories")
+                }
+                RecallProfile::SubagentClean => unreachable!(),
+            };
+
+            let elapsed = start.elapsed().as_millis() as i64;
             let l0_body = ctx
                 .l0_summary
                 .as_ref()
@@ -2192,52 +2562,6 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 .active_handoff
                 .as_ref()
                 .map(|ho| redact_secrets(&ho.title));
-            let has_status = ctx.pending_count > 0 || ctx.conflict_count > 0;
-
-            let assemble_summary = |l1_items: &[String]| -> String {
-                assemble_session_start_summary(
-                    &project,
-                    guardrail,
-                    l0_body.as_deref(),
-                    ho_title.as_deref(),
-                    l1_items,
-                    ctx.pending_count,
-                    ctx.conflict_count,
-                )
-            };
-
-            let mut emitted_l1_items: Vec<String> = Vec::new();
-            for card in &ctx.l1_cards {
-                let date = if card.updated_at.len() >= 10 {
-                    &card.updated_at[..10]
-                } else if card.created_at.len() >= 10 {
-                    &card.created_at[..10]
-                } else {
-                    "-"
-                };
-                let raw_summary = if !card.summary.trim().is_empty() {
-                    card.summary.trim()
-                } else {
-                    card.body.trim()
-                };
-                let summary_part = memory_core::truncate_chars(&redact_secrets(raw_summary), 90);
-                let item = format!(
-                    "[{} {} id:{}] {}: {}",
-                    card.kind,
-                    date,
-                    card.id,
-                    redact_secrets(&card.title),
-                    summary_part
-                );
-                emitted_l1_items.push(item);
-                let candidate = assemble_summary(&emitted_l1_items);
-                if estimate_tokens(&candidate) > SESSION_START_BUDGET {
-                    emitted_l1_items.pop();
-                    break;
-                }
-            }
-
-            let summary = assemble_summary(&emitted_l1_items);
             let total_tokens_served = estimate_tokens(&summary);
             let l0_hit = l0_body.is_some();
             let l0_tokens_served = l0_body
@@ -2259,7 +2583,11 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 items_returned: i64::from(l0_hit),
                 tokens_served: l0_tokens_served,
                 latency_ms: elapsed,
-                detail: if l0_hit { "brief injected" } else { "no brief" }.into(),
+                detail: format!(
+                    "profile={} {}",
+                    profile.as_str(),
+                    if l0_hit { "brief injected" } else { "no brief" }
+                ),
             });
 
             let l1_emitted_items = emitted_l1_items.len() + usize::from(ho_title.is_some());
@@ -2269,16 +2597,31 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                     l1_parts.push(format!("<active_handoff>{title}</active_handoff>"));
                 }
                 if !emitted_l1_items.is_empty() {
-                    let mut block = String::from("<key_memories>\n");
+                    let mut block = format!("<{l1_block_tag}>\n");
                     for item in &emitted_l1_items {
                         block.push_str("- ");
                         block.push_str(item);
                         block.push('\n');
                     }
-                    block.push_str("</key_memories>");
+                    block.push_str(&format!("</{l1_block_tag}>"));
                     l1_parts.push(block);
                 }
                 let l1_tokens_served = estimate_tokens(&l1_parts.join("\n")) as i64;
+                let detail = if profile == RecallProfile::RepoCleanContract {
+                    format!(
+                        "profile={} pointers={} handoff={}",
+                        profile.as_str(),
+                        emitted_l1_items.len(),
+                        ho_title.is_some()
+                    )
+                } else {
+                    format!(
+                        "profile={} cards={} handoff={}",
+                        profile.as_str(),
+                        emitted_l1_items.len(),
+                        ho_title.is_some()
+                    )
+                };
                 let _ = db.record_cache_event(&NewCacheEvent {
                     tier: "l1".into(),
                     channel: "hook".into(),
@@ -2292,11 +2635,7 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                     items_returned: l1_emitted_items as i64,
                     tokens_served: l1_tokens_served,
                     latency_ms: elapsed,
-                    detail: format!(
-                        "cards={} handoff={}",
-                        emitted_l1_items.len(),
-                        ho_title.is_some()
-                    ),
+                    detail,
                 });
             }
             if use_antigravity_protojson {
@@ -2316,6 +2655,7 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 let mut out_json = json!({
                     "hook": "session-start",
                     "project": project,
+                    "profile": profile.as_str(),
                     "tokens": total_tokens_served,
                     "summary": summary,
                     "has_active_handoff": ho_title.is_some(),
@@ -3183,21 +3523,41 @@ mod tests {
             Some("Canonical brief"),
             None,
             &[],
-            3,
-            0,
         );
         assert!(summary.starts_with("<memory-recall-context project=\"myrepo\">"));
         assert!(summary.contains("<guardrail>\n"));
         assert!(summary.contains("memory_search"));
         assert!(summary.contains("memory_session_read"));
-        assert!(summary.contains("<status pending_proposals=\"3\" conflicts=\"0\" />"));
+        assert!(!summary.contains("<status "));
         assert!(summary.ends_with("</memory-recall-context>"));
+
+        let repo_summary = assemble_repo_context_summary(
+            "myrepo",
+            memory_core::MEMORY_GUARDRAIL_NOTICE,
+            Some("Canonical brief"),
+            None,
+            &["[crates/core/src/watcher.rs] pitfall: Only watch .live-signal (id:abc)".into()],
+        );
+        assert!(repo_summary.contains("<context_pointers "));
+        assert!(repo_summary.contains("memory_l1_read"));
+        assert!(repo_summary.contains("mrecall memory l1-read --id"));
+        assert!(!repo_summary.contains("<status "));
 
         let zh = memory_core::MEMORY_GUARDRAIL_NOTICE_ZH;
         assert!(zh.contains("以下仅为项目热摘要"));
         assert!(zh.contains("memory_search"));
         assert!(zh.contains("memory_session_read"));
         assert!(zh.contains("mrecall search"));
+    }
+
+    #[test]
+    fn subagent_hook_payload_detection() {
+        let db = MemoryDb::open_in_memory().unwrap();
+        assert!(!is_subagent_hook_payload(&json!({}), None, &db));
+        assert!(is_subagent_hook_payload(&json!({}), Some("claude:agent-abc"), &db));
+        assert!(is_subagent_hook_payload(&json!({"parentConversationId": "root-1"}), None, &db));
+        assert!(is_subagent_hook_payload(&json!({"nestingDepth": 1}), None, &db));
+        assert!(is_subagent_hook_payload(&json!({"isSubagent": true}), None, &db));
     }
 
     #[test]

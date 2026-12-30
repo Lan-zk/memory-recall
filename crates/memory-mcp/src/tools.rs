@@ -2,16 +2,32 @@ use std::path::{Component, Path, PathBuf};
 
 use memory_core::{
     adopt_native_memory, build_handoff_draft, describe_schema, distill_project_memories,
-    execute_readonly_sql, find_similar_memories, get_memory, get_native_memory,
-    get_project_context_with_options, invalidate_memory, list_memories, list_native_memories,
-    migrate_session_native, propose_memory, read_l0, redact_secrets, redact_with_count,
-    save_handoff, search_memories, target_migration_support, upsert_memory, write_l0,
-    HandoffDraftRequest, MemoryDb, MemoryHome, MemoryInput, MigrationRequest, MigrationSupport,
-    SaveHandoffRequest, SearchQuery, SessionFilter, TargetRoots, DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT,
+    execute_readonly_sql, find_git_worktree_root, find_similar_memories, get_memory,
+    get_native_memory, get_project_context_for_cwd, ground_anchors, invalidate_memory,
+    list_memories, list_native_memories, migrate_session_native, parse_anchor_spec,
+    propose_memory, read_l0, redact_secrets, redact_with_count, save_handoff, search_memories,
+    target_migration_support, upsert_memory, write_l0, HandoffDraftRequest, MemoryAnchor,
+    MemoryDb, MemoryHome, MemoryInput, MigrationRequest, MigrationSupport, SaveHandoffRequest,
+    SearchQuery, SessionFilter, TargetRoots, DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT,
 };
 use serde_json::{json, Value};
 
 use crate::McpScope;
+
+fn anchors_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "Optional code anchors ({ path, symbol? }) verified against cwd/project_path at write time.",
+        "items": {
+            "type": "object",
+            "required": ["path"],
+            "properties": {
+                "path": { "type": "string" },
+                "symbol": { "type": "string" }
+            }
+        }
+    })
+}
 
 pub fn list_tools_json(scope: &McpScope) -> Value {
     let scope_note = match scope {
@@ -121,7 +137,8 @@ pub fn list_tools_json(scope: &McpScope) -> Value {
                     "properties": {
                         "project": { "type": "string", "description": "Project name (defaults to pinned project in project-scoped mode)." },
                         "budget_tokens": { "type": "integer", "minimum": 200, "maximum": 100000, "description": "Token budget (default: 4000)." },
-                        "include_cold": { "type": "boolean", "description": "Also load active L1 cards with auto_load=false within budget (default: false)." }
+                        "include_cold": { "type": "boolean", "description": "Also load active L1 cards with auto_load=false within budget (default: false)." },
+                        "cwd": { "type": "string", "description": "Optional working directory path to silently suppress code-anchor-mismatched L1 cards for the current git worktree." }
                     }
                 }
             },
@@ -142,7 +159,9 @@ pub fn list_tools_json(scope: &McpScope) -> Value {
                         "auto_load": { "type": "boolean", "description": "Include in auto-loaded project context (default: true)." },
                         "source_session_id": { "type": "string", "description": "Optional source session ID." },
                         "source_event_id": { "type": "integer", "description": "Optional source event ID." },
-                        "source_agent": { "type": "string", "description": "Optional source agent name." }
+                        "source_agent": { "type": "string", "description": "Optional source agent name." },
+                        "cwd": { "type": "string", "description": "Optional repo working directory used to ground anchors at write time." },
+                        "anchors": anchors_schema()
                     }
                 }
             },
@@ -211,7 +230,9 @@ pub fn list_tools_json(scope: &McpScope) -> Value {
                         "auto_load": { "type": "boolean", "description": "Include in auto-loaded project context (default: true)." },
                         "source_session_id": { "type": "string", "description": "Optional source session ID." },
                         "source_event_id": { "type": "integer", "description": "Optional source event ID." },
-                        "source_agent": { "type": "string", "description": "Optional source agent name." }
+                        "source_agent": { "type": "string", "description": "Optional source agent name." },
+                        "cwd": { "type": "string", "description": "Optional repo working directory used to ground anchors at write time." },
+                        "anchors": anchors_schema()
                     }
                 }
             },
@@ -829,7 +850,8 @@ fn tool_get_project_context(
         .unwrap_or(4000);
     let budget = opt_usize(args, "budget_tokens", default_budget).clamp(200, 100_000);
     let include_cold = opt_bool(args, "include_cold", false);
-    match get_project_context_with_options(db, &project, budget, include_cold) {
+    let cwd = opt_str(args, "cwd").map(Path::new);
+    match get_project_context_for_cwd(db, &project, budget, include_cold, cwd) {
         Ok(mut ctx) => {
             for g in &mut ctx.global_preferences {
                 g.title = redact_secrets(&g.title);
@@ -888,6 +910,7 @@ fn tool_propose_project_memory(db: &MemoryDb, scope: &McpScope, args: &Value) ->
             Err(e) => return ToolOutcome::err(e, scope.project().map(str::to_string)),
         }
     };
+    let anchors = resolve_mcp_anchors(db, &project, args, title, body);
     let input = MemoryInput {
         id: None,
         scope: mem_scope.to_string(),
@@ -902,6 +925,8 @@ fn tool_propose_project_memory(db: &MemoryDb, scope: &McpScope, args: &Value) ->
         source_session_id: opt_str(args, "source_session_id").map(str::to_string),
         source_event_id: args.get("source_event_id").and_then(Value::as_i64),
         source_agent: opt_str(args, "source_agent").map(str::to_string),
+        anchors,
+        superseded_by_id: None,
     };
     let proj_opt = if project.is_empty() { None } else { Some(project) };
     match propose_memory(db, &input) {
@@ -912,6 +937,67 @@ fn tool_propose_project_memory(db: &MemoryDb, scope: &McpScope, args: &Value) ->
         ),
         Err(e) => ToolOutcome::err(e.to_string(), proj_opt),
     }
+}
+
+fn resolve_mcp_anchors(
+    db: &MemoryDb,
+    project: &str,
+    args: &Value,
+    title: &str,
+    body: &str,
+) -> Vec<MemoryAnchor> {
+    let explicit: Vec<MemoryAnchor> = args
+        .get("anchors")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| match v {
+                    Value::String(s) => parse_anchor_spec(s),
+                    Value::Object(map) => {
+                        let path = map
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())?;
+                        let symbol = map
+                            .get("symbol")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        Some(MemoryAnchor {
+                            path: path.to_string(),
+                            symbol,
+                        })
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let cwd_path = opt_str(args, "cwd")
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .or_else(|| {
+            if project.trim().is_empty() {
+                return None;
+            }
+            db.conn()
+                .query_row(
+                    "SELECT project_path FROM sessions
+                     WHERE project = ?1 AND project_path != ''
+                     ORDER BY last_ts_epoch DESC LIMIT 1",
+                    [project.trim()],
+                    |row| row.get::<_, String>(0),
+                )
+                .ok()
+                .map(PathBuf::from)
+                .filter(|p| p.exists())
+        });
+    let Some(root) = cwd_path.as_deref().and_then(find_git_worktree_root) else {
+        return Vec::new();
+    };
+    ground_anchors(&root, &explicit, &format!("{title}\n{body}"))
 }
 
 fn tool_l0_read(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutcome {
@@ -1101,6 +1187,7 @@ fn tool_l1_write(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutcome {
         }
         proj
     };
+    let anchors = resolve_mcp_anchors(db, &project, args, title, body);
     let input = MemoryInput {
         id: explicit_id,
         scope: mem_scope.to_string(),
@@ -1115,6 +1202,8 @@ fn tool_l1_write(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutcome {
         source_session_id: opt_str(args, "source_session_id").map(str::to_string),
         source_event_id: args.get("source_event_id").and_then(Value::as_i64),
         source_agent: opt_str(args, "source_agent").map(str::to_string),
+        anchors,
+        superseded_by_id: None,
     };
     let proj_opt = if project.is_empty() { None } else { Some(project) };
     match upsert_memory(db, &input) {

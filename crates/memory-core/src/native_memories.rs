@@ -345,6 +345,8 @@ pub fn adopt_native_memory(
             source_session_id: rec.origin_session_id.clone(),
             source_event_id: None,
             source_agent: Some(rec.source_agent.clone()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )?;
 

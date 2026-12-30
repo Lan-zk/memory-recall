@@ -444,6 +444,8 @@ fn db_signal_watcher_fires_on_writes_and_ignores_unrelated_files() {
             source_session_id: None,
             source_event_id: None,
             source_agent: Some("claude".to_string()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();

@@ -77,6 +77,8 @@ fn mk_l1(db: &MemoryDb, project: &str, title: &str, body: &str, status: &str, au
             source_session_id: None,
             source_event_id: None,
             source_agent: Some("manual".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap()
@@ -562,15 +564,33 @@ fn title_overlap_demotes_to_cold_while_explicit_supersede_marks_stale() {
     .unwrap();
 
     assert_eq!(res.cards.len(), 3);
-    assert_eq!(res.obsolete_marked_count, 1);
-    assert_eq!(res.obsolete_memory_ids, vec![supersede_old.id.clone()]);
+    assert_eq!(res.obsolete_marked_count, 2);
+    assert!(res.obsolete_memory_ids.contains(&supersede_old.id));
+    assert!(res.obsolete_memory_ids.contains(&overlap_old.id));
 
     let old_ov = get_memory(&db, &overlap_old.id).unwrap().unwrap();
-    assert_eq!(old_ov.status, "active", "title overlap alone must not kill old card");
-    assert!(!old_ov.auto_load, "overlapping old card must be demoted to cold");
+    let new_ov_id = res
+        .cards
+        .iter()
+        .find(|c| c.title == "Cache Storage Strategy")
+        .and_then(|c| c.memory_id.clone())
+        .expect("new cache card id");
+    assert_eq!(
+        old_ov.status, "stale",
+        "strong overlapping card must supersede old active card into stale"
+    );
+    assert!(!old_ov.auto_load, "superseded old card must leave hot pool");
+    assert_eq!(old_ov.superseded_by_id.as_deref(), Some(new_ov_id.as_str()));
 
     let old_sup = get_memory(&db, &supersede_old.id).unwrap().unwrap();
+    let new_sup_id = res
+        .cards
+        .iter()
+        .find(|c| c.title == "Durable SQLite Queue")
+        .and_then(|c| c.memory_id.clone())
+        .expect("new queue card id");
     assert_eq!(old_sup.status, "stale");
+    assert_eq!(old_sup.superseded_by_id.as_deref(), Some(new_sup_id.as_str()));
 
     let foreign = get_memory(&db, &other_proj_l1.id).unwrap().unwrap();
     assert_eq!(foreign.status, "active");
@@ -1019,8 +1039,10 @@ fn rollback_restores_both_l0_and_l1_and_handles_legacy_empty_snapshot() {
     // Pre-rollback state verified
     assert!(read_l0(&db, "rb-app").unwrap().unwrap().body.contains("新 L0 简报"));
     assert_eq!(get_memory(&db, &superseded.id).unwrap().unwrap().status, "stale");
-    assert_eq!(get_memory(&db, &demoted.id).unwrap().unwrap().status, "active");
+    assert!(get_memory(&db, &superseded.id).unwrap().unwrap().superseded_by_id.is_some());
+    assert_eq!(get_memory(&db, &demoted.id).unwrap().unwrap().status, "stale");
     assert!(!get_memory(&db, &demoted.id).unwrap().unwrap().auto_load);
+    assert!(get_memory(&db, &demoted.id).unwrap().unwrap().superseded_by_id.is_some());
     let runs = list_organize_runs(&db, Some("rb-app"), 5).unwrap();
     assert!(!runs[0].l1_snapshot_json.is_empty());
 
@@ -1038,10 +1060,13 @@ fn rollback_restores_both_l0_and_l1_and_handles_legacy_empty_snapshot() {
     assert_eq!(sup_after.status, "active");
     assert!(sup_after.auto_load);
     assert_eq!(sup_after.invalidated_at, None);
+    assert_eq!(sup_after.superseded_by_id, None);
     assert_eq!(sup_after.updated_at, superseded.updated_at);
     let dem_after = get_memory(&db, &demoted.id).unwrap().unwrap();
     assert_eq!(dem_after.status, "active");
     assert!(dem_after.auto_load);
+    assert_eq!(dem_after.invalidated_at, None);
+    assert_eq!(dem_after.superseded_by_id, None);
     assert_eq!(dem_after.updated_at, demoted.updated_at);
     assert_eq!(get_memory(&db, &untouched.id).unwrap().unwrap().status, "active");
 

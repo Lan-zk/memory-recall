@@ -154,6 +154,8 @@ fn cli_full_skill_telemetry_orca_attribution_and_cwd_auto_scoping() {
                 source_session_id: None,
                 source_event_id: None,
                 source_agent: Some("antigravity".into()),
+                anchors: Vec::new(),
+                superseded_by_id: None,
             },
         )
         .unwrap();

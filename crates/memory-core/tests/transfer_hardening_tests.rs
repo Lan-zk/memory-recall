@@ -62,6 +62,8 @@ fn make_memory_input(
         source_session_id: None,
         source_event_id: None,
         source_agent: None,
+        anchors: Vec::new(),
+        superseded_by_id: None,
     }
 }
 

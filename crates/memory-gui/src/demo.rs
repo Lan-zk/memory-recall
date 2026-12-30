@@ -427,6 +427,8 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
             source_session_id: Some("antigravity:10aaa29b".into()),
             source_event_id: ev_decision_id,
             source_agent: Some("antigravity".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )?;
 
@@ -446,6 +448,8 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
             source_session_id: Some("codex:8f41c2ab".into()),
             source_event_id: ev_fts_id,
             source_agent: Some("codex".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )?;
 
@@ -466,6 +470,8 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
             source_session_id: None,
             source_event_id: None,
             source_agent: Some("manual".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )?;
     upsert_memory(
@@ -484,6 +490,8 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
             source_session_id: None,
             source_event_id: None,
             source_agent: Some("manual".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )?;
 
@@ -505,6 +513,8 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
             source_session_id: Some("antigravity:10aaa29b".into()),
             source_event_id: ev_decision_id,
             source_agent: Some("antigravity".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )?;
 
@@ -524,6 +534,8 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
             source_session_id: Some("claude:3b7e9d10".into()),
             source_event_id: ev_dsh_id,
             source_agent: Some("claude".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )?;
 
@@ -544,6 +556,8 @@ pub fn seed_demo_workspace(home: &MemoryHome, db: &MemoryDb) -> Result<()> {
             source_session_id: Some("opencode:7c22aa19".into()),
             source_event_id: None,
             source_agent: Some("builtin:deepseek".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )?;
 

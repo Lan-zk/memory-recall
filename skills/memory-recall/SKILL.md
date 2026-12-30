@@ -21,7 +21,7 @@ description: Zero-Node 跨 Agent 本地记忆检索、项目记忆沉淀与无�
 
 永远从便宜的摘要开始，仅在需要时下钻原文。在已知项目目录内执行 `search` / `overview` / `session list` / `memory list` / `native-memories` 时，`mrecall` 会自动按当前工作目录收敛到对应项目；为保证确定性，仍建议显式传入 `--project <path-or-name>`（MCP 工具传 `project`）与 `--json`。仅当需要跨仓库查找时，显式传入 `--all-projects`。
 
-1. **先读自动上下文**（全局偏好、L0 摘要、活跃交接单、预算裁剪后的热 L1 卡及冷卡标题索引；加 `--include-cold` 可按预算装入 `auto_load=false` 卡片）：
+1. **先读自动上下文**（全局偏好、L0 摘要、活跃交接单、预算裁剪后的热 L1 卡及冷卡标题索引；加 `--include-cold` 可按预算装入 `auto_load=false` 卡片；如在 Git 仓库内执行，`SessionStart` Hook 会自动按身份三路分流——子代理/无菌模式零注入，Git 工程主会话注入 L0 硬契约与 `<context_pointers>` 超薄路径线索表，Bot/非 Git 伴随会话保留完整摘要；遇到路径命中的 `<context_pointers>` 条目时，再调用 `memory_l1_read` / `mrecall memory l1-read --id <id>` 按需读取正文）：
    ```bash
    mrecall --project . context --json
    mrecall --project . context --include-cold --json
@@ -93,10 +93,11 @@ mrecall --project . overview --include-subagents --limit 20 --json
 
 ## 写入与记忆蒸馏
 
-- **提议或直接写入持久化记忆**（`propose` 自动标记冲突；`add` / `l1-write` 直接写入并返回 `similar_cards` 相似卡提醒；`--body` 支持以 `-` 开头正文，也支持 `--body-file <path>` 或 `-` 从 stdin 读入；加 `--auto-load` 才会进入开场 `context`）：
+- **提议或直接写入持久化记忆**（`propose` 自动标记冲突；`add` / `l1-write` 直接写入并返回 `similar_cards` 相似卡提醒；`--body` 支持以 `-` 开头正文，也支持 `--body-file <path>` 或 `-` 从 stdin 读入；加 `--auto-load` 才会进入开场 `context`；可选重复 `--anchor <path[:symbol]>` 绑定经当前 Git 工作树实测校验的源码锚点，读时失配将在工程主会话静默抑制）：
   ```bash
   mrecall --project . memory propose --kind decision --title "Short title" --body "Concise evidence-backed decision" --auto-load
-  mrecall --project . memory l1-write --kind decision --title "Short title" --body-file note.md --auto-load
+  mrecall --project . memory l1-write --kind decision --title "Short title" --body-file note.md --anchor crates/core/src/watcher.rs:.live-signal --auto-load
+  mrecall --project . memory audit                   # dry-run 对照当前 Git 工作树体检 L1 锚点（加 --apply 将失配卡片标为 stale）
   mrecall --project . memory prune-noise              # dry-run 预览噪声 L1 卡片（加 --apply 归档）
   ```
 - **零 LLM 蒸馏 L0/L1**（生成缺失的 L0 摘要与最多 6 条去重 L1 候选；`--auto-approve` 可直接激活）：
@@ -148,7 +149,7 @@ mrecall --project . overview --include-subagents --limit 20 --json
   mrecall connect test-mcp
   mrecall connect guide --agent <agent名|generic>   # 输出可直接发给用户 Agent 的接入说明；加 --json 返回 {agent,display_name,text,mcp_snippet}
   ```
-- **Hooks 安装**（支持 `claude`、`codex`、`antigravity`、`dsh`、`zcode`；默认仅安装 `SessionStart`，如需每次提问/调用前自动做项目级关键词召回，显式加 `--with-prompt-recall`；Claude/Codex/ZCode 输出 `hookSpecificOutput.additionalContext`，Antigravity 写入 `~/.gemini/config/hooks.json` 的独立 `memory-recall` 顶层节点并输出严格 protojson `injectSteps`（`PreInvocation` 仅在 `invocationNum == 0` 触发）；DSH 写入 `~/.dsh/memory-recall-hooks.json`，并通过官方 `dsh-hooks-claude-code` 插件桥接到 desktop 与 tui profile；`trae_cn` 安装 `UserPromptSubmit`/`Stop` 安全采集 Hook）：
+- **Hooks 安装**（支持 `claude`、`codex`、`antigravity`、`dsh`、`zcode`；默认仅安装 `SessionStart`，如需每次提问/调用前自动做项目级关键词召回，显式加 `--with-prompt-recall`；`SessionStart` 自动按三路画像分流：`SubagentClean`（子代理或 `MEMORY_RECALL_CLEAN=1`）输出 0 Token 空上下文、`RepoCleanContract`（Git 仓库/Worktree 主会话）输出精简 L0 + `<context_pointers>` 超薄路径线索并按当前工作树静默过滤失配锚点、`CompanionPartner`（`orca_bot` / `grok_bot` / 非 Git 目录）保持连续搭档全文摘要，且均不再在开场附带 `<status ... />` 提醒；Claude/Codex/ZCode 输出 `hookSpecificOutput.additionalContext`，Antigravity 写入 `~/.gemini/config/hooks.json` 的独立 `memory-recall` 顶层节点并输出严格 protojson `injectSteps`（`PreInvocation` 仅在 `invocationNum == 0` 触发）；DSH 写入 `~/.dsh/memory-recall-hooks.json`，并通过官方 `dsh-hooks-claude-code` 插件桥接到 desktop 与 tui profile；`trae_cn` 安装 `UserPromptSubmit`/`Stop` 安全采集 Hook）：
   ```bash
   mrecall install-hooks --agent claude
   mrecall install-hooks --agent antigravity

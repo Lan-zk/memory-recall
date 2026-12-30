@@ -3531,6 +3531,8 @@ mod tests {
             created_at: "2026-12-01T00:00:00Z".into(),
             updated_at: "2026-12-01T00:00:00Z".into(),
             invalidated_at: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         }
     }
 

@@ -974,6 +974,8 @@ fn builtin_organize_end_to_end_via_mock_http_logs_builtin_api_cache_events() {
             source_session_id: None,
             source_event_id: None,
             source_agent: Some("manual".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();

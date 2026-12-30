@@ -255,6 +255,8 @@ fn markdown_sync_writes_l0_guardrail_removes_stale_handoff_disambiguates_and_pru
             source_session_id: None,
             source_event_id: None,
             source_agent: Some("claude".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -274,6 +276,8 @@ fn markdown_sync_writes_l0_guardrail_removes_stale_handoff_disambiguates_and_pru
             source_session_id: None,
             source_event_id: None,
             source_agent: Some("codex".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();

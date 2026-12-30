@@ -76,6 +76,10 @@ pub struct OrganizeRunRecord {
     pub l1_snapshot_json: String,
 }
 
+fn default_anchors_json() -> String {
+    "[]".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct L1RowSnapshot {
     pub id: String,
@@ -86,6 +90,10 @@ pub(crate) struct L1RowSnapshot {
     pub body: String,
     pub updated_at: String,
     pub invalidated_at: Option<String>,
+    #[serde(default = "default_anchors_json")]
+    pub anchors_json: String,
+    #[serde(default)]
+    pub superseded_by_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -124,7 +132,8 @@ pub(crate) fn capture_project_l1_snapshot(
     project: &str,
 ) -> Result<OrganizeL1Snapshot> {
     let mut stmt = db.conn().prepare(
-        "SELECT id, status, auto_load, title, summary, body, updated_at, invalidated_at
+        "SELECT id, status, auto_load, title, summary, body, updated_at, invalidated_at,
+                anchors_json, superseded_by_id
          FROM memories
          WHERE scope = 'project'
            AND project = ?1
@@ -142,6 +151,8 @@ pub(crate) fn capture_project_l1_snapshot(
             body: row.get(5)?,
             updated_at: row.get(6)?,
             invalidated_at: row.get(7)?,
+            anchors_json: row.get::<_, Option<String>>(8)?.unwrap_or_else(default_anchors_json),
+            superseded_by_id: row.get(9)?,
         })
     })?;
     let mut before = Vec::new();
@@ -1557,8 +1568,10 @@ pub fn rollback_organize_run_brief(db: &MemoryDb, run_id: &str) -> Result<Option
                      body = ?6,
                      token_estimate = ?7,
                      updated_at = ?8,
-                     invalidated_at = ?9
-                 WHERE id = ?1 AND scope = 'project' AND project = ?10 AND tier = 'l1'",
+                     invalidated_at = ?9,
+                     anchors_json = ?10,
+                     superseded_by_id = ?11
+                 WHERE id = ?1 AND scope = 'project' AND project = ?12 AND tier = 'l1'",
                 params![
                     row.id,
                     row.status,
@@ -1569,6 +1582,8 @@ pub fn rollback_organize_run_brief(db: &MemoryDb, run_id: &str) -> Result<Option
                     token_estimate,
                     row.updated_at,
                     row.invalidated_at,
+                    row.anchors_json,
+                    row.superseded_by_id,
                     run.project,
                 ],
             )?;

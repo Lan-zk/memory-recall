@@ -207,6 +207,8 @@ fn eval_5_disabled_flags_trim_context_and_require_empty_values() {
             source_session_id: None,
             source_event_id: None,
             source_agent: Some("manual".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();

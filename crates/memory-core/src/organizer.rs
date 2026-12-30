@@ -19,6 +19,7 @@ use serde_json::Value;
 use crate::ai_provider::{
     invoke_builtin_llm, redact_ai_error, AiConfig, AiConfigItem, BuiltinLlmResponse,
 };
+use crate::anchors::{find_git_worktree_root, ground_anchors, parse_anchor_spec};
 use crate::auto_organize::{
     capture_project_l1_snapshot, count_project_brief_updates, epoch_to_iso_rfc3339,
     get_organize_watermark, insert_organize_run, is_quota_or_auth_error,
@@ -30,10 +31,12 @@ use crate::db::MemoryDb;
 use crate::distill::{is_candidate_noise, is_xml_noise};
 use crate::error::{MemoryError, Result};
 use crate::memory_mgr::{
-    invalidate_memory, list_memories, propose_memory, read_l0, title_overlap_score, upsert_memory,
-    write_l0,
+    invalidate_memory, list_memories, propose_memory, read_l0, supersede_memory,
+    title_overlap_score, upsert_memory, write_l0,
 };
-use crate::models::{EventRecord, MemoryInput, MemoryRecord, NewCacheEvent, SessionFilter};
+use crate::models::{
+    EventRecord, MemoryAnchor, MemoryInput, MemoryRecord, NewCacheEvent, SessionFilter,
+};
 use crate::native_memories::list_native_memories;
 use crate::redact::redact_secrets;
 use crate::text::{compact_whitespace, estimate_tokens, now_iso_and_epoch, truncate_chars};
@@ -84,11 +87,13 @@ Only populate fields enabled in `<task_config>`; for any disabled flag, strictly
   - `rule`: When the constraint applies, what it requires, and consequences of violating it.
   - `pitfall`: Verified symptoms, root cause, failed attempts worth avoiding, effective remedy, and how it was verified.
 - Include only supported details. Omit missing rationale, failure history, or verification results rather than guessing.
+- Omit cards that merely restate already-shipped code structure obvious from reading repository files; focus on non-obvious `rule`s, `pitfall`s, and `decision` rationale / rejected alternatives.
 - **Discrete confidence tiers (use ONLY these two values)**:
   - `0.9`: Explicit consensus, project invariant, or repeatedly verified fact (routed to HOT auto-load).
   - `0.65`: Single-session valid learning or situational pitfall (routed to COLD index).
   - Do not output any other float values; omit items below `0.65`.
 - **Evidence**: `evidence_event_ids` must contain only integer IDs present as `event:<id>` in `<untrusted_digest>`.
+- **Anchors**: Optionally populate `anchors` with up to 3 real repo-relative file paths and optional verbatim identifiers/symbols referenced in `<untrusted_digest>` (`[{"path": "repo-relative/file.rs", "symbol": "optional_identifier"}]`). Omit or use `[]` for project-wide rules.
 - **Replacement rule**: If a new card directly replaces an existing card in `<active_l1>`, set `supersedes_memory_id` to that old card's ID.
 
 ### 3. `obsolete_memory_ids` (array of existing L1 IDs)
@@ -105,6 +110,7 @@ Only populate fields enabled in `<task_config>`; for any disabled flag, strictly
       "content": "self-contained conclusion and rationale (no secrets)",
       "confidence": 0.9,
       "evidence_event_ids": [123],
+      "anchors": [{"path": "repo-relative/file.rs", "symbol": "optional_identifier"}],
       "supersedes_memory_id": null
     }
   ],
@@ -263,6 +269,8 @@ pub struct ParsedOrganizeCard {
     pub evidence_event_ids: Vec<i64>,
     #[serde(default)]
     pub supersedes_memory_id: Option<String>,
+    #[serde(default)]
+    pub anchors: Vec<MemoryAnchor>,
 }
 
 /// Structured result extracted from raw agent CLI output.
@@ -1329,6 +1337,7 @@ pub fn parse_agent_organize_output(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
+            let anchors = parse_card_anchors(item.get("anchors"));
 
             cards.push(ParsedOrganizeCard {
                 kind,
@@ -1337,6 +1346,7 @@ pub fn parse_agent_organize_output(
                 confidence,
                 evidence_event_ids,
                 supersedes_memory_id,
+                anchors,
             });
         }
     }
@@ -2113,6 +2123,44 @@ fn sanitize_l0_brief_citations(
     Ok((cleaned_brief, dropped_lines, stripped_tags))
 }
 
+fn parse_card_anchors(raw: Option<&Value>) -> Vec<MemoryAnchor> {
+    let Some(arr) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in arr {
+        match entry {
+            Value::String(s) => {
+                if let Some(parsed) = parse_anchor_spec(s) {
+                    out.push(parsed);
+                }
+            }
+            Value::Object(map) => {
+                let Some(path) = map
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let symbol = map
+                    .get("symbol")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                out.push(MemoryAnchor {
+                    path: path.to_string(),
+                    symbol,
+                });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn demote_memory_to_cold(db: &MemoryDb, memory_id: &str, now_iso: &str) -> Result<()> {
     db.conn().execute(
         "UPDATE memories SET auto_load = 0, updated_at = ?2 WHERE id = ?1",
@@ -2211,9 +2259,10 @@ where
         .collect::<Vec<_>>();
     let valid_obsolete_ids = valid_obsolete_l1_ids(&existing_memories);
     let prior_brief_updates = count_project_brief_updates(db, &preview.project_key)?;
-    let prompt_existing_brief = if (prior_brief_updates > 0
-        && prior_brief_updates % L0_REGROUND_INTERVAL == 0)
-        || last_successful_run_had_obsolete(db, &preview.project_key)?
+    let is_incremental = req.since_event_id.is_some() || req.since_native_mtime.is_some();
+    let prompt_existing_brief = if !is_incremental
+        && ((prior_brief_updates > 0 && prior_brief_updates % L0_REGROUND_INTERVAL == 0)
+            || last_successful_run_had_obsolete(db, &preview.project_key)?)
     {
         None
     } else {
@@ -2478,6 +2527,17 @@ where
 
     let tx = db.conn().unchecked_transaction()?;
     let mut l1_snapshot = capture_project_l1_snapshot(db, &preview.project_key)?;
+    let project_repo_root: Option<PathBuf> = db
+        .conn()
+        .query_row(
+            "SELECT project_path FROM sessions
+             WHERE project = ?1 AND project_path != ''
+             ORDER BY last_ts_epoch DESC LIMIT 1",
+            rusqlite::params![&preview.project_key],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|p| find_git_worktree_root(Path::new(&p)));
 
     if req.write_mode == OrganizeWriteMode::DirectApply {
         if let Some(ref brief_text) = proposed_brief {
@@ -2503,6 +2563,16 @@ where
                     filtered_ev_count += dropped_ev;
                     let summary = truncate_chars(&compact_whitespace(&card.content), 110);
                     let first_ev = valid_ev_ids.first().copied();
+                    let grounded_anchors = project_repo_root
+                        .as_deref()
+                        .map(|root| {
+                            ground_anchors(
+                                root,
+                                &card.anchors,
+                                &format!("{}\n{}", card.title, card.content),
+                            )
+                        })
+                        .unwrap_or_default();
                     let rec = propose_memory(
                         db,
                         &MemoryInput {
@@ -2519,6 +2589,8 @@ where
                             source_session_id: None,
                             source_event_id: first_ev,
                             source_agent: Some(source_agent.to_string()),
+                            anchors: grounded_anchors,
+                            superseded_by_id: None,
                         },
                     )?;
                     l1_snapshot.created_ids.push(rec.id.clone());
@@ -2606,23 +2678,13 @@ where
                         continue;
                     }
 
-                    // Only explicit `supersedes_memory_id` marks an old active L1 card stale.
-                    // Title overlap alone demotes overlapping hot cards to cold (`auto_load = false`).
-                    if let Some(old_id) = explicit_supersede {
-                        if invalidate_memory(db, old_id).is_ok() {
-                            if let Some(pos) = active_l1.iter().position(|m| m.id == old_id) {
-                                let removed = active_l1.remove(pos);
-                                if removed.auto_load {
-                                    auto_load_count = auto_load_count.saturating_sub(1);
-                                    auto_load_tokens = auto_load_tokens
-                                        .saturating_sub(removed.token_estimate.max(1) as usize);
-                                }
-                            }
-                            if seen_obsolete.insert(old_id.to_string()) {
-                                obsolete_marked_count += 1;
-                                obsolete_applied.push(old_id.to_string());
-                            }
-                        }
+                    // Single-active supersession:
+                    // - Explicit `supersedes_memory_id` always supersedes that card after insert.
+                    // - Overlapping active L1 cards (`title_overlap_score >= 0.5` with differing body):
+                    //   strong evidence (`tier_wants_hot`) supersedes old cards into `stale`;
+                    //   weak challenger (`!tier_wants_hot`) is dropped rather than co-existing active.
+                    let to_supersede_ids: Vec<String> = if let Some(old_id) = explicit_supersede {
+                        vec![old_id.to_string()]
                     } else {
                         let overlap_ids: Vec<String> = active_l1
                             .iter()
@@ -2631,42 +2693,56 @@ where
                                     && m.project == preview.project_key
                                     && m.tier == "l1"
                                     && m.status == "active"
-                                    && m.auto_load
                                     && title_overlap_score(&card.title, &m.title) >= 0.5
                                     && m.body.trim() != card.content.trim()
                             })
                             .map(|m| m.id.clone())
                             .collect();
-                        for oid in overlap_ids {
-                            if demote_memory_to_cold(db, &oid, &now_iso).is_ok() {
-                                demoted_count += 1;
-                                if let Some(m) = active_l1.iter_mut().find(|m| m.id == oid) {
-                                    if m.auto_load {
-                                        m.auto_load = false;
-                                        auto_load_count = auto_load_count.saturating_sub(1);
-                                        auto_load_tokens = auto_load_tokens
-                                            .saturating_sub(m.token_estimate.max(1) as usize);
-                                    }
-                                }
+                        if !overlap_ids.is_empty() && !tier_wants_hot {
+                            dropped_cards += 1;
+                            continue;
+                        }
+                        overlap_ids
+                    };
+
+                    // Account for slots freed by cards this insert will supersede.
+                    let mut eff_auto_load_count = auto_load_count;
+                    let mut eff_auto_load_tokens = auto_load_tokens;
+                    for oid in &to_supersede_ids {
+                        if let Some(m) = active_l1.iter().find(|m| &m.id == oid) {
+                            if m.auto_load {
+                                eff_auto_load_count = eff_auto_load_count.saturating_sub(1);
+                                eff_auto_load_tokens = eff_auto_load_tokens
+                                    .saturating_sub(m.token_estimate.max(1) as usize);
                             }
                         }
                     }
 
                     // Auto-load budget cap (< 12 auto-loaded L1 cards AND < 2800 tokens),
-                    // with LRU/recency eviction of older hot cards from prior runs.
+                    // with rule-protected LRU eviction of older hot cards from prior runs.
                     let summary = truncate_chars(&compact_whitespace(&card.content), 110);
                     let est_tok =
                         estimate_tokens(&format!("{}\n{}\n{}", card.title, summary, card.content));
                     if tier_wants_hot && est_tok < AUTO_LOAD_MAX_TOKENS {
-                        while auto_load_count >= AUTO_LOAD_MAX_CARDS
-                            || auto_load_tokens + est_tok >= AUTO_LOAD_MAX_TOKENS
+                        while eff_auto_load_count >= AUTO_LOAD_MAX_CARDS
+                            || eff_auto_load_tokens + est_tok >= AUTO_LOAD_MAX_TOKENS
                         {
                             let victim_id = active_l1
                                 .iter()
-                                .filter(|m| m.auto_load && !created_this_run.contains(&m.id))
+                                .filter(|m| {
+                                    m.auto_load
+                                        && !created_this_run.contains(&m.id)
+                                        && !to_supersede_ids.contains(&m.id)
+                                })
                                 .min_by(|a, b| {
-                                    (a.updated_at.as_str(), a.created_at.as_str(), a.id.as_str())
+                                    (
+                                        a.kind == "rule",
+                                        a.updated_at.as_str(),
+                                        a.created_at.as_str(),
+                                        a.id.as_str(),
+                                    )
                                         .cmp(&(
+                                            b.kind == "rule",
                                             b.updated_at.as_str(),
                                             b.created_at.as_str(),
                                             b.id.as_str(),
@@ -2683,14 +2759,27 @@ where
                                 auto_load_count = auto_load_count.saturating_sub(1);
                                 auto_load_tokens = auto_load_tokens
                                     .saturating_sub(victim.token_estimate.max(1) as usize);
+                                eff_auto_load_count = eff_auto_load_count.saturating_sub(1);
+                                eff_auto_load_tokens = eff_auto_load_tokens
+                                    .saturating_sub(victim.token_estimate.max(1) as usize);
                             }
                         }
                     }
                     let auto_load = tier_wants_hot
-                        && auto_load_count < AUTO_LOAD_MAX_CARDS
-                        && auto_load_tokens + est_tok < AUTO_LOAD_MAX_TOKENS;
+                        && eff_auto_load_count < AUTO_LOAD_MAX_CARDS
+                        && eff_auto_load_tokens + est_tok < AUTO_LOAD_MAX_TOKENS;
 
                     let first_ev = valid_ev_ids.first().copied();
+                    let grounded_anchors = project_repo_root
+                        .as_deref()
+                        .map(|root| {
+                            ground_anchors(
+                                root,
+                                &card.anchors,
+                                &format!("{}\n{}", card.title, card.content),
+                            )
+                        })
+                        .unwrap_or_default();
                     let rec = upsert_memory(
                         db,
                         &MemoryInput {
@@ -2707,8 +2796,26 @@ where
                             source_session_id: None,
                             source_event_id: first_ev,
                             source_agent: Some(source_agent.to_string()),
+                            anchors: grounded_anchors,
+                            superseded_by_id: None,
                         },
                     )?;
+                    for old_id in &to_supersede_ids {
+                        if supersede_memory(db, old_id, &rec.id).is_ok() {
+                            if let Some(pos) = active_l1.iter().position(|m| &m.id == old_id) {
+                                let removed = active_l1.remove(pos);
+                                if removed.auto_load {
+                                    auto_load_count = auto_load_count.saturating_sub(1);
+                                    auto_load_tokens = auto_load_tokens
+                                        .saturating_sub(removed.token_estimate.max(1) as usize);
+                                }
+                            }
+                            if seen_obsolete.insert(old_id.clone()) {
+                                obsolete_marked_count += 1;
+                                obsolete_applied.push(old_id.clone());
+                            }
+                        }
+                    }
                     l1_snapshot.created_ids.push(rec.id.clone());
                     created_this_run.insert(rec.id.clone());
                     l1_mutated = true;
@@ -3091,9 +3198,10 @@ where
             .collect::<Vec<_>>();
     let valid_obsolete_ids = valid_obsolete_l1_ids(&existing_memories);
     let prior_brief_updates = count_project_brief_updates(db, &preview.project_key)?;
-    let prompt_existing_brief = if (prior_brief_updates > 0
-        && prior_brief_updates % L0_REGROUND_INTERVAL == 0)
-        || last_successful_run_had_obsolete(db, &preview.project_key)?
+    let is_incremental = req.since_event_id.is_some() || req.since_native_mtime.is_some();
+    let prompt_existing_brief = if !is_incremental
+        && ((prior_brief_updates > 0 && prior_brief_updates % L0_REGROUND_INTERVAL == 0)
+            || last_successful_run_had_obsolete(db, &preview.project_key)?)
     {
         None
     } else {
@@ -3328,6 +3436,7 @@ pub(crate) fn spawn_cli_runner(
 ) -> Result<CliRunnerOutput> {
     let mut cmd = Command::new(&spec.program);
     configure_background_command(&mut cmd);
+    cmd.env("MEMORY_RECALL_CLEAN", "1");
     cmd.args(&spec.args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

@@ -644,6 +644,8 @@ fn project_scope_hardening_and_outbound_redaction() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();

@@ -377,7 +377,14 @@ pub fn build_cli() -> Command {
                                 .long("source-event")
                                 .value_parser(clap::value_parser!(i64)),
                         )
-                        .arg(Arg::new("source-agent").long("source-agent")),
+                        .arg(Arg::new("source-agent").long("source-agent"))
+                        .arg(
+                            Arg::new("anchor")
+                                .long("anchor")
+                                .action(ArgAction::Append)
+                                .value_name("PATH[:SYMBOL]")
+                                .help("Bind a repo-relative file path and optional symbol anchor (repeatable, max 3)"),
+                        ),
                 )
                 .subcommand(
                     Command::new("propose")
@@ -408,7 +415,14 @@ pub fn build_cli() -> Command {
                                 .long("source-event")
                                 .value_parser(clap::value_parser!(i64)),
                         )
-                        .arg(Arg::new("source-agent").long("source-agent")),
+                        .arg(Arg::new("source-agent").long("source-agent"))
+                        .arg(
+                            Arg::new("anchor")
+                                .long("anchor")
+                                .action(ArgAction::Append)
+                                .value_name("PATH[:SYMBOL]")
+                                .help("Bind a repo-relative file path and optional symbol anchor (repeatable, max 3)"),
+                        ),
                 )
                 .subcommand(
                     Command::new("approve")
@@ -499,7 +513,24 @@ pub fn build_cli() -> Command {
                                 .long("source-event")
                                 .value_parser(clap::value_parser!(i64)),
                         )
-                        .arg(Arg::new("source-agent").long("source-agent")),
+                        .arg(Arg::new("source-agent").long("source-agent"))
+                        .arg(
+                            Arg::new("anchor")
+                                .long("anchor")
+                                .action(ArgAction::Append)
+                                .value_name("PATH[:SYMBOL]")
+                                .help("Bind a repo-relative file path and optional symbol anchor (repeatable, max 3)"),
+                        ),
+                )
+                .subcommand(
+                    Command::new("audit")
+                        .about("Audit active L1 cards against the current git worktree's files and symbols")
+                        .arg(
+                            Arg::new("apply")
+                                .long("apply")
+                                .action(ArgAction::SetTrue)
+                                .help("Mark mismatched cards as stale (default is read-only dry-run)"),
+                        ),
                 )
                 .subcommand(
                     Command::new("prune-noise")

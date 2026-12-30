@@ -1,11 +1,14 @@
 use std::collections::HashSet;
+use std::path::Path;
 
 use rusqlite::{params, OptionalExtension};
 
+use crate::anchors::{evaluate_anchors, find_git_worktree_root, ground_anchors, text_has_anchor_hints};
 use crate::db::MemoryDb;
 use crate::error::{MemoryError, Result};
 use crate::models::{
-    ConflictResolution, HandoffRecord, MemoryInput, MemoryRecord, ProjectContext,
+    AnchorVerdict, ConflictResolution, HandoffRecord, MemoryAnchor, MemoryInput, MemoryRecord,
+    ProjectContext,
 };
 use crate::redact::redact_secrets;
 use crate::text::{estimate_tokens, now_iso_and_epoch, truncate_chars};
@@ -67,13 +70,21 @@ pub fn upsert_memory(db: &MemoryDb, input: &MemoryInput) -> Result<MemoryRecord>
     } else {
         None
     };
+    let anchors_json = serialize_anchors(&input.anchors);
+    let superseded_by_id = input
+        .superseded_by_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     db.conn().execute(
         "INSERT INTO memories (
             id, scope, project, tier, kind, title, summary, body, status,
             conflict_with_id, auto_load, source_session_id, source_event_id,
-            source_agent, token_estimate, created_at, updated_at, invalidated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16)
+            source_agent, token_estimate, created_at, updated_at, invalidated_at,
+            anchors_json, superseded_by_id
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16, ?17, ?18)
         ON CONFLICT(id) DO UPDATE SET
             scope = excluded.scope,
             project = excluded.project,
@@ -89,7 +100,9 @@ pub fn upsert_memory(db: &MemoryDb, input: &MemoryInput) -> Result<MemoryRecord>
             source_agent = COALESCE(excluded.source_agent, memories.source_agent),
             token_estimate = excluded.token_estimate,
             updated_at = excluded.updated_at,
-            invalidated_at = excluded.invalidated_at",
+            invalidated_at = excluded.invalidated_at,
+            anchors_json = CASE WHEN excluded.anchors_json != '[]' THEN excluded.anchors_json ELSE memories.anchors_json END,
+            superseded_by_id = COALESCE(excluded.superseded_by_id, memories.superseded_by_id)",
         params![
             id,
             scope,
@@ -107,6 +120,8 @@ pub fn upsert_memory(db: &MemoryDb, input: &MemoryInput) -> Result<MemoryRecord>
             token_estimate,
             now,
             invalidated_at,
+            anchors_json,
+            superseded_by_id,
         ],
     )?;
 
@@ -163,13 +178,21 @@ pub fn propose_memory(db: &MemoryDb, input: &MemoryInput) -> Result<MemoryRecord
     let (now, _) = now_iso_and_epoch();
     let tier = normalize_tier(&input.tier);
     let token_estimate = estimate_tokens(&format!("{title}\n{summary}\n{body}")) as i64;
+    let anchors_json = serialize_anchors(&input.anchors);
+    let superseded_by_id = input
+        .superseded_by_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     db.conn().execute(
         "INSERT INTO memories (
             id, scope, project, tier, kind, title, summary, body, status,
             conflict_with_id, auto_load, source_session_id, source_event_id,
-            source_agent, token_estimate, created_at, updated_at, invalidated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, NULL)",
+            source_agent, token_estimate, created_at, updated_at, invalidated_at,
+            anchors_json, superseded_by_id
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?16, NULL, ?17, ?18)",
         params![
             id,
             scope,
@@ -187,6 +210,8 @@ pub fn propose_memory(db: &MemoryDb, input: &MemoryInput) -> Result<MemoryRecord
             input.source_agent,
             token_estimate,
             now,
+            anchors_json,
+            superseded_by_id,
         ],
     )?;
 
@@ -295,6 +320,67 @@ pub fn invalidate_memory(db: &MemoryDb, memory_id: &str) -> Result<MemoryRecord>
     get_memory(db, memory_id)?.ok_or_else(|| MemoryError::NotFound(memory_id.to_string()))
 }
 
+/// Transition an active memory card to superseded `stale` state without bumping `updated_at`,
+/// keeping a pointer to the replacing card for traceability.
+pub fn supersede_memory(
+    db: &MemoryDb,
+    old_id: &str,
+    superseded_by_id: &str,
+) -> Result<MemoryRecord> {
+    let (now, _) = now_iso_and_epoch();
+    let rows = db.conn().execute(
+        "UPDATE memories
+         SET status = 'stale', auto_load = 0, invalidated_at = ?2, superseded_by_id = ?3
+         WHERE id = ?1",
+        params![old_id, now, superseded_by_id],
+    )?;
+    if rows == 0 {
+        return Err(MemoryError::NotFound(format!("memory {old_id}")));
+    }
+    db.touch_live_signal(1);
+    get_memory(db, old_id)?.ok_or_else(|| MemoryError::NotFound(old_id.to_string()))
+}
+
+/// Persist grounded code anchors for a memory card without bumping `updated_at`.
+pub fn update_memory_anchors(
+    db: &MemoryDb,
+    memory_id: &str,
+    anchors: &[MemoryAnchor],
+) -> Result<()> {
+    let anchors_json = serialize_anchors(anchors);
+    db.conn().execute(
+        "UPDATE memories SET anchors_json = ?2 WHERE id = ?1",
+        params![memory_id, anchors_json],
+    )?;
+    Ok(())
+}
+
+/// Lazily ground anchors for active L1 project cards that currently have empty `anchors_json`
+/// and contain plausible file/backtick hints.
+pub fn backfill_project_anchors(
+    db: &MemoryDb,
+    project: &str,
+    repo_root: &Path,
+) -> Result<usize> {
+    let cards = list_memories(db, Some("project"), Some(project), Some("l1"), Some("active"))?;
+    let mut updated = 0usize;
+    for card in cards {
+        if !card.anchors.is_empty() {
+            continue;
+        }
+        let text = format!("{}\n{}", card.title, card.body);
+        if !text_has_anchor_hints(&text) {
+            continue;
+        }
+        let grounded = ground_anchors(repo_root, &[], &text);
+        if !grounded.is_empty() {
+            update_memory_anchors(db, &card.id, &grounded)?;
+            updated += 1;
+        }
+    }
+    Ok(updated)
+}
+
 pub fn archive_memory(db: &MemoryDb, memory_id: &str) -> Result<MemoryRecord> {
     let (now, _) = now_iso_and_epoch();
     let rows = db.conn().execute(
@@ -323,7 +409,8 @@ pub fn get_memory(db: &MemoryDb, memory_id: &str) -> Result<Option<MemoryRecord>
         .query_row(
             "SELECT id, scope, project, tier, kind, title, summary, body, status,
                     conflict_with_id, auto_load, source_session_id, source_event_id,
-                    source_agent, token_estimate, created_at, updated_at, invalidated_at
+                    source_agent, token_estimate, created_at, updated_at, invalidated_at,
+                    anchors_json, superseded_by_id
              FROM memories WHERE id = ?1",
             params![memory_id],
             map_memory_row,
@@ -342,7 +429,8 @@ pub fn list_memories(
     let mut sql = String::from(
         "SELECT id, scope, project, tier, kind, title, summary, body, status,
                 conflict_with_id, auto_load, source_session_id, source_event_id,
-                source_agent, token_estimate, created_at, updated_at, invalidated_at
+                source_agent, token_estimate, created_at, updated_at, invalidated_at,
+                anchors_json, superseded_by_id
          FROM memories WHERE 1=1",
     );
     let mut params_vec: Vec<rusqlite::types::Value> = Vec::new();
@@ -399,6 +487,8 @@ pub fn write_l0(db: &MemoryDb, project: &str, body: &str, source_agent: Option<&
         source_session_id: None,
         source_event_id: None,
         source_agent: source_agent.map(str::to_string),
+        anchors: Vec::new(),
+        superseded_by_id: None,
     };
     upsert_memory(db, &input)
 }
@@ -424,7 +514,20 @@ pub fn get_project_context_with_options(
     budget_tokens: usize,
     include_cold: bool,
 ) -> Result<ProjectContext> {
+    get_project_context_for_cwd(db, project, budget_tokens, include_cold, None)
+}
+
+/// Variant of [`get_project_context_with_options`] that performs stateless read-time
+/// code-anchor gating against `cwd` (when inside a Git repo/worktree) without mutating DB state.
+pub fn get_project_context_for_cwd(
+    db: &MemoryDb,
+    project: &str,
+    budget_tokens: usize,
+    include_cold: bool,
+    cwd: Option<&Path>,
+) -> Result<ProjectContext> {
     let budget = budget_tokens.max(200);
+    let repo_root = cwd.and_then(find_git_worktree_root);
     let global_preferences = list_memories(db, Some("global"), None, None, Some("active"))?;
     let mut l0_summary = read_l0(db, project)?;
     let mut active_handoff: Option<HandoffRecord> = db
@@ -509,6 +612,11 @@ pub fn get_project_context_with_options(
     let mut budget_truncated_cards = 0usize;
     let mut cold_card_titles = Vec::new();
     for card in all_l1 {
+        if repo_root.is_some()
+            && evaluate_anchors(repo_root.as_deref(), &card.anchors) == AnchorVerdict::Suppressed
+        {
+            continue;
+        }
         if !card.auto_load && !include_cold {
             cold_cards_count += 1;
             if cold_card_titles.len() < 30 {
@@ -517,6 +625,7 @@ pub fn get_project_context_with_options(
                     kind: card.kind,
                     title: card.title,
                     token_estimate: card.token_estimate,
+                    anchors: card.anchors,
                 });
             }
             continue;
@@ -815,6 +924,25 @@ fn normalize_status(s: &str) -> String {
     }
 }
 
+fn serialize_anchors(anchors: &[MemoryAnchor]) -> String {
+    if anchors.is_empty() {
+        "[]".to_string()
+    } else {
+        serde_json::to_string(anchors).unwrap_or_else(|_| "[]".to_string())
+    }
+}
+
+fn parse_anchors_json(raw: Option<String>) -> Vec<MemoryAnchor> {
+    let Some(s) = raw else {
+        return Vec::new();
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed == "[]" {
+        return Vec::new();
+    }
+    serde_json::from_str(trimmed).unwrap_or_default()
+}
+
 fn map_memory_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRecord> {
     Ok(MemoryRecord {
         id: row.get(0)?,
@@ -835,5 +963,7 @@ fn map_memory_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryRecord> {
         created_at: row.get(15)?,
         updated_at: row.get(16)?,
         invalidated_at: row.get(17)?,
+        anchors: parse_anchors_json(row.get::<_, Option<String>>(18)?),
+        superseded_by_id: row.get(19)?,
     })
 }

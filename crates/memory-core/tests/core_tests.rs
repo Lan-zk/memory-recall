@@ -684,6 +684,8 @@ fn memory_curation_conflicts_and_markdown_sync() {
             source_session_id: None,
             source_event_id: None,
             source_agent: Some("claude".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -706,6 +708,8 @@ fn memory_curation_conflicts_and_markdown_sync() {
             source_session_id: None,
             source_event_id: None,
             source_agent: Some("codex".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -2150,6 +2154,8 @@ fn organize_preview_filters_noise_redacts_secrets_and_caps_tokens() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -2254,6 +2260,8 @@ fn organize_runner_modes_conflicts_obsolete_cancel_and_config_defaults() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -2273,6 +2281,8 @@ fn organize_runner_modes_conflicts_obsolete_cancel_and_config_defaults() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -2385,8 +2395,12 @@ fn organize_runner_modes_conflicts_obsolete_cancel_and_config_defaults() {
     assert_eq!(replaced_card.status, "active");
     assert_eq!(active_card.status, "active");
     let old_existing = memory_core::get_memory(&db, &existing.id).unwrap().unwrap();
-    assert_eq!(old_existing.status, "active");
+    assert_eq!(old_existing.status, "stale");
     assert!(!old_existing.auto_load);
+    assert_eq!(
+        old_existing.superseded_by_id.as_deref(),
+        replaced_card.memory_id.as_deref()
+    );
 
     // Cancel path returns promptly with Cancelled stage
     let cancel = Arc::new(AtomicBool::new(true));
@@ -2936,6 +2950,8 @@ fn auto_organize_tick_incremental_quality_gates_and_noop() {
             source_session_id: None,
             source_event_id: None,
             source_agent: Some("claude".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -2955,6 +2971,8 @@ fn auto_organize_tick_incremental_quality_gates_and_noop() {
             source_session_id: None,
             source_event_id: None,
             source_agent: Some("claude".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -2976,6 +2994,8 @@ fn auto_organize_tick_incremental_quality_gates_and_noop() {
                 source_session_id: None,
                 source_event_id: None,
                 source_agent: Some("claude".into()),
+                anchors: Vec::new(),
+                superseded_by_id: None,
             },
         )
         .unwrap();
@@ -3797,6 +3817,8 @@ fn detect_caller_agent_from_lookup_precedence_and_resolve_known_project_key() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -4014,6 +4036,8 @@ fn cache_telemetry_daily_flows_write_exclusion_and_bulk_legacy_resolve() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -4033,6 +4057,8 @@ fn cache_telemetry_daily_flows_write_exclusion_and_bulk_legacy_resolve() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -4309,6 +4335,8 @@ fn core_feedback_mr_f2_f3_f5_f6_f7_end_to_end() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -4328,6 +4356,8 @@ fn core_feedback_mr_f2_f3_f5_f6_f7_end_to_end() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -4347,6 +4377,8 @@ fn core_feedback_mr_f2_f3_f5_f6_f7_end_to_end() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();

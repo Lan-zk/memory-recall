@@ -129,6 +129,8 @@ fn clone_home_for_dev_copies_sqlite_wal_cleanly_and_disables_auto_organize() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();

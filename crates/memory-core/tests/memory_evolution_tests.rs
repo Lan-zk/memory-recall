@@ -84,6 +84,8 @@ fn mk_l1(
             source_session_id: None,
             source_event_id: None,
             source_agent: Some("manual".into()),
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap()

@@ -2408,6 +2408,8 @@ impl MemoryRecallApp {
                             source_session_id,
                             source_event_id,
                             source_agent,
+                            anchors: Vec::new(),
+                            superseded_by_id: None,
                         },
                     )
                 })
@@ -2977,6 +2979,8 @@ impl MemoryRecallApp {
                             source_session_id: mem.source_session_id,
                             source_event_id: mem.source_event_id,
                             source_agent: mem.source_agent,
+                            anchors: mem.anchors,
+                            superseded_by_id: mem.superseded_by_id,
                         },
                     )
                 })
@@ -3194,6 +3198,8 @@ impl MemoryRecallApp {
                                 source_session_id: mem.source_session_id,
                                 source_event_id: mem.source_event_id,
                                 source_agent: mem.source_agent,
+                                anchors: mem.anchors,
+                                superseded_by_id: mem.superseded_by_id,
                             },
                         )?;
                     }

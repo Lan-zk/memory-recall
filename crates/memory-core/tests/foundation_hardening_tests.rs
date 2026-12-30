@@ -484,6 +484,8 @@ fn upsert_memory_protects_ownership_and_exports_guardrail_notice() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -506,6 +508,8 @@ fn upsert_memory_protects_ownership_and_exports_guardrail_notice() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap_err();
@@ -528,6 +532,8 @@ fn upsert_memory_protects_ownership_and_exports_guardrail_notice() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap_err();
@@ -550,6 +556,8 @@ fn upsert_memory_protects_ownership_and_exports_guardrail_notice() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap_err();
@@ -572,6 +580,8 @@ fn upsert_memory_protects_ownership_and_exports_guardrail_notice() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -616,6 +626,8 @@ fn get_project_context_enforces_hot_cold_separation_and_hard_budget() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -637,6 +649,8 @@ fn get_project_context_enforces_hot_cold_separation_and_hard_budget() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -658,6 +672,8 @@ fn get_project_context_enforces_hot_cold_separation_and_hard_budget() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
@@ -679,6 +695,8 @@ fn get_project_context_enforces_hot_cold_separation_and_hard_budget() {
             source_session_id: None,
             source_event_id: None,
             source_agent: None,
+            anchors: Vec::new(),
+            superseded_by_id: None,
         },
     )
     .unwrap();
