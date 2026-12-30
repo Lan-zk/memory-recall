@@ -95,6 +95,21 @@ fn eval_1_cross_project_and_global_entries_are_isolated_from_project_scope() {
 }
 
 #[test]
+fn organizer_prompt_distinguishes_evidence_strength_and_memory_selection() {
+    let sys = CLAUDE_ORGANIZE_SYSTEM_PROMPT;
+    assert!(sys.contains("Group evidence across sessions by problem or decision"));
+    assert!(sys.contains("A later proposal alone cannot supersede an accepted decision"));
+    assert!(sys.contains("Repeated assistant claims are not independent verification"));
+    assert!(!sys.contains("always supersede older entries"));
+
+    let (before_cards, cards) = sys.split_once("### 2. `cards`").unwrap();
+    assert!(before_cards.contains("repeat costly investigation across common tasks"));
+    assert!(cards.contains("rejected alternatives"));
+    assert!(cards.contains("consequences of violating it"));
+    assert!(cards.contains("failed attempts worth avoiding"));
+}
+
+#[test]
 fn eval_2_supersede_and_obsolete_ids_are_mutually_exclusive_after_parse() {
     let raw = json!({
         "result": json!({

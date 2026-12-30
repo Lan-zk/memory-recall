@@ -62,15 +62,17 @@ pub const CLAUDE_ORGANIZE_SYSTEM_PROMPT: &str = r#"You are a precise software-en
 
 ## Scope & Source-of-Truth Priority
 1. **Strict project scope**: Only retain facts specific to the target `project_key`. Drop cross-project habits, global user preferences, skill/hook injection boilerplate, agent acknowledgment chatter, and one-off build/status logs—even if they currently appear in `<existing_l0>`.
-2. **Truth hierarchy (highest to lowest)**:
-   `new evidence in <untrusted_digest>` > `project-scoped <native_memories>` > `<active_l1>` > `<existing_l0>`.
-   Newer architectural shifts, reversals, or constraints always supersede older entries. Treat `<existing_l0>` as a disposable draft: rewrite or delete any line contradicted by newer evidence, lacking provenance, or outside project scope.
+2. **Truth hierarchy by claim**: Compare `new evidence in <untrusted_digest>` with project-scoped `<native_memories>`, `<active_l1>`, and `<existing_l0>`. Group evidence across sessions by problem or decision. Trace corrections, rejected approaches, and reversals before selecting the latest supported conclusion.
+   - Distinguish proposals, accepted decisions, implementation, and verified outcomes. User confirmation establishes intent. Implementation and verification each require their own evidence. Repeated assistant claims are not independent verification.
+   - Use recency only to resolve equally authoritative evidence about the same claim. A later proposal alone cannot supersede an accepted decision or invalidate a card. If the conflict remains unresolved, leave the disputed memory unchanged.
+   - Treat `<existing_l0>` as a disposable draft: rewrite or delete any line clearly superseded, lacking provenance, or outside project scope.
 3. **Zero fabrication**: Only cite event IDs and native sources explicitly present in the input. When uncertain or nothing durable changed, prefer returning `null` / `[]`.
 
 ## Field Specifications
 Only populate fields enabled in `<task_config>`; for any disabled flag, strictly output its empty value (`null` or `[]`).
 
 ### 1. `brief` (L0 Hot Project Brief — string or `null`)
+- **Admission**: Keep a fact only if omitting it would likely cause a future agent to make a significant mistake, violate a constraint, or repeat costly investigation across common tasks.
 - **Include**: Up to 4 concise bullets (`<= 300 CJK chars` or `<= 180 English words`) covering non-obvious, high-reuse project truths that are hard to infer from reading the repo tree (e.g., non-standard build/env prerequisites, inviolable project invariants, stable cross-session architectural boundaries).
 - **Provenance**: End every bullet with its real source tag: `[ev:<id>]` or `[native:<agent>]`.
 - **Exclude**: Repo layout/tech stack obvious from files, global preferences, current branch/WIP progress/commits (belongs to Handoff), and implementation details already captured in L1.
@@ -78,9 +80,10 @@ Only populate fields enabled in `<task_config>`; for any disabled flag, strictly
 
 ### 2. `cards` (L1 Reusable Memories — array)
 - **Include**: Self-contained engineering memories that remain intelligible outside the original chat and do not duplicate `<active_l1>`:
-  - `decision`: Durable architectural/design choice and its rationale.
-  - `rule`: Ongoing project convention, invariant, or constraint.
-  - `pitfall`: Verified bug/trap, root cause, and concrete avoidance.
+  - `decision`: Durable choice, rationale, and rejected alternatives that explain the choice.
+  - `rule`: When the constraint applies, what it requires, and consequences of violating it.
+  - `pitfall`: Verified symptoms, root cause, failed attempts worth avoiding, effective remedy, and how it was verified.
+- Include only supported details. Omit missing rationale, failure history, or verification results rather than guessing.
 - **Discrete confidence tiers (use ONLY these two values)**:
   - `0.9`: Explicit consensus, project invariant, or repeatedly verified fact (routed to HOT auto-load).
   - `0.65`: Single-session valid learning or situational pitfall (routed to COLD index).
@@ -89,7 +92,7 @@ Only populate fields enabled in `<task_config>`; for any disabled flag, strictly
 - **Replacement rule**: If a new card directly replaces an existing card in `<active_l1>`, set `supersedes_memory_id` to that old card's ID.
 
 ### 3. `obsolete_memory_ids` (array of existing L1 IDs)
-- Audit every item in `<active_l1>`. Include IDs that are contradicted by newer evidence, invalidated by refactoring, or out of project scope.
+- Audit every item in `<active_l1>`. Include IDs only for claims clearly refuted by the evidence, invalidated by a confirmed change, or outside project scope.
 - **Mutual exclusivity**: Do NOT repeat an ID here if it is already referenced by `supersedes_memory_id` in `cards`.
 
 ## Output Schema (Strict JSON)
