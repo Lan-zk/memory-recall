@@ -587,7 +587,9 @@ fn post_obsolete_l0_regrounding_omits_existing_brief_before_interval() {
     )
     .unwrap();
     let prompt_after_noop = seen_cli_after_noop.lock().unwrap().clone();
-    assert!(prompt_after_noop.contains("<existing_l0>"));
+    // Match the actual section header (`<existing_l0>\n`), not the bare tag name that also
+    // appears inside the prepended system contract's rules.
+    assert!(prompt_after_noop.contains("<existing_l0>\n"));
     assert!(prompt_after_noop.contains("ANCHOR_OLD_L0_CLAUSE"));
 
     // Also confirm CLI path omits "<existing_l0>" directly when latest successful run had obsolete_marked > 0.
@@ -651,7 +653,7 @@ fn post_obsolete_l0_regrounding_omits_existing_brief_before_interval() {
     )
     .unwrap();
     let cli_reground_prompt = seen_cli_reground.lock().unwrap().clone();
-    assert!(!cli_reground_prompt.contains("<existing_l0>"));
+    assert!(!cli_reground_prompt.contains("<existing_l0>\n"));
     assert!(!cli_reground_prompt.contains("ANCHOR_OLD_L0_CLAUSE"));
 }
 

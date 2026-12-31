@@ -42,7 +42,7 @@ use crate::redact::redact_secrets;
 use crate::text::{compact_whitespace, estimate_tokens, now_iso_and_epoch, truncate_chars};
 use crate::tokenizer::tokenize_for_fts;
 
-const DEFAULT_AGENT_TIMEOUT_SECS: u64 = 180;
+const DEFAULT_AGENT_TIMEOUT_SECS: u64 = 480;
 const CANCEL_POLL_MS: u64 = 150;
 const PROGRESS_TICK_MS: u64 = 400;
 const DIGEST_PREVIEW_CHARS: usize = 1200;
@@ -936,6 +936,17 @@ fn preview_organize_scope_inner(
     ))
 }
 
+/// Windows `cmd.exe /C` and PowerShell wrappers parse arguments line-by-line: a newline
+/// inside any argument truncates the command line and drops the remaining flags. Collapse
+/// line breaks in arguments passed through such wrappers.
+pub(crate) fn flatten_wrapper_arg_newlines(args: &mut [String]) {
+    for arg in args.iter_mut() {
+        if arg.contains('\n') || arg.contains('\r') {
+            *arg = arg.replace("\r\n", " ").replace(['\r', '\n'], " ");
+        }
+    }
+}
+
 /// Construct the exact OS command specification for invoking a supported CLI agent headlessly.
 pub fn build_cli_command_spec(
     agent: &CliAgentInfo,
@@ -970,8 +981,6 @@ pub fn build_cli_command_spec(
             agent_args.extend([
                 "-p".to_string(),
                 "--safe-mode".to_string(),
-                "--system-prompt".to_string(),
-                CLAUDE_ORGANIZE_SYSTEM_PROMPT.to_string(),
                 "--no-session-persistence".to_string(),
                 "--tools".to_string(),
                 String::new(),
@@ -1049,6 +1058,7 @@ pub fn build_cli_command_spec(
             wrapped.push("/C".to_string());
             wrapped.push(exe_str);
             wrapped.extend(agent_args);
+            flatten_wrapper_arg_newlines(&mut wrapped[2..]);
             ("cmd.exe".to_string(), wrapped)
         }
         CliLaunchKind::PowerShellScript => {
@@ -1059,6 +1069,7 @@ pub fn build_cli_command_spec(
             wrapped.push("-File".to_string());
             wrapped.push(exe_str);
             wrapped.extend(agent_args);
+            flatten_wrapper_arg_newlines(&mut wrapped[5..]);
             ("powershell.exe".to_string(), wrapped)
         }
     };
@@ -2270,13 +2281,11 @@ where
     };
 
     let prompt = build_organize_prompt(req, &preview, prompt_existing_brief, &existing_memories);
-    // Only Claude supports a separate --system-prompt flag; prepend the static system
-    // contract for codex/opencode/dsh so every CLI organizer receives the full rules.
-    let cli_prompt = if agent.id == "claude" {
-        prompt
-    } else {
-        format!("{CLAUDE_ORGANIZE_SYSTEM_PROMPT}\n\n{prompt}")
-    };
+    // Prepend the static system contract to the stdin prompt for every CLI agent.
+    // Never pass it as a `--system-prompt` argv: on Windows, `.cmd` shims go through
+    // `cmd.exe /C`, which truncates the command line at the first newline inside an
+    // argument and silently drops every later flag (e.g. `--no-session-persistence`).
+    let cli_prompt = format!("{CLAUDE_ORGANIZE_SYSTEM_PROMPT}\n\n{prompt}");
     let tmp_out_path = if agent.id == "codex" {
         Some(std::env::temp_dir().join(format!("mrecall-codex-{}.txt", uuid::Uuid::new_v4())))
     } else {

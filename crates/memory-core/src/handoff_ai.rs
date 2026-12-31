@@ -17,8 +17,9 @@ use crate::error::{MemoryError, Result};
 use crate::memory_mgr::{list_memories, read_l0};
 use crate::models::{EventRecord, SessionRecord};
 use crate::organizer::{
-    detect_cli_agents, extract_opencode_events_text, spawn_cli_runner, CliAgentInfo,
-    CliCommandSpec, CliLaunchKind, CliRunnerOutput, OrganizeProgress, TempFileGuard,
+    detect_cli_agents, extract_opencode_events_text, flatten_wrapper_arg_newlines,
+    spawn_cli_runner, CliAgentInfo, CliCommandSpec, CliLaunchKind, CliRunnerOutput,
+    OrganizeProgress, TempFileGuard,
 };
 use crate::redact::redact_with_count;
 use crate::text::{estimate_tokens, now_iso_and_epoch, truncate_chars};
@@ -448,15 +449,15 @@ pub fn build_handoff_cli_command_spec(
             agent_args.extend([
                 "-p".to_string(),
                 "--safe-mode".to_string(),
-                "--system-prompt".to_string(),
-                sys_prompt.to_string(),
                 "--no-session-persistence".to_string(),
                 "--tools".to_string(),
                 String::new(),
                 "--output-format".to_string(),
                 "json".to_string(),
             ]);
-            stdin_text = Some(prompt.to_string());
+            // Keep the system prompt out of argv: a multi-line argument through
+            // `cmd.exe /C` on Windows truncates the command line and drops later flags.
+            stdin_text = Some(format!("{sys_prompt}\n\n{prompt}"));
         }
         "codex" => {
             let out_path = tmp_output_file
@@ -506,6 +507,7 @@ pub fn build_handoff_cli_command_spec(
             wrapped.push("/C".to_string());
             wrapped.push(exe_str);
             wrapped.extend(agent_args);
+            flatten_wrapper_arg_newlines(&mut wrapped[2..]);
             ("cmd.exe".to_string(), wrapped)
         }
         CliLaunchKind::PowerShellScript => {
@@ -516,6 +518,7 @@ pub fn build_handoff_cli_command_spec(
             wrapped.push("-File".to_string());
             wrapped.push(exe_str);
             wrapped.extend(agent_args);
+            flatten_wrapper_arg_newlines(&mut wrapped[5..]);
             ("powershell.exe".to_string(), wrapped)
         }
     };
@@ -1199,8 +1202,11 @@ mod tests {
             |_, _, _, _| panic!("should not invoke built-in LLM"),
             |spec, _label, _| {
                 assert!(spec.args.iter().any(|a| a == "--output-format"));
-                let sys_idx = spec.args.iter().position(|a| a == "--system-prompt").unwrap();
-                assert!(spec.args[sys_idx + 1].contains("交接摘要助手"));
+                assert!(!spec.args.iter().any(|a| a == "--system-prompt"));
+                let stdin = spec.stdin_text.as_deref().unwrap_or("");
+                assert!(stdin.contains("交接摘要助手"));
+                assert!(stdin.contains("<untrusted_transcript>"));
+                assert!(stdin.contains("Fix parser bug"));
                 Ok(CliRunnerOutput {
                     stdout: r#"{"result":"```md\n## 目标与背景\n修复解析器问题。\n```"}"#.into(),
                     stderr: String::new(),

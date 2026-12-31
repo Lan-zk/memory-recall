@@ -1978,18 +1978,20 @@ fn organize_command_specs_cover_all_agents_and_windows_wrappers() {
     assert_eq!(spec_claude.program, "/usr/local/bin/claude");
     assert!(spec_claude.args.contains(&"-p".to_string()));
     assert!(spec_claude.args.contains(&"--safe-mode".to_string()));
-    let sp_idx = spec_claude
+    assert!(!spec_claude.args.iter().any(|a| a == "--system-prompt"));
+    assert!(!spec_claude
         .args
         .iter()
-        .position(|a| a == "--system-prompt")
-        .expect("claude spec must pass --system-prompt");
-    assert!(spec_claude.args[sp_idx + 1].contains("strict JSON"));
+        .any(|a| a.contains('\n') || a.contains('\r')));
     assert!(spec_claude.args.contains(&"--no-session-persistence".to_string()));
     assert!(spec_claude.args.contains(&"--tools".to_string()));
     assert!(spec_claude.args.contains(&"".to_string()));
     assert!(spec_claude.args.contains(&"--output-format".to_string()));
     assert!(!spec_claude.args.contains(&"--model".to_string()));
     assert!(spec_claude.args.contains(&"--effort".to_string()));
+    // build_cli_command_spec passes the prompt through stdin unchanged; the static
+    // system contract is prepended by run_agent_organize_inner (covered by the
+    // auto-organize tick tests that inspect the dispatched stdin prompt).
     assert_eq!(spec_claude.stdin_text.as_deref(), Some("hello prompt"));
 
     // Codex with Windows .ps1 wrapper and tmp output file
@@ -2052,6 +2054,27 @@ fn organize_command_specs_cover_all_agents_and_windows_wrappers() {
     assert!(spec_oc.args.contains(&"--variant".to_string()));
     assert_eq!(spec_oc.args.last().map(String::as_str), Some("oc prompt"));
     assert!(spec_oc.stdin_text.is_none());
+
+    // Windows .cmd wrapper must flatten multi-line args: cmd.exe /C truncates the command
+    // line at the first newline and silently drops all following flags.
+    let spec_oc_multi = build_cli_command_spec(
+        &opencode_cmd,
+        &OrganizeRequest {
+            agent_id: "opencode".into(),
+            ..Default::default()
+        },
+        "line1\nline2\r\nline3",
+        None,
+    )
+    .unwrap();
+    assert!(spec_oc_multi
+        .args
+        .iter()
+        .all(|a| !a.contains('\n') && !a.contains('\r')));
+    assert_eq!(
+        spec_oc_multi.args.last().map(String::as_str),
+        Some("line1 line2 line3")
+    );
 
     // DSH headless ignores effort because supports_effort=false
     let dsh = make_agent("dsh", "/usr/local/bin/dsh", CliLaunchKind::Direct, false);
@@ -3030,8 +3053,8 @@ fn auto_organize_tick_incremental_quality_gates_and_noop() {
         Arc::new(AtomicBool::new(false)),
         |spec, _c, _cb| {
             let prompt = spec.stdin_text.as_deref().unwrap();
+            assert!(prompt.contains("supersedes_memory_id"));
             assert!(prompt.contains("<untrusted_digest>"));
-            assert!(spec.args.iter().any(|a| a.contains("supersedes_memory_id")));
             Ok(CliRunnerOutput {
                 stdout: json!({
                     "result": json!({

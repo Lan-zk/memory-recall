@@ -402,6 +402,16 @@ fn parse_claude_file_incremental(
         });
     }
 
+    // Skip memory-recall's own headless organize runs (`<task_config>` prompt): they are
+    // synthetic CLI invocations, not user conversations, and must never feed back into L2.
+    if events
+        .iter()
+        .find(|e| e.role == "user")
+        .is_some_and(|e| e.content.trim_start().starts_with("<task_config>"))
+    {
+        return Ok((Vec::new(), cursor));
+    }
+
     if !session_title.is_empty() {
         for ev in &mut events {
             if ev.title.is_empty() {
@@ -410,4 +420,49 @@ fn parse_claude_file_incremental(
         }
     }
     Ok((events, cursor))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn organize_task_config_sessions_are_skipped() {
+        let dir = std::env::temp_dir().join(format!("mrecall-claude-adapter-{}", std::process::id()));
+        let proj_dir = dir.join("D--demo-project");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+
+        let organize_path = proj_dir.join("11111111-2222-3333-4444-555555555555.jsonl");
+        let organize_line = serde_json::json!({
+            "type": "user",
+            "sessionId": "11111111-2222-3333-4444-555555555555",
+            "cwd": "D:/demo/project",
+            "timestamp": "2026-12-30T06:05:30.114Z",
+            "uuid": "u1",
+            "message": {
+                "role": "user",
+                "content": "<task_config>\n  <project_key>demo</project_key>\n</task_config>"
+            }
+        })
+        .to_string();
+        std::fs::write(&organize_path, organize_line).unwrap();
+        let (organize_events, _) = parse_claude_file_incremental(&organize_path, &dir, 0).unwrap();
+        assert!(organize_events.is_empty(), "organize sessions must be skipped");
+
+        let real_path = proj_dir.join("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl");
+        let real_line = serde_json::json!({
+            "type": "user",
+            "sessionId": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "cwd": "D:/demo/project",
+            "timestamp": "2026-12-30T06:05:30.114Z",
+            "uuid": "u2",
+            "message": { "role": "user", "content": "normal user message" }
+        })
+        .to_string();
+        std::fs::write(&real_path, real_line).unwrap();
+        let (real_events, _) = parse_claude_file_incremental(&real_path, &dir, 0).unwrap();
+        assert_eq!(real_events.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

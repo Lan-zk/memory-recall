@@ -304,7 +304,9 @@ fn incremental_organize_preserves_existing_l0_even_at_reground_interval() {
         |_| {},
     )
     .unwrap();
-    assert!(seen_inc.lock().unwrap().contains("<existing_l0>"));
+    // Match the actual section header (`<existing_l0>\n`), not the bare tag name that also
+    // appears inside the prepended system contract's rules.
+    assert!(seen_inc.lock().unwrap().contains("<existing_l0>\n"));
     assert!(seen_inc.lock().unwrap().contains("CORE_L0_INVARIANT"));
 
     // Full run still omits `<existing_l0>` to reground.
@@ -333,7 +335,8 @@ fn incremental_organize_preserves_existing_l0_even_at_reground_interval() {
         |_| {},
     )
     .unwrap();
-    assert!(!seen_full.lock().unwrap().contains("<existing_l0>"));
+    assert!(!seen_full.lock().unwrap().contains("<existing_l0>\n"));
+    assert!(!seen_full.lock().unwrap().contains("CORE_L0_INVARIANT"));
 }
 
 #[test]
