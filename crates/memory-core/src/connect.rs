@@ -470,7 +470,7 @@ impl HomePaths {
             "codex" => Ok(self.codex_home().join("hooks.json")),
             "antigravity" => Ok(self.home_dir.join(".gemini/config/hooks.json")),
             "dsh" => Ok(self.dsh_home().join("memory-recall-hooks.json")),
-            "zcode" => Ok(self.home_dir.join(".zcode/settings.json")),
+            "zcode" => Ok(self.home_dir.join(".zcode/cli/config.json")),
             "trae_cn" => Ok(self.home_dir.join(".trae-cn/hooks.json")),
             other => Err(MemoryError::Unsupported(format!(
                 "hooks are not supported for {other}"
@@ -1165,6 +1165,7 @@ pub fn preview_mcp_patch(
     let proposed = match agent {
         "codex" => patch_codex_toml(&original, binary_path, &args),
         "opencode" => patch_opencode_json(&original, binary_path, &args)?,
+        "zcode" => patch_zcode_mcp_json(&original, binary_path, &args)?,
         _ => patch_mcp_servers_json(&original, binary_path, &args)?,
     };
 
@@ -1435,6 +1436,7 @@ pub(crate) fn remove_mcp_configs_inner(
         let (updated, removed) = match agent {
             "codex" => remove_codex_toml_section(&original),
             "opencode" => remove_json_server_key(&original, "mcp")?,
+            "zcode" => remove_zcode_mcp_json(&original)?,
             "dsh" if is_yaml => remove_dsh_yaml_block(&original)?,
             _ => remove_json_server_key(&original, "mcpServers")?,
         };
@@ -1648,6 +1650,55 @@ pub fn set_hook_enabled_with_options(
             );
         }
         root.insert(HOOK_MARKER.to_string(), Value::Object(entry));
+    } else if agent == "zcode" {
+        // ZCode reads hooks from `hooks.events.<Event>[].hooks[]` with `hooks.enabled: true`
+        // (the Claude-style top-level `hooks.<Event>` shape it previously got is ignored).
+        let hooks_obj = root
+            .entry("hooks")
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .ok_or_else(|| MemoryError::Config("hooks field must be a JSON object".into()))?;
+        let events_obj = hooks_obj
+            .entry("events")
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+            .ok_or_else(|| MemoryError::Config("hooks.events must be a JSON object".into()))?;
+        strip_managed_hooks_from_obj(events_obj);
+        let session_start_cmd =
+            format_hook_command_for_agent(binary_path, "session-start", agent);
+        let session_arr = events_obj
+            .entry("SessionStart")
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .ok_or_else(|| {
+                MemoryError::Config("hooks.events.SessionStart must be an array".into())
+            })?;
+        session_arr.push(json!({
+            "hooks": [{
+                "type": "command",
+                "command": session_start_cmd,
+                "timeout": 15
+            }]
+        }));
+        if include_prompt_recall {
+            let prompt_cmd =
+                format_hook_command_for_agent(binary_path, "user-prompt-submit", agent);
+            let prompt_arr = events_obj
+                .entry("UserPromptSubmit")
+                .or_insert_with(|| Value::Array(Vec::new()))
+                .as_array_mut()
+                .ok_or_else(|| {
+                    MemoryError::Config("hooks.events.UserPromptSubmit must be an array".into())
+                })?;
+            prompt_arr.push(json!({
+                "hooks": [{
+                    "type": "command",
+                    "command": prompt_cmd,
+                    "timeout": 15
+                }]
+            }));
+        }
+        hooks_obj.insert("enabled".to_string(), Value::Bool(true));
     } else {
         if agent == "trae_cn" && !root.contains_key("version") {
             root.insert("version".to_string(), json!(1));
@@ -1884,6 +1935,29 @@ pub(crate) fn remove_all_hooks_inner(
     };
     let removed = if agent == "antigravity" {
         root.remove(HOOK_MARKER).is_some()
+    } else if agent == "zcode" {
+        let r = root
+            .get_mut("hooks")
+            .and_then(Value::as_object_mut)
+            .and_then(|hooks_obj| hooks_obj.get_mut("events"))
+            .and_then(Value::as_object_mut)
+            .map(strip_managed_hooks_from_obj)
+            .unwrap_or(false);
+        if r {
+            let events_empty = root
+                .get("hooks")
+                .and_then(Value::as_object)
+                .and_then(|h| h.get("events"))
+                .and_then(Value::as_object)
+                .map(|e| e.is_empty())
+                .unwrap_or(false);
+            if events_empty {
+                if let Some(hooks_obj) = root.get_mut("hooks").and_then(Value::as_object_mut) {
+                    hooks_obj.remove("events");
+                }
+            }
+        }
+        r
     } else {
         let Some(hooks_obj) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
             return Ok((bridge_modified, None));
@@ -1990,7 +2064,15 @@ fn inspect_hook_file(cfg_path: &Path) -> HookFileInspection {
         }
     }
 
-    if let Some(hooks_obj) = doc.get("hooks").and_then(Value::as_object) {
+    // ZCode nests its hook events under `hooks.events`; other agents keep them directly
+    // under `hooks`.
+    let hooks_events = doc.get("hooks").and_then(Value::as_object).and_then(|hooks_obj| {
+        hooks_obj
+            .get("events")
+            .and_then(Value::as_object)
+            .or(Some(hooks_obj))
+    });
+    if let Some(hooks_obj) = hooks_events {
         for &event_key in HOOK_EVENTS {
             let Some(arr) = hooks_obj.get(event_key).and_then(Value::as_array) else {
                 continue;
@@ -2069,6 +2151,12 @@ pub(crate) fn has_managed_hook_event(cfg_path: &Path, event_key: &str) -> bool {
     }
     doc.get("hooks")
         .and_then(Value::as_object)
+        .and_then(|hooks_obj| {
+            hooks_obj
+                .get("events")
+                .and_then(Value::as_object)
+                .or(Some(hooks_obj))
+        })
         .and_then(|hooks_obj| hooks_obj.get(event_key))
         .and_then(Value::as_array)
         .map(|arr| arr.iter().any(is_managed_hook_entry))
@@ -2265,8 +2353,45 @@ fn inspect_mcp_config(cfg_path: &Path, agent: &str) -> (bool, Option<String>, Op
             });
             (found, scope, if found { command_bin } else { None })
         }
+        "zcode" => inspect_zcode_mcp_config(&raw),
         _ => inspect_json_mcp_config(&raw, "mcpServers"),
     }
+}
+
+/// ZCode keeps MCP servers under `mcp.servers`; the legacy top-level `mcpServers` map is ignored.
+fn inspect_zcode_mcp_config(raw: &str) -> (bool, Option<String>, Option<String>) {
+    let Ok(doc) = serde_json::from_str::<Value>(raw) else {
+        return (false, None, None);
+    };
+    let Some(entry) = doc
+        .get("mcp")
+        .and_then(Value::as_object)
+        .and_then(|mcp| mcp.get("servers"))
+        .and_then(Value::as_object)
+        .and_then(|servers| servers.get(HOOK_MARKER))
+    else {
+        return (false, None, None);
+    };
+    let project_scoped = entry.to_string().contains("--project");
+    let scope = if project_scoped {
+        "project_scoped".to_string()
+    } else {
+        "full_archive".to_string()
+    };
+    let command_bin = match entry.get("command") {
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        }
+        Some(Value::Array(arr)) => arr
+            .first()
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        _ => None,
+    };
+    (true, Some(scope), command_bin)
 }
 
 fn inspect_json_mcp_config(raw: &str, container_key: &str) -> (bool, Option<String>, Option<String>) {
@@ -2784,6 +2909,74 @@ fn patch_mcp_servers_json(original: &str, binary_path: &str, args: &[String]) ->
         }),
     );
     Ok(format!("{}\n", serde_json::to_string_pretty(&doc)?))
+}
+
+/// Patch ZCode's MCP config at `mcp.servers.memory-recall` and drop any legacy top-level
+/// `mcpServers.memory-recall` entry that ZCode never reads.
+fn patch_zcode_mcp_json(original: &str, binary_path: &str, args: &[String]) -> Result<String> {
+    let mut doc: Value = if original.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(original)
+            .map_err(|e| MemoryError::Config(format!("invalid JSON config: {e}")))?
+    };
+    let root = doc
+        .as_object_mut()
+        .ok_or_else(|| MemoryError::Config("config root must be a JSON object".into()))?;
+    let legacy_empty = root
+        .get_mut("mcpServers")
+        .and_then(Value::as_object_mut)
+        .map(|legacy| {
+            legacy.remove(HOOK_MARKER);
+            legacy.is_empty()
+        })
+        .unwrap_or(false);
+    if legacy_empty {
+        root.remove("mcpServers");
+    }
+    let mcp = root
+        .entry("mcp")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| MemoryError::Config("mcp field must be a JSON object".into()))?;
+    let servers = mcp
+        .entry("servers")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| MemoryError::Config("mcp.servers must be a JSON object".into()))?;
+    servers.insert(
+        HOOK_MARKER.to_string(),
+        json!({
+            "command": binary_path,
+            "args": args,
+        }),
+    );
+    Ok(format!("{}\n", serde_json::to_string_pretty(&doc)?))
+}
+
+/// Remove the `memory-recall` MCP entry from both `mcp.servers` and the legacy `mcpServers`.
+fn remove_zcode_mcp_json(original: &str) -> Result<(String, bool)> {
+    let mut doc: Value = serde_json::from_str(original)
+        .map_err(|e| MemoryError::Config(format!("invalid JSON config: {e}")))?;
+    let Some(root) = doc.as_object_mut() else {
+        return Ok((original.to_string(), false));
+    };
+    let mut removed = false;
+    if let Some(servers) = root
+        .get_mut("mcp")
+        .and_then(Value::as_object_mut)
+        .and_then(|mcp| mcp.get_mut("servers"))
+        .and_then(Value::as_object_mut)
+    {
+        removed |= servers.remove(HOOK_MARKER).is_some();
+    }
+    if let Some(legacy) = root.get_mut("mcpServers").and_then(Value::as_object_mut) {
+        removed |= legacy.remove(HOOK_MARKER).is_some();
+    }
+    if !removed {
+        return Ok((original.to_string(), false));
+    }
+    Ok((format!("{}\n", serde_json::to_string_pretty(&doc)?), true))
 }
 
 fn patch_opencode_json(original: &str, binary_path: &str, args: &[String]) -> Result<String> {

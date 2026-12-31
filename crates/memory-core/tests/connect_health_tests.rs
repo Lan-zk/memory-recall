@@ -2,10 +2,10 @@ use std::fs;
 use std::time::Duration;
 
 use memory_core::{
-    detect_agents, ensure_stable_mrecall_link, execute_uninstall, inspect_uninstall_plan,
-    now_iso_and_epoch, refresh_agent_hook_binary, set_hook_enabled_with_options,
-    test_agent_mcp_connection, HomePaths, MemoryDb, MemoryHome, NewCacheEvent, NewEvent,
-    UninstallOptions,
+    apply_mcp_patch, detect_agents, ensure_stable_mrecall_link, execute_uninstall,
+    inspect_uninstall_plan, now_iso_and_epoch, preview_mcp_patch, refresh_agent_hook_binary,
+    remove_mcp_config, set_hook_enabled_with_options, test_agent_mcp_connection, ConnectScope,
+    HomePaths, MemoryDb, MemoryHome, NewCacheEvent, NewEvent, UninstallOptions,
 };
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -320,9 +320,104 @@ fn test_agent_mcp_connection_rejects_dead_configured_binary_and_refresh_preserve
     // Install without prompt recall, then refresh binary -> keeps UserPromptSubmit absent.
     set_hook_enabled_with_options(&paths, &backups, "zcode", true, "/old/mrecall", false).unwrap();
     assert!(refresh_agent_hook_binary(&paths, &backups, "zcode", "/new/mrecall").unwrap());
-    let zcode_raw = fs::read_to_string(tmp.path().join(".zcode/settings.json")).unwrap();
+    let zcode_raw = fs::read_to_string(tmp.path().join(".zcode/cli/config.json")).unwrap();
     assert!(zcode_raw.contains("/new/mrecall"));
-    assert!(!zcode_raw.contains("UserPromptSubmit"));
+    assert!(!zcode_raw.contains("/old/mrecall"));
+    let zcode_doc: Value = serde_json::from_str(&zcode_raw).unwrap();
+    assert_eq!(zcode_doc["hooks"]["enabled"], json!(true));
+    assert!(zcode_doc["hooks"]["events"]["SessionStart"]
+        .as_array()
+        .is_some_and(|a| !a.is_empty()));
+    assert!(zcode_doc["hooks"]["events"].get("UserPromptSubmit").is_none());
+    assert!(zcode_doc["hooks"].get("SessionStart").is_none());
+}
+
+#[test]
+fn zcode_mcp_patch_uses_mcp_servers_and_migrates_legacy_layout() {
+    let tmp = TempDir::new().unwrap();
+    let backups = tmp.path().join("backups");
+    let paths = HomePaths::from_root(tmp.path());
+    let cfg = tmp.path().join(".zcode/cli/config.json");
+    fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+    fs::write(
+        &cfg,
+        serde_json::to_string_pretty(&json!({
+            "mcp": {
+                "servers": {
+                    "other": { "command": "echo", "args": ["keep"] }
+                }
+            },
+            "mcpServers": {
+                "memory-recall": { "command": "/legacy/mrecall", "args": ["mcp"] }
+            },
+            "hooks": {
+                "events": {
+                    "SessionStart": [{
+                        "hooks": [{
+                            "type": "command",
+                            "command": "node \"C:\\x\\skills\\memory-recall\\scripts\\amem-hook.js\" SessionStart",
+                            "timeout": 15
+                        }]
+                    }],
+                    "UserPromptSubmit": [{
+                        "hooks": [{
+                            "type": "command",
+                            "command": "node \"C:\\x\\skills\\memory-recall\\scripts\\amem-hook.js\" UserPromptSubmit",
+                            "timeout": 15
+                        }]
+                    }]
+                },
+                "enabled": true
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let preview =
+        preview_mcp_patch(&paths, "zcode", ConnectScope::FullArchive, None, "/bin/mrecall")
+            .unwrap();
+    apply_mcp_patch(&backups, &preview).unwrap();
+    let doc: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(
+        doc["mcp"]["servers"]["memory-recall"]["command"],
+        json!("/bin/mrecall")
+    );
+    assert_eq!(doc["mcp"]["servers"]["memory-recall"]["args"], json!(["mcp"]));
+    assert!(doc["mcp"]["servers"].get("other").is_some());
+    assert!(doc["mcpServers"].get("memory-recall").is_none());
+
+    let status = detect_agents(&paths)
+        .into_iter()
+        .find(|a| a.agent == "zcode")
+        .unwrap();
+    assert!(status.mcp_configured);
+    assert_eq!(status.mcp_binary_path.as_deref(), Some("/bin/mrecall"));
+
+    // Hook install replaces the legacy Node amem-hook entries in hooks.events and enables hooks.
+    set_hook_enabled_with_options(&paths, &backups, "zcode", true, "/bin/mrecall", false).unwrap();
+    let doc: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+    let events = doc["hooks"]["events"].as_object().unwrap();
+    let session_start = events.get("SessionStart").and_then(Value::as_array).unwrap();
+    assert_eq!(session_start.len(), 1);
+    let cmd = session_start[0]["hooks"][0]["command"].as_str().unwrap();
+    assert!(cmd.contains("/bin/mrecall"));
+    assert!(cmd.contains("hook session-start --agent zcode"));
+    assert!(session_start[0]["hooks"][0]["timeout"].is_number());
+    assert!(events.get("UserPromptSubmit").is_none());
+    assert_eq!(doc["hooks"]["enabled"], json!(true));
+
+    // Uninstall removes the MCP entry from mcp.servers and strips managed hooks.
+    remove_mcp_config(&paths, &backups, "zcode").unwrap();
+    let doc: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+    assert!(doc["mcp"]["servers"].get("memory-recall").is_none());
+    assert!(doc["mcp"]["servers"].get("other").is_some());
+    set_hook_enabled_with_options(&paths, &backups, "zcode", false, "/bin/mrecall", false).unwrap();
+    let doc: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+    assert!(!doc["hooks"]["events"]
+        .as_object()
+        .map(|e| e.contains_key("SessionStart"))
+        .unwrap_or(false));
 }
 
 #[test]
