@@ -52,10 +52,15 @@ print(match.group(1))
 PY
 }
 
+WORKSPACE_VERSION="$(read_workspace_version)"
 if [[ -z "$VERSION" ]]; then
-    VERSION="$(read_workspace_version)"
+    VERSION="$WORKSPACE_VERSION"
 fi
 VERSION="${VERSION#v}"
+if [[ "$VERSION" != "$WORKSPACE_VERSION" ]]; then
+    echo "Error: --version '${VERSION}' does not match Cargo.toml [workspace.package].version '${WORKSPACE_VERSION}'. Compiled binaries embed the Cargo.toml version, so packaging a different version makes the in-app updater loop. Bump Cargo.toml first." >&2
+    exit 1
+fi
 
 for req in "$ICON_PNG" "$SKILL_SRC"; do
     if [[ ! -f "$req" ]]; then

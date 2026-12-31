@@ -19,8 +19,39 @@ env:
   CNB_REPOSITORY: "waitforit-lan/memory-recall"
 
 jobs:
+  verify-version:
+    name: Verify release version matches Cargo.toml
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Binaries embed [workspace.package].version from Cargo.toml, while the
+      # updater compares against latest.json built from the tag name. If the two
+      # diverge, every install still reports the old version and updates loop.
+      - name: Ensure tag/input version equals [workspace.package].version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          TOML_VER="$(python3 -c "import re, pathlib; t=pathlib.Path('Cargo.toml').read_text(encoding='utf-8'); s=re.search(r'(?ms)^\[workspace\.package\]\s*(.*?)(?=^\[|\Z)', t).group(1); print(re.search(r'(?m)^version\s*=\s*\"([^\"]+)\"', s).group(1))")"
+          if [[ -n "${INPUT_VERSION}" ]]; then
+            VER="${INPUT_VERSION}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="${TOML_VER}"
+          fi
+          VER="${VER#v}"
+          if [[ "${VER}" != "${TOML_VER}" ]]; then
+            echo "::error::Release version '${VER}' (from tag/input) does not match Cargo.toml [workspace.package].version '${TOML_VER}'. Bump Cargo.toml (and Cargo.lock) and commit before tagging."
+            exit 1
+          fi
+          echo "Release version ${VER} matches Cargo.toml."
+
   build-macos:
     name: Build macOS (arm64 + x86_64)
+    needs: verify-version
     # Single macos-15 job builds both arm64 & x86_64 so only 1 macOS runner is requested.
     runs-on: macos-15
     steps:
@@ -85,6 +116,7 @@ jobs:
 
   build-windows:
     name: Build Windows (x86_64 Setup + Portable)
+    needs: verify-version
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -160,6 +192,7 @@ jobs:
 
   build-linux:
     name: Build Linux (x86_64 deb + tar.gz)
+    needs: verify-version
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout

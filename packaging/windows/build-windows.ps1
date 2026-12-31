@@ -67,10 +67,14 @@ function Find-Makensis {
     throw "makensis.exe not found. Install NSIS via 'winget install NSIS.NSIS' or 'choco install nsis -y'."
 }
 
+$WorkspaceVersion = Get-WorkspaceVersion -Path $CargoToml
 if ([string]::IsNullOrWhiteSpace($Version)) {
-    $Version = Get-WorkspaceVersion -Path $CargoToml
+    $Version = $WorkspaceVersion
 }
 $Version = $Version.TrimStart('v')
+if ($Version -ne $WorkspaceVersion) {
+    throw "Version '$Version' does not match Cargo.toml [workspace.package].version '$WorkspaceVersion'. Compiled binaries embed the Cargo.toml version, so packaging a different version makes the in-app updater loop. Bump Cargo.toml first."
+}
 $ViProductVersion = ConvertTo-ViProductVersion -SemVer $Version
 
 foreach ($required in @($IconPath, $SkillSrc, $NsiScript)) {
