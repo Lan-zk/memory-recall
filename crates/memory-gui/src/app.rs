@@ -1,6 +1,7 @@
 //! Core application entity, async background worker calls, keyboard shortcuts, and watcher.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -20,8 +21,7 @@ use memory_core::{
     canonical_project_from_path, delete_handoff, detect_agents, detect_cli_agents,
     dismiss_native_memory, discover_cc_switch_configs, discover_magpie_configs,
     distill_project_memories, execute_uninstall, fetch_ai_models, generate_ai_handoff_summary,
-    get_project_context,
-    has_static_ai_memory_sync, inspect_uninstall_plan, install_skill, invalidate_memory,
+    inspect_uninstall_plan, install_skill, invalidate_memory,
     list_handoffs, list_memories, list_native_memories, merge_ai_configs,
     migrate_session_native_with_options, parse_dbx_ai_configs_json, preview_mcp_patch,
     preview_organize_scope, read_l0, refresh_agent_hook_binary, resolve_conflict,
@@ -46,22 +46,22 @@ use memory_core::{
     now_iso_and_epoch, open_url_in_browser, read_active_dev_home_override,
     retry_auto_organize_project, rollback_organize_run_brief, rollback_organize_run_l0_only,
     run_auto_organize_tick,
-    sync_native_memories, AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeTickReport,
+    AutoOrganizeConfig, AutoOrganizeMode, AutoOrganizeTickReport,
     DailyOrganizeUsage, StagedUpdate, UninstallPlan, UpdateInfo, UpdateSource,
 };
 
 use crate::demo::{ensure_demo_skill_source, fake_home_if_seeded};
 use crate::paths::{resolve_bundled_skill_path, resolve_connect_mrecall};
 use crate::state::{
-    build_batch_connect_plan_filtered, build_palette_items,
+    build_batch_connect_plan_filtered, build_palette_items, compute_all_projects_l0_summary,
     filter_projects_for_tab, humanize_auto_skip_reason, is_text_turn,
     merge_projects_with_custom, organize_run_detail_summary, organize_run_summary,
     parse_initial_view, scope_from_agent_status, summarize_native_memories, ActiveView,
-    CacheDrillLevel, CacheL0Filter, CacheScope, ConnectFilter, ConnectPreviewData,
-    OrganizeModalPhase, OverviewContentScope, OverviewStatsWindow, PaletteAction,
-    ProjectPickerTab, ProjectTab, ReviewScope, RouteCanvasTarget, RoutePulseBurst, SettingsAnchor,
-    Snapshot, ToastState, ToastTone, TransferAiSummaryState, TransferDraftMode, TransferMode,
-    TransferReceipt, UpdateUiState,
+    AllProjectsL0Summary, CacheDrillLevel, CacheL0Filter, CacheScope, ConnectFilter,
+    ConnectPreviewData, OrganizeModalPhase, OverviewContentScope, OverviewStatsWindow,
+    PaletteAction, ProjectPickerTab, ProjectTab, ReviewScope, RouteCanvasTarget, RoutePulseBurst,
+    SettingsAnchor, Snapshot, ToastState, ToastTone, TransferAiSummaryState, TransferDraftMode,
+    TransferMode, TransferReceipt, UpdateUiState,
 };
 use crate::theme::{
     apply_mica_quiet_theme, brand_mark, ease_out_expo, pal, parse_theme_preference,
@@ -330,6 +330,15 @@ pub struct MemoryRecallApp {
     pub last_update_info: Option<UpdateInfo>,
     auto_check_gen: u64,
     uninstall_plan_stale: bool,
+    pub cached_merged_projects: Vec<memory_core::ProjectSummary>,
+    pub cached_l0_summary: AllProjectsL0Summary,
+    pub cached_session_l1_counts: HashMap<String, usize>,
+    pub cached_connect_mrecall: String,
+    pub cached_skill_src: Option<PathBuf>,
+    cached_connect_guide: RefCell<Option<((String, bool, String), memory_core::ConnectGuide)>>,
+    reload_gen: u64,
+    search_debounce_gen: u64,
+    detail_gen: u64,
     _subscriptions: Vec<Subscription>,
     _watcher: Option<MemoryWatcher>,
     _db_signal_watcher: Option<MemoryWatcher>,
@@ -349,12 +358,10 @@ impl MemoryRecallApp {
         cx: &mut Context<Self>,
     ) -> Self {
         let fake_home = fake_home_if_seeded(&home);
-        if !is_demo_mode {
-            // Auto-heal `<home>/bin/mrecall` after app moves or upgrades.
-            let _ = resolve_connect_mrecall(&home, is_demo_mode);
-            if !is_dev_mode && read_active_dev_home_override(&home).is_none() {
-                cleanup_stale_prod_mrecall_backup(&home);
-            }
+        let cached_connect_mrecall = resolve_connect_mrecall(&home, is_demo_mode);
+        let cached_skill_src = resolve_bundled_skill_path();
+        if !is_demo_mode && !is_dev_mode && read_active_dev_home_override(&home).is_none() {
+            cleanup_stale_prod_mrecall_backup(&home);
         }
         let (adapter_roots, target_roots, home_paths) = if let Some(ref fh) = fake_home {
             (
@@ -388,6 +395,11 @@ impl MemoryRecallApp {
             None,
             None,
             CONV_EVENT_PAGE,
+            SnapshotLoadOptions {
+                refresh_agents: true,
+                refresh_organize: true,
+            },
+            None,
         )
         .unwrap_or_else(|_| empty_snapshot());
         // The uninstall plan may spawn `powershell.exe` on Windows: load it lazily, only when
@@ -421,21 +433,8 @@ impl MemoryRecallApp {
             .as_ref()
             .map(|d| d.events.iter().filter(|e| is_text_turn(e)).map(|e| e.id).collect())
             .unwrap_or_default();
-        let initial_relay_picked: BTreeSet<i64> = initial_snapshot
-            .project_events
-            .iter()
-            .take(3)
-            .map(|(_, e)| e.id)
-            .collect();
-        let mut initial_relay_kinds = BTreeMap::new();
-        for (idx, (_, e)) in initial_snapshot.project_events.iter().take(3).enumerate() {
-            let k = match idx {
-                0 => "decision",
-                1 => "pitfall",
-                _ => "verify",
-            };
-            initial_relay_kinds.insert(e.id, k.to_string());
-        }
+        let initial_relay_picked: BTreeSet<i64> = BTreeSet::new();
+        let initial_relay_kinds: BTreeMap<i64, String> = BTreeMap::new();
 
         let initial_connect_agent = initial_snapshot
             .connect_agents
@@ -609,7 +608,7 @@ impl MemoryRecallApp {
         subs.push(cx.subscribe(&conv_search_input, |this, state, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.conv_search_query = state.read(cx).value().to_string();
-                this.refresh_sessions_async(cx);
+                this.schedule_conv_search_reload(cx);
             }
         }));
         subs.push(cx.subscribe(&in_thread_search_input, |this, state, event: &InputEvent, cx| {
@@ -718,25 +717,8 @@ impl MemoryRecallApp {
         let initial_global_native_open = initial_snapshot.global_prefs.is_empty()
             && !initial_snapshot.global_native_memories.is_empty();
 
-        let (initial_last_cache_event_id, initial_last_event_id) = MemoryDb::open_home(&home)
-            .ok()
-            .map(|db| {
-                (
-                    db.latest_cache_event_id().unwrap_or(0),
-                    db.latest_event_id().unwrap_or(0),
-                )
-            })
-            .unwrap_or_else(|| {
-                (
-                    initial_snapshot
-                        .cache_telemetry
-                        .recent_events
-                        .first()
-                        .map(|e| e.id)
-                        .unwrap_or(0),
-                    0,
-                )
-            });
+        let initial_last_cache_event_id = initial_snapshot.latest_cache_event_id;
+        let initial_last_event_id = initial_snapshot.latest_event_id;
 
         let initial_organize_use_builtin = match initial_snapshot.config.organize_engine {
             OrganizeEngine::BuiltinApi => true,
@@ -1020,6 +1002,15 @@ impl MemoryRecallApp {
             },
             auto_check_gen: 0,
             uninstall_plan_stale: false,
+            cached_merged_projects: Vec::new(),
+            cached_l0_summary: AllProjectsL0Summary::default(),
+            cached_session_l1_counts: HashMap::new(),
+            cached_connect_mrecall,
+            cached_skill_src,
+            cached_connect_guide: RefCell::new(None),
+            reload_gen: 0,
+            search_debounce_gen: 0,
+            detail_gen: 0,
             _subscriptions: subs,
             _watcher: watcher,
             _db_signal_watcher: db_signal_watcher,
@@ -1027,6 +1018,11 @@ impl MemoryRecallApp {
             pending_brief_text: None,
         };
 
+        app.refresh_derived_caches();
+        crate::tray::push_tray_snapshot(
+            crate::tray::build_tray_snapshot_from_app(&app.snapshot, app.is_syncing),
+            cx,
+        );
         if init_cfg.settings_uninstall_open {
             app.settings_scroll_handle.scroll_to_bottom();
         }
@@ -1040,7 +1036,6 @@ impl MemoryRecallApp {
         app.start_auto_organize_heartbeat(cx);
         app.start_live_sync_and_db_listener(cx);
         app.sync_sessions_on_startup(cx);
-        app.sync_native_memories_on_startup(cx);
         app.start_background_update_checker(cx);
         app._subscriptions.push(
             window.observe_window_appearance({
@@ -1481,7 +1476,13 @@ impl MemoryRecallApp {
                                 cx,
                             );
                         }
-                        app.reload_snapshot(cx);
+                        app.reload_snapshot_with(
+                            SnapshotLoadOptions {
+                                refresh_agents: false,
+                                refresh_organize: true,
+                            },
+                            cx,
+                        );
                     }
                     Err(e) => {
                         app.show_toast_tone(
@@ -1569,7 +1570,13 @@ impl MemoryRecallApp {
                                         if let Some(eid) = latest_ev_id {
                                             app.last_seen_event_id = app.last_seen_event_id.max(eid);
                                         }
-                                        app.reload_snapshot(cx);
+                                        app.reload_snapshot_with(
+                                            SnapshotLoadOptions {
+                                                refresh_agents: false,
+                                                refresh_organize: true,
+                                            },
+                                            cx,
+                                        );
                                         app.schedule_auto_organize_check(20, cx);
                                     });
                                 }
@@ -1616,7 +1623,13 @@ impl MemoryRecallApp {
                                 }
                             }
                             if changed {
-                                app.reload_snapshot(cx);
+                                app.reload_snapshot_with(
+                                    SnapshotLoadOptions {
+                                        refresh_agents: false,
+                                        refresh_organize: true,
+                                    },
+                                    cx,
+                                );
                             }
                         });
                     }
@@ -1656,39 +1669,14 @@ impl MemoryRecallApp {
                         if let Some(eid) = latest_ev_id {
                             app.last_seen_event_id = app.last_seen_event_id.max(eid);
                         }
-                        app.reload_snapshot(cx);
+                        app.reload_snapshot_with(
+                            SnapshotLoadOptions {
+                                refresh_agents: false,
+                                refresh_organize: true,
+                            },
+                            cx,
+                        );
                         app.schedule_auto_organize_check(20, cx);
-                    });
-                }
-            }
-        })
-        .detach();
-    }
-
-    /// Lightweight non-blocking native memory scan on live startup so upgrading over an existing
-    /// DB immediately surfaces disk memories without requiring a manual sync.
-    fn sync_native_memories_on_startup(&mut self, cx: &mut Context<Self>) {
-        if self.is_demo_mode || self.snapshot.config.privacy_paused {
-            return;
-        }
-        let home = self.home.clone();
-        let native_roots = self.adapter_roots.native_memories.clone();
-        let had_global_native = !self.snapshot.global_native_memories.is_empty();
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    let db = MemoryDb::open_home(&home)?;
-                    sync_native_memories(&db, &native_roots)
-                })
-                .await;
-            if let Ok(stats) = res {
-                if stats.upserted > 0 || stats.removed > 0 {
-                    let _ = this.update(cx, |app, cx| {
-                        if !had_global_native && app.snapshot.global_prefs.is_empty() {
-                            app.global_native_strip_open = true;
-                        }
-                        app.reload_snapshot(cx);
                     });
                 }
             }
@@ -1724,7 +1712,121 @@ impl MemoryRecallApp {
         .detach();
     }
 
+    fn refresh_derived_caches(&mut self) {
+        self.cached_merged_projects =
+            merge_projects_with_custom(&self.snapshot.projects, &self.snapshot.config);
+        let budget = self.snapshot.config.ui.context_token_budget.max(400);
+        self.cached_l0_summary = compute_all_projects_l0_summary(
+            &self.cached_merged_projects,
+            &self.snapshot.all_memories,
+            &self.snapshot.global_prefs,
+            budget,
+        );
+        let mut l1_counts: HashMap<String, usize> = HashMap::new();
+        for m in &self.snapshot.all_memories {
+            if m.status == "active" {
+                if let Some(ref sid) = m.source_session_id {
+                    *l1_counts.entry(sid.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+        self.cached_session_l1_counts = l1_counts;
+        self.cached_connect_guide.borrow_mut().take();
+    }
+
+    pub fn cached_connect_guide(&self, agent: &str) -> Option<memory_core::ConnectGuide> {
+        let locale = rust_i18n::locale().to_string();
+        let key = (agent.to_string(), self.is_demo_mode, locale);
+        if let Some((ref cached_key, ref guide)) = *self.cached_connect_guide.borrow() {
+            if cached_key == &key {
+                return Some(guide.clone());
+            }
+        }
+        let guide = memory_core::build_connect_guide(
+            &self.home_paths,
+            agent,
+            &self.cached_connect_mrecall,
+            self.cached_skill_src.as_deref(),
+        )
+        .ok()?;
+        *self.cached_connect_guide.borrow_mut() = Some((key, guide.clone()));
+        Some(guide)
+    }
+
+    fn schedule_conv_search_reload(&mut self, cx: &mut Context<Self>) {
+        self.search_debounce_gen = self.search_debounce_gen.wrapping_add(1);
+        let gen = self.search_debounce_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.search_debounce_gen == gen {
+                    app.reload_snapshot(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn load_session_detail_async(&mut self, cx: &mut Context<Self>) {
+        let Some(sid) = self.active_session_id.clone() else {
+            self.snapshot.active_detail = None;
+            cx.notify();
+            return;
+        };
+        self.detail_gen = self.detail_gen.wrapping_add(1);
+        let gen = self.detail_gen;
+        let home = self.home.clone();
+        let event_limit = self.conv_event_limit;
+        cx.spawn(async move |this, cx| {
+            let sid_query = sid.clone();
+            let detail = cx
+                .background_executor()
+                .spawn(async move {
+                    let db = MemoryDb::open_home(&home).ok()?;
+                    db.get_session_detail(&sid_query, event_limit).ok().flatten()
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.detail_gen != gen || app.active_session_id.as_deref() != Some(sid.as_str()) {
+                    return;
+                }
+                if let Some(ref d) = detail {
+                    if app.transfer_picked_events.is_empty() {
+                        app.transfer_picked_events = d
+                            .events
+                            .iter()
+                            .filter(|e| is_text_turn(e))
+                            .map(|e| e.id)
+                            .collect();
+                    }
+                }
+                app.snapshot.active_detail = detail;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn reload_snapshot(&mut self, cx: &mut Context<Self>) {
+        self.reload_snapshot_with(SnapshotLoadOptions::default(), cx);
+    }
+
+    fn reload_snapshot_with(&mut self, opts: SnapshotLoadOptions, cx: &mut Context<Self>) {
+        self.reload_gen = self.reload_gen.wrapping_add(1);
+        let gen = self.reload_gen;
+        let start_detail_gen = self.detail_gen;
+        let effective_opts = SnapshotLoadOptions {
+            refresh_agents: opts.refresh_agents || self.active_view == ActiveView::Connect,
+            refresh_organize: opts.refresh_organize,
+        };
+        let prev = PrevSnapshotCache {
+            connect_agents: self.snapshot.connect_agents.clone(),
+            cli_agents: self.snapshot.cli_agents.clone(),
+            auto_organize_candidates: self.snapshot.auto_organize_candidates.clone(),
+            orca_bot_names: self.snapshot.orca_bot_names.clone(),
+        };
         let home = self.home.clone();
         let hp = self.home_paths.clone();
         let q = self.conv_search_query.clone();
@@ -1753,11 +1855,22 @@ impl MemoryRecallApp {
                         sid,
                         proj,
                         event_limit,
+                        effective_opts,
+                        Some(&prev),
                     )
                 })
                 .await;
-            if let Ok(snap) = res {
+            if let Ok(mut snap) = res {
                 let _ = this.update(cx, |app, cx| {
+                    if app.reload_gen != gen {
+                        return;
+                    }
+                    if app.detail_gen != start_detail_gen {
+                        snap.active_detail = app.snapshot.active_detail.take();
+                    }
+                    app.last_seen_cache_event_id =
+                        app.last_seen_cache_event_id.max(snap.latest_cache_event_id);
+                    app.last_seen_event_id = app.last_seen_event_id.max(snap.latest_event_id);
                     app.apply_snapshot(snap, cx);
                 });
             }
@@ -1798,7 +1911,11 @@ impl MemoryRecallApp {
         let mut snap = snap;
         snap.uninstall_plan = self.snapshot.uninstall_plan.take();
         self.snapshot = snap;
-        crate::tray::sync_tray_from_snapshot(cx);
+        self.refresh_derived_caches();
+        crate::tray::push_tray_snapshot(
+            crate::tray::build_tray_snapshot_from_app(&self.snapshot, self.is_syncing),
+            cx,
+        );
         cx.notify();
     }
 
@@ -1869,7 +1986,7 @@ impl MemoryRecallApp {
             return;
         }
         self.conv_event_limit = next;
-        self.reload_snapshot(cx);
+        self.load_session_detail_async(cx);
         cx.notify();
     }
 
@@ -1879,7 +1996,8 @@ impl MemoryRecallApp {
         self.conv_event_limit = CONV_EVENT_PAGE;
         self.conv_only_remembered = false;
         self.reset_transfer_state_for_session_change();
-        self.reload_snapshot(cx);
+        self.load_session_detail_async(cx);
+        cx.notify();
     }
 
     pub fn jump_to_session_event(&mut self, sid: String, eid: Option<i64>, cx: &mut Context<Self>) {
@@ -1911,43 +2029,7 @@ impl MemoryRecallApp {
             self.organize_req.project_key = self.active_project.clone();
             self.relay_picked_ids.clear();
         }
-        let home = self.home.clone();
-        let hp = self.home_paths.clone();
-        let q = self.conv_search_query.clone();
-        let starred = self.conv_starred_only;
-        let include_subagents = self.conv_include_subagents;
-        let handoff_first = self.conv_handoff_first;
-        let src = self.conv_source_filter.clone();
-        let proj_filter = self.conv_project_filter.clone();
-        let sid = self.active_session_id.clone();
-        let proj = Some(self.active_project.clone());
-        let event_limit = self.conv_event_limit;
-        cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    load_snapshot_blocking(
-                        &home,
-                        &hp,
-                        if q.trim().is_empty() { None } else { Some(q) },
-                        starred,
-                        include_subagents,
-                        handoff_first,
-                        src,
-                        proj_filter,
-                        sid,
-                        proj,
-                        event_limit,
-                    )
-                })
-                .await;
-            if let Ok(snap) = res {
-                let _ = this.update(cx, |app, cx| {
-                    app.apply_snapshot(snap, cx);
-                });
-            }
-        })
-        .detach();
+        self.reload_snapshot(cx);
         cx.notify();
     }
 
@@ -2096,32 +2178,23 @@ impl MemoryRecallApp {
             })
             .unwrap_or_else(|| "all".to_string());
         if let Some(id) = ev_id {
-            if let Some(matched) = self
-                .snapshot
-                .project_events
-                .iter()
-                .find(|(_, ev)| ev.id == id)
-            {
-                self.cache_trace_result = Some(matched.clone());
-            } else {
-                let home = self.home.clone();
-                cx.spawn(async move |this, cx| {
-                    let hit = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let db = MemoryDb::open_home(&home).ok()?;
-                            db.get_event_with_session(id).ok().flatten()
-                        })
-                        .await;
-                    let _ = this.update(cx, |app, cx| {
-                        if app.cache_trace_event_id == Some(id) {
-                            app.cache_trace_result = hit;
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-            }
+            let home = self.home.clone();
+            cx.spawn(async move |this, cx| {
+                let hit = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let db = MemoryDb::open_home(&home).ok()?;
+                        db.get_event_with_session(id).ok().flatten()
+                    })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.cache_trace_event_id == Some(id) {
+                        app.cache_trace_result = hit;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
         cx.notify();
     }
@@ -2953,10 +3026,19 @@ impl MemoryRecallApp {
 
     pub fn toggle_memory_autoload(
         &mut self,
-        mem: memory_core::MemoryRecord,
+        mem_id: String,
         auto_load: bool,
         cx: &mut Context<Self>,
     ) {
+        let Some(mem) = self
+            .snapshot
+            .all_memories
+            .iter()
+            .find(|m| m.id == mem_id)
+            .cloned()
+        else {
+            return;
+        };
         let home = self.home.clone();
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -4166,7 +4248,13 @@ impl MemoryRecallApp {
                                 cx,
                             );
                         }
-                        app.reload_snapshot(cx);
+                        app.reload_snapshot_with(
+                            SnapshotLoadOptions {
+                                refresh_agents: false,
+                                refresh_organize: true,
+                            },
+                            cx,
+                        );
                         app.schedule_auto_organize_check(20, cx);
                     }
                     Err(e) => app.show_toast_tone(t!("app.sync_failed", err = e), ToastTone::Error, cx),
@@ -4210,7 +4298,13 @@ impl MemoryRecallApp {
                             ToastTone::Ok,
                             cx,
                         );
-                        app.reload_snapshot(cx);
+                        app.reload_snapshot_with(
+                            SnapshotLoadOptions {
+                                refresh_agents: false,
+                                refresh_organize: true,
+                            },
+                            cx,
+                        );
                     }
                     Err(e) => app.show_toast_tone(t!("app.rescan_failed", err = e), ToastTone::Error, cx),
                 }
@@ -4304,8 +4398,7 @@ impl MemoryRecallApp {
                         );
                         if report.data_purged {
                             // Never call reload_snapshot after purge — open_home would recreate the DB!
-                            app.snapshot.uninstall_plan =
-                                inspect_uninstall_plan(&app.home, &app.home_paths).ok();
+                            app.refresh_uninstall_plan(cx);
                             app.snapshot.config.watch_enabled = false;
                             app.snapshot.overview.db_size_bytes = 0;
                         } else {
@@ -4561,6 +4654,7 @@ impl MemoryRecallApp {
             return;
         }
         self.snapshot.config = cfg;
+        self.refresh_derived_caches();
         self.show_toast(
             if pinned {
                 t!("app.project_pinned", name = name)
@@ -4586,6 +4680,7 @@ impl MemoryRecallApp {
             return;
         }
         self.snapshot.config = cfg;
+        self.refresh_derived_caches();
         self.show_toast(
             if hidden {
                 t!("app.project_hidden", name = name)
@@ -4623,6 +4718,7 @@ impl MemoryRecallApp {
             return;
         }
         self.snapshot.config = cfg;
+        self.refresh_derived_caches();
         self.add_project_path_input.update(cx, |s, cx| {
             s.set_value("", window, cx);
         });
@@ -4878,6 +4974,15 @@ impl MemoryRecallApp {
             return;
         }
         self.save_auto_organize_config(|c| c.mode = mode, cx);
+        if mode != AutoOrganizeMode::Off {
+            self.reload_snapshot_with(
+                SnapshotLoadOptions {
+                    refresh_agents: false,
+                    refresh_organize: true,
+                },
+                cx,
+            );
+        }
         // Refresh candidate badges (pure read — never spawns a CLI agent).
         self.reload_snapshot(cx);
         self.schedule_auto_organize_check(3, cx);
@@ -6346,7 +6451,13 @@ impl MemoryRecallApp {
                                 Ok(r) => {
                                     app.organize_result = Some(r);
                                     app.organize_phase = OrganizeModalPhase::Result;
-                                    app.reload_snapshot(cx);
+                                    app.reload_snapshot_with(
+                                        SnapshotLoadOptions {
+                                            refresh_agents: false,
+                                            refresh_organize: true,
+                                        },
+                                        cx,
+                                    );
                                 }
                                 Err(e) => {
                                     app.organize_phase = OrganizeModalPhase::Config;
@@ -6567,9 +6678,8 @@ impl MemoryRecallApp {
     }
 
     fn execute_selected_project_item(&mut self, cx: &mut Context<Self>) {
-        let merged = merge_projects_with_custom(&self.snapshot.projects, &self.snapshot.config);
         let filtered = filter_projects_for_tab(
-            &merged,
+            &self.cached_merged_projects,
             &self.snapshot.config,
             self.project_picker_tab,
             &self.project_picker_query,
@@ -7161,9 +7271,8 @@ impl Render for MemoryRecallApp {
                     }
                     cx.notify();
                 } else if this.project_picker_open {
-                    let merged = merge_projects_with_custom(&this.snapshot.projects, &this.snapshot.config);
                     let count = filter_projects_for_tab(
-                        &merged,
+                        &this.cached_merged_projects,
                         &this.snapshot.config,
                         this.project_picker_tab,
                         &this.project_picker_query,
@@ -7457,6 +7566,20 @@ fn start_watcher_safe(
     .ok()
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct SnapshotLoadOptions {
+    refresh_agents: bool,
+    refresh_organize: bool,
+}
+
+struct PrevSnapshotCache {
+    connect_agents: Vec<memory_core::AgentConnectStatus>,
+    cli_agents: Vec<memory_core::CliAgentInfo>,
+    auto_organize_candidates: Vec<memory_core::ProjectDeltaCandidate>,
+    orca_bot_names: BTreeMap<String, String>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn load_snapshot_blocking(
     home: &MemoryHome,
     home_paths: &HomePaths,
@@ -7469,12 +7592,14 @@ fn load_snapshot_blocking(
     active_session_id: Option<String>,
     active_project: Option<String>,
     active_event_limit: usize,
+    opts: SnapshotLoadOptions,
+    prev: Option<&PrevSnapshotCache>,
 ) -> anyhow::Result<Snapshot> {
     let config = home.load_config().unwrap_or_default();
     let db = MemoryDb::open_home(home)?;
     let overview = db.overview_stats()?;
     let projects = db.list_projects()?;
-    let sources = db.list_sources()?;
+    let sources = overview.sources.clone();
 
     let all_sessions = db.list_sessions(&SessionFilter {
         include_private: true,
@@ -7525,11 +7650,15 @@ fn load_snapshot_blocking(
             sort_by_time: false,
             per_session: Some(2),
         })?;
+        let session_by_id: HashMap<&str, &SessionRecord> = all_sessions
+            .iter()
+            .map(|s| (s.session_id.as_str(), s))
+            .collect();
         let mut seen = BTreeSet::new();
         let mut matched = Vec::new();
         for h in hits {
             if seen.insert(h.session_id.clone()) {
-                if let Some(s) = all_sessions.iter().find(|s| s.session_id == h.session_id) {
+                if let Some(&s) = session_by_id.get(h.session_id.as_str()) {
                     if (!starred_only || s.is_starred)
                         && project_filter
                             .as_deref()
@@ -7577,41 +7706,33 @@ fn load_snapshot_blocking(
         .or_else(|| projects.first().map(|p| p.project.clone()))
         .unwrap_or_else(|| "memory-recall".to_string());
 
-    let _ctx = get_project_context(&db, &proj_name, config.ui.context_token_budget)?;
     let all_memories = list_memories(&db, None, None, None, None)?;
-    let active_memories = list_memories(&db, Some("project"), Some(&proj_name), None, Some("active"))?;
-    let global_prefs = list_memories(&db, Some("global"), None, None, Some("active"))?;
+    let active_memories: Vec<_> = all_memories
+        .iter()
+        .filter(|m| m.scope == "project" && m.project == proj_name && m.status == "active")
+        .cloned()
+        .collect();
+    let global_prefs: Vec<_> = all_memories
+        .iter()
+        .filter(|m| m.scope == "global" && m.status == "active")
+        .cloned()
+        .collect();
     let review_memories: Vec<_> = all_memories
         .iter()
         .filter(|m| matches!(m.status.as_str(), "pending" | "conflict" | "stale"))
         .cloned()
         .collect();
 
-    // Gather non-private turns across sessions in active project for Project Relay Workbench
-    let mut project_events = Vec::new();
-    for sess in all_sessions
-        .iter()
-        .filter(|s| s.project == proj_name && !s.is_private)
-    {
-        if let Some(detail) = db.get_session_detail(&sess.session_id, 50)? {
-            for ev in detail.events {
-                if matches!(ev.role.as_str(), "user" | "assistant") && !ev.content.trim().is_empty() {
-                    project_events.push((sess.clone(), ev));
-                }
-            }
-        }
-    }
-
-    let connect_agents = detect_agents(home_paths);
+    let connect_agents = if opts.refresh_agents || prev.is_none() {
+        detect_agents(home_paths)
+    } else {
+        prev.unwrap().connect_agents.clone()
+    };
     let registered_sources = db.list_registered_sources()?;
     let handoffs = list_handoffs(&db, None).unwrap_or_default();
     let cache_telemetry = db.cache_telemetry_summary(None, 160).unwrap_or_default();
-    let active_proj_path = projects
-        .iter()
-        .find(|p| p.project == proj_name)
-        .map(|p| p.project_path.as_str())
-        .unwrap_or("");
-    let active_project_static_synced = has_static_ai_memory_sync(active_proj_path);
+    let latest_cache_event_id = db.latest_cache_event_id().unwrap_or(0);
+    let latest_event_id = db.latest_event_id().unwrap_or(0);
     // `uninstall_plan` is intentionally NOT inspected here (it can spawn `powershell.exe` on
     // Windows). `apply_snapshot` preserves the cached plan; see `refresh_uninstall_plan`.
     let uninstall_plan: Option<UninstallPlan> = None;
@@ -7619,8 +7740,10 @@ fn load_snapshot_blocking(
     let (_, now_epoch) = now_iso_and_epoch();
     let auto_organize_candidates = if config.auto_organize.mode == AutoOrganizeMode::Off {
         Vec::new()
-    } else {
+    } else if opts.refresh_organize || prev.is_none() {
         evaluate_auto_organize_candidates(&db, &config, now_epoch).unwrap_or_default()
+    } else {
+        prev.unwrap().auto_organize_candidates.clone()
     };
     let recent_organize_runs = list_organize_runs(&db, None, 30).unwrap_or_default();
     let daily_organize_usage = get_daily_organize_usage(&db, &config.auto_organize, now_epoch)
@@ -7640,16 +7763,25 @@ fn load_snapshot_blocking(
         .filter(|n| n.scope == "global")
         .cloned()
         .collect();
-    let cli_agents = detect_cli_agents();
-    let mut orca_bot_names: BTreeMap<String, String> = BTreeMap::new();
-    for p in &projects {
-        if memory_core::is_orca_bot_project(&p.project, &p.project_path) {
-            orca_bot_names.insert(
-                p.project.clone(),
-                memory_core::read_orca_bot_display_name(&p.project, &p.project_path),
-            );
+    let cli_agents = if opts.refresh_agents || prev.is_none() {
+        detect_cli_agents()
+    } else {
+        prev.unwrap().cli_agents.clone()
+    };
+    let orca_bot_names = if opts.refresh_agents || opts.refresh_organize || prev.is_none() {
+        let mut map: BTreeMap<String, String> = BTreeMap::new();
+        for p in &projects {
+            if memory_core::is_orca_bot_project(&p.project, &p.project_path) {
+                map.insert(
+                    p.project.clone(),
+                    memory_core::read_orca_bot_display_name(&p.project, &p.project_path),
+                );
+            }
         }
-    }
+        map
+    } else {
+        prev.unwrap().orca_bot_names.clone()
+    };
 
     Ok(Snapshot {
         config,
@@ -7667,7 +7799,6 @@ fn load_snapshot_blocking(
         global_prefs,
         connect_agents,
         registered_sources,
-        project_events,
         handoffs,
         uninstall_plan,
         project_native_memories,
@@ -7681,7 +7812,8 @@ fn load_snapshot_blocking(
         recent_organize_runs,
         daily_organize_usage,
         cache_telemetry,
-        active_project_static_synced,
+        latest_cache_event_id,
+        latest_event_id,
         orca_bot_names,
     })
 }
@@ -7737,7 +7869,6 @@ fn empty_snapshot() -> Snapshot {
         global_prefs: vec![],
         connect_agents: vec![],
         registered_sources: vec![],
-        project_events: vec![],
         handoffs: vec![],
         uninstall_plan: None,
         project_native_memories: vec![],
@@ -7751,7 +7882,8 @@ fn empty_snapshot() -> Snapshot {
         recent_organize_runs: vec![],
         daily_organize_usage: zero_usage(&AutoOrganizeConfig::default()),
         cache_telemetry: CacheTelemetrySummary::default(),
-        active_project_static_synced: false,
+        latest_cache_event_id: 0,
+        latest_event_id: 0,
         orca_bot_names: BTreeMap::new(),
     }
 }

@@ -622,6 +622,13 @@ pub fn detect_caller_agent_from_env() -> String {
     detected
 }
 
+#[inline]
+fn starts_with_ascii_ci(hay: &str, prefix: &str) -> bool {
+    let pb = prefix.as_bytes();
+    let hb = hay.as_bytes();
+    hb.len() >= pb.len() && hb[..pb.len()].eq_ignore_ascii_case(pb)
+}
+
 /// Detect harness-injected "user" messages (system reminders, environment blocks, todo nudges,
 /// skill/tool listings, XML wrappers) that are not typed by the human user.
 ///
@@ -633,7 +640,6 @@ pub fn is_synthetic_user_text(s: &str) -> bool {
     if t.is_empty() {
         return false;
     }
-    let lower = t.to_ascii_lowercase();
     const TAG_PREFIXES: &[&str] = &[
         "<system-reminder",
         "<local-command-",
@@ -645,7 +651,7 @@ pub fn is_synthetic_user_text(s: &str) -> bool {
         "<ide_selection>",
         "<user_instructions>",
     ];
-    if TAG_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+    if TAG_PREFIXES.iter().any(|p| starts_with_ascii_ci(t, p)) {
         return true;
     }
     const TEXT_PREFIXES: &[&str] = &[
@@ -676,15 +682,18 @@ pub fn is_synthetic_user_text(s: &str) -> bool {
         "the following agent types are no longer available",
         "[truncated: partial view",
     ];
-    if TEXT_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+    if TEXT_PREFIXES.iter().any(|p| starts_with_ascii_ci(t, p)) {
         return true;
     }
-    if lower.starts_with("called the ")
-        && lower.contains(" tool with the following input:")
-    {
-        return true;
+    if starts_with_ascii_ci(t, "called the ") {
+        static CALLED_TOOL_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let re = CALLED_TOOL_RE
+            .get_or_init(|| regex::Regex::new("(?i) tool with the following input:").unwrap());
+        if re.is_match(t) {
+            return true;
+        }
     }
-    if lower.starts_with("result of calling the ") {
+    if starts_with_ascii_ci(t, "result of calling the ") {
         return true;
     }
     false

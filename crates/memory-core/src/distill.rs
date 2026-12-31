@@ -254,37 +254,45 @@ pub fn is_candidate_noise(s: &str) -> bool {
     {
         return true;
     }
-    let lower = t.to_ascii_lowercase();
-    const NOISE_SUBSTRINGS_EXACT: &[&str] = &[
-        "Base directory for this skill:",
-        "SKILL.md",
-        "## 项目识别",
-        "本 skill 是",
-        "我先复述一下",
-        "复述一下我对",
-        "请确认以下",
-        "确认无误后再",
-        "我目前做的假设",
-        "你想知道",
-        "请确认",
-        "本地工作区原本处于干净状态",
-        "同步 master 分支",
-        "同步 main 分支",
-        "The following is a summary of the conversation",
-    ];
-    const NOISE_SUBSTRINGS_LOWER: &[&str] = &[
-        "git checkout ",
-        "git pull ",
-        "clean compile",
-        "working tree clean",
-        "already up to date",
-        "let me summarize my understanding",
-        "<user_request>",
-        "<context_summary>",
-    ];
-
-    NOISE_SUBSTRINGS_EXACT.iter().any(|p| t.contains(p))
-        || NOISE_SUBSTRINGS_LOWER.iter().any(|p| lower.contains(p))
+    static NOISE_SET: std::sync::OnceLock<regex::RegexSet> = std::sync::OnceLock::new();
+    let set = NOISE_SET.get_or_init(|| {
+        const EXACT: &[&str] = &[
+            "Base directory for this skill:",
+            "SKILL.md",
+            "## 项目识别",
+            "本 skill 是",
+            "我先复述一下",
+            "复述一下我对",
+            "请确认以下",
+            "确认无误后再",
+            "我目前做的假设",
+            "你想知道",
+            "请确认",
+            "本地工作区原本处于干净状态",
+            "同步 master 分支",
+            "同步 main 分支",
+            "The following is a summary of the conversation",
+        ];
+        const LOWER: &[&str] = &[
+            "git checkout ",
+            "git pull ",
+            "clean compile",
+            "working tree clean",
+            "already up to date",
+            "let me summarize my understanding",
+            "<user_request>",
+            "<context_summary>",
+        ];
+        let mut patterns = Vec::with_capacity(EXACT.len() + LOWER.len());
+        for p in EXACT {
+            patterns.push(regex::escape(p));
+        }
+        for p in LOWER {
+            patterns.push(format!("(?i){}", regex::escape(p)));
+        }
+        regex::RegexSet::new(patterns).unwrap()
+    });
+    set.is_match(t)
 }
 
 fn score_turn(role: &str, text: &str) -> Option<(i32, &'static str)> {

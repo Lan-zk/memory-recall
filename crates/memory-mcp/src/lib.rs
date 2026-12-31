@@ -12,14 +12,14 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use memory_core::{
-    normalize_caller_agent, redact_secrets, resolve_project_key, truncate_chars, MemoryDb,
-    MemoryHome, NewCacheEvent, TargetRoots,
+    normalize_caller_agent, redact_secrets_cow, resolve_project_key, truncate_chars, AppConfig,
+    MemoryDb, MemoryHome, NewCacheEvent, TargetRoots,
 };
 use serde_json::{json, Value};
 
 pub use resources::{
-    list_resource_templates_json, list_resources_json, read_resource, ResourceReadError,
-    URI_L0_HOT, URI_PROJECTS,
+    list_resource_templates_json, list_resources_json, read_resource, read_resource_with_payload,
+    ResourceReadError, URI_L0_HOT, URI_PROJECTS,
 };
 pub use tools::list_tools_json;
 
@@ -63,6 +63,7 @@ pub struct McpServer {
     pub scope: McpScope,
     pub targets: TargetRoots,
     client_agent: Mutex<Option<String>>,
+    config_cache: Mutex<Option<(u64, u64, AppConfig)>>,
 }
 
 impl McpServer {
@@ -73,7 +74,37 @@ impl McpServer {
             scope,
             targets: TargetRoots::default_local(),
             client_agent: Mutex::new(None),
+            config_cache: Mutex::new(None),
         }
+    }
+
+    fn load_config_cached(&self) -> AppConfig {
+        let cfg_path = self.home.config_path();
+        let meta_fp = std::fs::metadata(&cfg_path).ok().map(|m| {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0);
+            (mtime, m.len())
+        });
+        if let Some((mtime, len)) = meta_fp {
+            if let Ok(guard) = self.config_cache.lock() {
+                if let Some((cm, cl, ref cfg)) = *guard {
+                    if cm == mtime && cl == len {
+                        return cfg.clone();
+                    }
+                }
+            }
+            if let Ok(cfg) = self.home.load_config() {
+                if let Ok(mut guard) = self.config_cache.lock() {
+                    *guard = Some((mtime, len, cfg.clone()));
+                }
+                return cfg;
+            }
+        }
+        self.home.load_config().unwrap_or_default()
     }
 
     pub fn latest_session_hint(&self, project: &str) -> (String, String) {
@@ -216,7 +247,7 @@ impl McpServer {
 
         let start = Instant::now();
         let raw_args_str = serde_json::to_string(&args).unwrap_or_else(|_| "{}".to_string());
-        let safe_args_str = truncate_chars(&redact_secrets(&raw_args_str), 600);
+        let safe_args_str = truncate_chars(&redact_secrets_cow(&raw_args_str), 600);
 
         if !tools::is_known_tool(name) {
             let elapsed = start.elapsed().as_millis() as i64;
@@ -234,11 +265,12 @@ impl McpServer {
         let outcome = tools::dispatch_tool(&self.db, &self.home, &self.scope, &self.targets, name, &args);
         let elapsed = start.elapsed().as_millis() as i64;
         let trace_project = outcome.project.as_deref().or_else(|| self.scope.project());
+        let safe_summary = redact_secrets_cow(&outcome.summary);
         let _ = self.db.record_mcp_trace(
             name,
             trace_project,
             &safe_args_str,
-            &redact_secrets(&outcome.summary),
+            &safe_summary,
             elapsed,
             outcome.is_error,
         );
@@ -581,19 +613,7 @@ impl McpServer {
         }
     }
 
-    fn record_resource_cache_events(&self, uri: &str, result_val: &Value, latency_ms: i64) {
-        let Some(text) = result_val
-            .get("contents")
-            .and_then(Value::as_array)
-            .and_then(|arr| arr.first())
-            .and_then(|item| item.get("text"))
-            .and_then(Value::as_str)
-        else {
-            return;
-        };
-        let Ok(payload) = serde_json::from_str::<Value>(text) else {
-            return;
-        };
+    fn record_resource_cache_events(&self, uri: &str, payload: &Value, latency_ms: i64) {
         let agent = self.caller_agent();
         let action = format!("mcp:resource:{uri}");
         if uri == resources::URI_L0_HOT {
@@ -752,18 +772,14 @@ impl McpServer {
         else {
             return Err((ERR_INVALID_PARAMS, "resources/read requires non-empty `uri`".into()));
         };
-        let default_budget = self
-            .home
-            .load_config()
-            .map(|c| c.ui.context_token_budget)
-            .unwrap_or(4000);
+        let default_budget = self.load_config_cached().ui.context_token_budget;
         let start = Instant::now();
-        let res = resources::read_resource(&self.db, &self.scope, uri, default_budget);
+        let res = resources::read_resource_with_payload(&self.db, &self.scope, uri, default_budget);
         let elapsed = start.elapsed().as_millis() as i64;
         let trace_name = format!("resource:{uri}");
-        let safe_args = truncate_chars(&redact_secrets(&json!({ "uri": uri }).to_string()), 600);
+        let safe_args = truncate_chars(&redact_secrets_cow(&json!({ "uri": uri }).to_string()), 600);
         match res {
-            Ok(val) => {
+            Ok((val, raw_payload)) => {
                 let _ = self.db.record_mcp_trace(
                     &trace_name,
                     self.scope.project(),
@@ -772,7 +788,7 @@ impl McpServer {
                     elapsed,
                     false,
                 );
-                self.record_resource_cache_events(uri, &val, elapsed);
+                self.record_resource_cache_events(uri, &raw_payload, elapsed);
                 Ok(val)
             }
             Err(ResourceReadError::NotFound(msg)) => {

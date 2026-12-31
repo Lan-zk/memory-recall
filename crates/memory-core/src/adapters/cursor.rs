@@ -7,16 +7,18 @@ use serde_json::Value;
 
 use crate::adapters::antigravity::file_uri_to_path;
 use crate::adapters::{
-    apply_batch_stats, file_mtime_and_size, finalize_project, make_uid, save_file_watermark,
+    file_mtime_and_size, finalize_project_cached, flush_events_and_watermarks, make_uid,
+    make_watermark,
 };
 use crate::db::MemoryDb;
 use crate::error::Result;
-use crate::models::{AdapterSyncStats, NewEvent};
+use crate::models::{AdapterSyncStats, NewEvent, WatermarkRecord};
 use crate::text::{normalize_timestamp, truncate_chars};
 
 /// Read-only sync for Cursor workspace & global `state.vscdb` SQLite databases.
 /// Supports `ItemTable` (`composer.composerData`, `composerData`, `chatdata`, `aiService.prompts`)
 /// and `cursorDiskKV` (`composerData:*` + inline/header/chunked `bubbleId:*` + `composerHeaders`).
+/// Uses range scans on `cursorDiskKV` and per-composer watermarks to skip unchanged history.
 pub fn sync_cursor(db: &MemoryDb, workspace_storage_dir: &Path) -> Result<AdapterSyncStats> {
     let mut stats = AdapterSyncStats {
         source: "cursor".to_string(),
@@ -26,9 +28,8 @@ pub fn sync_cursor(db: &MemoryDb, workspace_storage_dir: &Path) -> Result<Adapte
         return Ok(stats);
     }
 
-    let mut targets: Vec<(PathBuf, Option<String>)> = Vec::new();
-    let mut ws_projects: HashMap<String, String> = HashMap::new();
-
+    let watermarks = db.list_watermarks_for_source("cursor").unwrap_or_default();
+    let mut ws_dirs: Vec<(String, PathBuf, Option<(i64, i64, PathBuf)>)> = Vec::new();
     if let Ok(entries) = fs::read_dir(workspace_storage_dir) {
         for entry in entries.filter_map(|e| e.ok()) {
             let dir = entry.path();
@@ -36,58 +37,86 @@ pub fn sync_cursor(db: &MemoryDb, workspace_storage_dir: &Path) -> Result<Adapte
                 continue;
             }
             if let Some(ws_name) = dir.file_name().and_then(|s| s.to_str()) {
-                let cwd = read_cursor_workspace_cwd(&dir);
-                if !cwd.is_empty() {
-                    ws_projects.insert(ws_name.to_string(), cwd.clone());
-                }
                 let state_db = dir.join("state.vscdb");
-                if state_db.is_file() {
-                    targets.push((state_db, (!cwd.is_empty()).then_some(cwd)));
-                }
+                let db_info = if state_db.is_file() {
+                    db_combined_mtime_size(&state_db).map(|(m, s)| (m, s, state_db))
+                } else {
+                    None
+                };
+                ws_dirs.push((ws_name.to_string(), dir, db_info));
             }
         }
     }
 
-    if let Some(user_dir) = workspace_storage_dir.parent() {
-        let global_db = user_dir.join("globalStorage/state.vscdb");
-        if global_db.is_file() {
-            targets.push((global_db, None));
-        }
-    }
+    let global_target = workspace_storage_dir
+        .parent()
+        .map(|user_dir| user_dir.join("globalStorage/state.vscdb"))
+        .filter(|p| p.is_file())
+        .and_then(|p| db_combined_mtime_size(&p).map(|(m, s)| (m, s, p)));
 
-    for (db_path, default_cwd) in targets {
-        stats.files_scanned += 1;
-        let Some((mtime, size)) = file_mtime_and_size(&db_path) else {
-            continue;
+    let global_changed = global_target.as_ref().is_some_and(|(m, s, p)| {
+        let key = format!("cursor:{}", p.display());
+        !matches!(watermarks.get(&key), Some(wm) if wm.mtime == *m && wm.size == *s)
+    });
+
+    // Lazily parse `workspace.json` only for changed workspaces (or all when globalStorage changed).
+    let mut ws_projects: HashMap<String, String> = HashMap::new();
+    let mut changed_ws_dbs: Vec<(PathBuf, Option<String>, i64, i64)> = Vec::new();
+
+    for (ws_name, dir, db_info) in ws_dirs {
+        let (ws_changed, db_meta) = match db_info {
+            Some((m, s, p)) => {
+                stats.files_scanned += 1;
+                let key = format!("cursor:{}", p.display());
+                if matches!(watermarks.get(&key), Some(wm) if wm.mtime == m && wm.size == s) {
+                    stats.files_skipped += 1;
+                    (false, None)
+                } else {
+                    (true, Some((p, m, s)))
+                }
+            }
+            None => (false, None),
         };
-        let mut wal_os = db_path.as_os_str().to_os_string();
-        wal_os.push("-wal");
-        let (wal_mtime, wal_size) = file_mtime_and_size(Path::new(&wal_os)).unwrap_or((0, 0));
-        let combined_mtime = mtime.max(wal_mtime);
-        let combined_size = size + wal_size;
-        let source_key = format!("cursor:{}", db_path.display());
-        if let Ok(Some(wm)) = db.get_watermark(&source_key) {
-            if wm.mtime == combined_mtime && wm.size == combined_size {
-                stats.files_skipped += 1;
-                continue;
+        let cwd_opt = if ws_changed || global_changed {
+            let cwd = read_cursor_workspace_cwd(&dir);
+            if !cwd.is_empty() {
+                ws_projects.insert(ws_name, cwd.clone());
+                Some(cwd)
+            } else {
+                None
             }
+        } else {
+            None
+        };
+        if let Some((p, m, s)) = db_meta {
+            changed_ws_dbs.push((p, cwd_opt, m, s));
         }
+    }
 
-        match parse_cursor_db(&db_path, default_cwd.as_deref(), &ws_projects) {
+    let mut pending_events: Vec<NewEvent> = Vec::new();
+    let mut pending_wms: Vec<WatermarkRecord> = Vec::new();
+
+    for (db_path, default_cwd, combined_mtime, combined_size) in changed_ws_dbs {
+        let source_key = format!("cursor:{}", db_path.display());
+        match parse_cursor_db(
+            &db_path,
+            default_cwd.as_deref(),
+            &ws_projects,
+            &watermarks,
+            &mut pending_wms,
+        ) {
             Ok(events) => {
-                if !events.is_empty() {
-                    apply_batch_stats(db, &events, &mut stats)?;
-                }
-                save_file_watermark(
-                    db,
-                    &source_key,
+                let count = events.len() as i64;
+                pending_events.extend(events);
+                pending_wms.push(make_watermark(
+                    source_key,
                     "cursor",
                     &db_path,
                     combined_mtime,
                     combined_size,
                     0,
-                    events.len() as i64,
-                )?;
+                    count,
+                ));
             }
             Err(e) => {
                 stats.warnings.push(format!("{}: {e}", db_path.display()));
@@ -95,7 +124,63 @@ pub fn sync_cursor(db: &MemoryDb, workspace_storage_dir: &Path) -> Result<Adapte
         }
     }
 
+    if let Some((combined_mtime, combined_size, db_path)) = global_target {
+        stats.files_scanned += 1;
+        let source_key = format!("cursor:{}", db_path.display());
+        if !global_changed {
+            stats.files_skipped += 1;
+        } else {
+            match parse_cursor_db(
+                &db_path,
+                None,
+                &ws_projects,
+                &watermarks,
+                &mut pending_wms,
+            ) {
+                Ok(events) => {
+                    let count = events.len() as i64;
+                    pending_events.extend(events);
+                    pending_wms.push(make_watermark(
+                        source_key,
+                        "cursor",
+                        &db_path,
+                        combined_mtime,
+                        combined_size,
+                        0,
+                        count,
+                    ));
+                }
+                Err(e) => {
+                    stats.warnings.push(format!("{}: {e}", db_path.display()));
+                }
+            }
+        }
+    }
+
+    flush_events_and_watermarks(db, &mut pending_events, &mut pending_wms, &mut stats)?;
     Ok(stats)
+}
+
+fn db_combined_mtime_size(db_path: &Path) -> Option<(i64, i64)> {
+    let (mtime, size) = file_mtime_and_size(db_path)?;
+    let mut wal_os = db_path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let (wal_mtime, wal_size) = file_mtime_and_size(Path::new(&wal_os)).unwrap_or((0, 0));
+    Some((mtime.max(wal_mtime), size + wal_size))
+}
+
+fn composer_timestamp_ms(composer: &Value) -> i64 {
+    for key in ["lastUpdatedAt", "updatedAt", "createdAt", "timestamp", "unixMs"] {
+        if let Some(v) = composer.get(key) {
+            if let Some(n) = v.as_i64() {
+                return n;
+            }
+            if let Some(f) = v.as_f64() {
+                return f as i64;
+            }
+        }
+    }
+    0
 }
 
 pub(crate) fn read_cursor_workspace_cwd(workspace_dir: &Path) -> String {
@@ -196,12 +281,17 @@ fn parse_cursor_ts(val: &Value) -> (String, i64) {
     normalize_timestamp(None, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn extract_composer_events(
     conn: Option<&Connection>,
+    db_path: &Path,
     composer: &Value,
     fallback_id: &str,
     cwd: &str,
     origin: &str,
+    watermarks: &HashMap<String, WatermarkRecord>,
+    pending_wms: &mut Vec<WatermarkRecord>,
+    project_cache: &mut HashMap<String, (String, String)>,
     out: &mut Vec<NewEvent>,
 ) {
     let raw_id = composer
@@ -213,6 +303,34 @@ fn extract_composer_events(
     if raw_id.is_empty() {
         return;
     }
+
+    let inline_count = composer
+        .get("conversation")
+        .or_else(|| composer.get("bubbles"))
+        .and_then(Value::as_array)
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let header_count = composer
+        .get("fullConversationHeadersOnly")
+        .and_then(Value::as_array)
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let log_count = composer
+        .get("headerLog")
+        .and_then(|l| l.get("count"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let approx_count = inline_count.max(header_count).max(log_count) as i64;
+    let comp_ts = composer_timestamp_ms(composer);
+    let comp_wm_key = format!("cursor-composer:{}:{raw_id}", db_path.display());
+    if conn.is_some() && (comp_ts > 0 || approx_count > 0) {
+        if let Some(wm) = watermarks.get(&comp_wm_key) {
+            if wm.mtime == comp_ts && wm.size == approx_count {
+                return;
+            }
+        }
+    }
+
     let session_id = format!("composer-{raw_id}");
     let title = composer
         .get("name")
@@ -221,7 +339,7 @@ fn extract_composer_events(
         .unwrap_or("")
         .trim()
         .to_string();
-    let (project, project_path) = finalize_project(cwd, "cursor");
+    let (project, project_path) = finalize_project_cached(project_cache, cwd, "cursor");
 
     let mut bubbles: Vec<Value> = composer
         .get("conversation")
@@ -242,55 +360,80 @@ fn extract_composer_events(
                 let count = log.get("count").and_then(Value::as_u64).unwrap_or(0) as usize;
                 let chunks = log.get("chunkCount").and_then(Value::as_u64).unwrap_or(0) as usize;
                 if count > headers.len() && chunks > 0 && chunks <= count {
-                    let mut loaded = Vec::new();
-                    for i in 0..chunks {
-                        let key = format!("composerConvHeaders:{raw_id}:{i:06}");
-                        if let Ok(raw_chunk) = conn.query_row(
-                            "SELECT CAST(value AS TEXT) FROM cursorDiskKV WHERE key=?1 LIMIT 1",
-                            params![key],
-                            |r| r.get::<_, String>(0),
-                        ) {
-                            if let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&raw_chunk)
-                            {
-                                loaded.extend(items);
+                    let prefix = format!("composerConvHeaders:{raw_id}:");
+                    let prefix_end = format!("composerConvHeaders:{raw_id};");
+                    if let Ok(mut stmt) = conn.prepare_cached(
+                        "SELECT CAST(value AS TEXT) FROM cursorDiskKV
+                         WHERE key >= ?1 AND key < ?2
+                         ORDER BY key ASC",
+                    ) {
+                        let mut loaded = Vec::new();
+                        if let Ok(rows) =
+                            stmt.query_map(params![prefix, prefix_end], |r| r.get::<_, String>(0))
+                        {
+                            for raw_chunk in rows.flatten() {
+                                if let Ok(Value::Array(items)) =
+                                    serde_json::from_str::<Value>(&raw_chunk)
+                                {
+                                    loaded.extend(items);
+                                }
                             }
                         }
-                    }
-                    if !loaded.is_empty() {
-                        headers = loaded;
+                        if !loaded.is_empty() {
+                            headers = loaded;
+                        }
                     }
                 }
             }
 
-            for h in headers {
-                let bid = h
-                    .get("bubbleId")
-                    .or_else(|| h.get("id"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if bid.is_empty() {
-                    continue;
-                }
-                let kv_key = format!("bubbleId:{raw_id}:{bid}");
-                let Ok(raw_bubble) = conn.query_row(
-                    "SELECT CAST(value AS TEXT) FROM cursorDiskKV WHERE key=?1 LIMIT 1",
-                    params![kv_key],
-                    |r| r.get::<_, String>(0),
-                ) else {
-                    continue;
-                };
-                if let Ok(mut bval) = serde_json::from_str::<Value>(&raw_bubble) {
-                    if let Some(obj) = bval.as_object_mut() {
-                        if !obj.contains_key("type") {
-                            if let Some(ht) = h.get("type") {
-                                obj.insert("type".to_string(), ht.clone());
+            // Single range scan on cursorDiskKV replaces N+1 per-bubble lookups.
+            if !headers.is_empty() {
+                let b_prefix = format!("bubbleId:{raw_id}:");
+                let b_end = format!("bubbleId:{raw_id};");
+                let mut bubble_map: HashMap<String, String> = HashMap::with_capacity(headers.len());
+                if let Ok(mut stmt) = conn.prepare_cached(
+                    "SELECT key, CAST(value AS TEXT) FROM cursorDiskKV
+                     WHERE key >= ?1 AND key < ?2",
+                ) {
+                    if let Ok(rows) = stmt.query_map(params![b_prefix, b_end], |r| {
+                        Ok((
+                            r.get::<_, String>(0).unwrap_or_default(),
+                            r.get::<_, String>(1).unwrap_or_default(),
+                        ))
+                    }) {
+                        for (k, v) in rows.flatten() {
+                            if let Some(bid) = k.strip_prefix(&b_prefix) {
+                                bubble_map.insert(bid.to_string(), v);
                             }
                         }
-                        if !obj.contains_key("bubbleId") {
-                            obj.insert("bubbleId".to_string(), Value::String(bid.to_string()));
-                        }
                     }
-                    bubbles.push(bval);
+                }
+
+                for h in headers {
+                    let bid = h
+                        .get("bubbleId")
+                        .or_else(|| h.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if bid.is_empty() {
+                        continue;
+                    }
+                    let Some(raw_bubble) = bubble_map.get(bid) else {
+                        continue;
+                    };
+                    if let Ok(mut bval) = serde_json::from_str::<Value>(raw_bubble) {
+                        if let Some(obj) = bval.as_object_mut() {
+                            if !obj.contains_key("type") {
+                                if let Some(ht) = h.get("type") {
+                                    obj.insert("type".to_string(), ht.clone());
+                                }
+                            }
+                            if !obj.contains_key("bubbleId") {
+                                obj.insert("bubbleId".to_string(), Value::String(bid.to_string()));
+                            }
+                        }
+                        bubbles.push(bval);
+                    }
                 }
             }
         }
@@ -353,12 +496,26 @@ fn extract_composer_events(
             }
         }
     }
+
+    if conn.is_some() && (comp_ts > 0 || approx_count > 0) {
+        pending_wms.push(make_watermark(
+            comp_wm_key,
+            "cursor",
+            db_path,
+            comp_ts,
+            approx_count,
+            0,
+            emitted as i64,
+        ));
+    }
 }
 
 fn parse_cursor_db(
     db_path: &Path,
     default_cwd: Option<&str>,
     ws_projects: &HashMap<String, String>,
+    watermarks: &HashMap<String, WatermarkRecord>,
+    pending_wms: &mut Vec<WatermarkRecord>,
 ) -> Result<Vec<NewEvent>> {
     let conn = Connection::open_with_flags(
         db_path,
@@ -384,6 +541,7 @@ fn parse_cursor_db(
     let cwd_str = default_cwd.unwrap_or("");
     let mut events = Vec::new();
     let mut seen_sessions = HashSet::new();
+    let mut project_cache: HashMap<String, (String, String)> = HashMap::new();
 
     if tables.contains("itemtable") {
         for key in [
@@ -414,14 +572,26 @@ fn parse_cursor_db(
                 };
                 for item in items {
                     let before = events.len();
-                    extract_composer_events(None, &item, "", cwd_str, &origin, &mut events);
+                    extract_composer_events(
+                        None,
+                        db_path,
+                        &item,
+                        "",
+                        cwd_str,
+                        &origin,
+                        watermarks,
+                        pending_wms,
+                        &mut project_cache,
+                        &mut events,
+                    );
                     if events.len() > before {
                         seen_sessions.insert(events[before].session_id.clone());
                     }
                 }
             } else if key == "workbench.panel.aichat.view.aichat.chatdata" {
                 if let Some(tabs) = val.get("tabs").and_then(Value::as_array) {
-                    let (project, project_path) = finalize_project(cwd_str, "cursor");
+                    let (project, project_path) =
+                        finalize_project_cached(&mut project_cache, cwd_str, "cursor");
                     for (ti, tab) in tabs.iter().enumerate() {
                         let sid = tab
                             .get("tabId")
@@ -472,7 +642,8 @@ fn parse_cursor_db(
             } else if key == "aiService.prompts" && events.is_empty() {
                 if let Some(arr) = val.as_array() {
                     let sid = format!("cursor-prompts-{ws_name}");
-                    let (project, project_path) = finalize_project(cwd_str, "cursor");
+                    let (project, project_path) =
+                        finalize_project_cached(&mut project_cache, cwd_str, "cursor");
                     for (i, item) in arr.iter().enumerate() {
                         let text = item
                             .get("text")
@@ -526,7 +697,8 @@ fn parse_cursor_db(
         }
 
         let mut stmt = conn.prepare(
-            "SELECT key, CAST(value AS TEXT) FROM cursorDiskKV WHERE key LIKE 'composerData:%'",
+            "SELECT key, CAST(value AS TEXT) FROM cursorDiskKV
+             WHERE key >= 'composerData:' AND key < 'composerData;'",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -553,7 +725,18 @@ fn parse_cursor_db(
                 .and_then(|wid| ws_projects.get(wid))
                 .map(String::as_str)
                 .unwrap_or(cwd_str);
-            extract_composer_events(Some(&conn), &composer, suffix, resolved_cwd, &origin, &mut events);
+            extract_composer_events(
+                Some(&conn),
+                db_path,
+                &composer,
+                suffix,
+                resolved_cwd,
+                &origin,
+                watermarks,
+                pending_wms,
+                &mut project_cache,
+                &mut events,
+            );
             seen_sessions.insert(sid);
         }
     }

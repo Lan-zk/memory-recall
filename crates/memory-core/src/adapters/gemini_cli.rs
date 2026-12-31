@@ -1,17 +1,19 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use regex::Regex;
 use serde_json::Value;
 use walkdir::WalkDir;
 
 use crate::adapters::{
-    apply_batch_stats, file_mtime_and_size, finalize_project, make_uid, save_file_watermark,
-    should_skip_file,
+    file_mtime_and_size, finalize_project, finalize_project_cached, flush_events_and_watermarks,
+    make_uid, make_watermark,
 };
 use crate::db::MemoryDb;
 use crate::error::Result;
-use crate::models::{AdapterSyncStats, NewEvent};
+use crate::models::{AdapterSyncStats, NewEvent, WatermarkRecord};
 use crate::text::{normalize_timestamp, truncate_chars};
 
 /// Sync Gemini CLI sessions from `<gemini_tmp_dir>/**/session-*.json(l)`.
@@ -24,7 +26,12 @@ pub fn sync_gemini_cli(db: &MemoryDb, gemini_tmp_dir: &Path) -> Result<AdapterSy
         return Ok(stats);
     }
 
-    let reminder_re = Regex::new(r"(?is)<system-reminder>.*?</system-reminder>").unwrap();
+    static REMINDER_RE: OnceLock<Regex> = OnceLock::new();
+    let reminder_re =
+        REMINDER_RE.get_or_init(|| Regex::new(r"(?is)<system-reminder>.*?</system-reminder>").unwrap());
+    let watermarks = db.list_watermarks_for_source("gemini_cli").unwrap_or_default();
+    let mut pending_events: Vec<NewEvent> = Vec::new();
+    let mut pending_wms: Vec<WatermarkRecord> = Vec::new();
 
     for entry in WalkDir::new(gemini_tmp_dir)
         .max_depth(5)
@@ -47,22 +54,28 @@ pub fn sync_gemini_cli(db: &MemoryDb, gemini_tmp_dir: &Path) -> Result<AdapterSy
             continue;
         };
         let source_key = format!("gemini_cli:{}", path.display());
-        if should_skip_file(db, &source_key, mtime, size).is_some() {
+        if matches!(watermarks.get(&source_key), Some(wm) if wm.mtime == mtime && wm.size == size) {
             stats.files_skipped += 1;
             continue;
         }
 
         let parsed = if is_jsonl {
-            parse_gemini_jsonl(path, &reminder_re)
+            parse_gemini_jsonl(path, reminder_re)
         } else {
-            parse_gemini_json(path, &reminder_re)
+            parse_gemini_json(path, reminder_re)
         };
         match parsed {
             Ok(events) => {
-                if !events.is_empty() {
-                    apply_batch_stats(db, &events, &mut stats)?;
-                }
-                save_file_watermark(db, &source_key, "gemini_cli", path, mtime, size, size, 0)?;
+                pending_events.extend(events);
+                pending_wms.push(make_watermark(
+                    source_key,
+                    "gemini_cli",
+                    path,
+                    mtime,
+                    size,
+                    size,
+                    0,
+                ));
             }
             Err(e) => {
                 stats.warnings.push(format!("{}: {e}", path.display()));
@@ -70,6 +83,7 @@ pub fn sync_gemini_cli(db: &MemoryDb, gemini_tmp_dir: &Path) -> Result<AdapterSy
         }
     }
 
+    flush_events_and_watermarks(db, &mut pending_events, &mut pending_wms, &mut stats)?;
     Ok(stats)
 }
 
@@ -220,6 +234,7 @@ fn parse_gemini_jsonl(path: &Path, reminder_re: &Regex) -> Result<Vec<NewEvent>>
     let mut title = String::new();
     let origin = path.to_string_lossy().into_owned();
     let mut events = Vec::new();
+    let mut project_cache: HashMap<String, (String, String)> = HashMap::new();
 
     for (idx, line) in raw.lines().enumerate() {
         let trimmed = line.trim();
@@ -273,7 +288,8 @@ fn parse_gemini_jsonl(path: &Path, reminder_re: &Regex) -> Result<Vec<NewEvent>>
             .map(str::to_string)
             .unwrap_or_else(|| idx.to_string());
         let (ts, ts_epoch) = normalize_timestamp(obj.get("timestamp").and_then(Value::as_str), None);
-        let (project, project_path) = finalize_project(&cwd, "gemini_cli");
+        let (project, project_path) =
+            finalize_project_cached(&mut project_cache, &cwd, "gemini_cli");
         events.push(NewEvent {
             event_uid: make_uid("gemini_cli", &session_id, &key, &text),
             source: "gemini_cli".to_string(),

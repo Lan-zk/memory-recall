@@ -101,26 +101,33 @@ pub fn parse_anchor_spec(raw: &str) -> Option<MemoryAnchor> {
     Some(MemoryAnchor { path: norm, symbol })
 }
 
-/// Ground explicit and heuristically extracted code anchors against `repo_root`.
-/// Only anchors whose file exists (`<= 512 KB`) and whose optional symbol matches verbatim
-/// inside that file are returned (max [`MAX_CARD_ANCHORS`]).
-pub fn ground_anchors(
-    repo_root: &Path,
-    explicit: &[MemoryAnchor],
-    fallback_text: &str,
-) -> Vec<MemoryAnchor> {
-    let mut verified: Vec<MemoryAnchor> = Vec::new();
-    let mut file_cache: std::collections::HashMap<String, Option<String>> =
-        std::collections::HashMap::new();
-    let mut walked_index: Option<std::collections::HashMap<String, Vec<String>>> = None;
+/// Reusable cache for grounding multiple memory cards against the same repository root
+/// without repeatedly walking the directory tree or re-reading the same source files.
+pub struct AnchorGroundingContext<'a> {
+    repo_root: &'a Path,
+    file_cache: std::collections::HashMap<String, Option<String>>,
+    walked_index: Option<std::collections::HashMap<String, Vec<String>>>,
+}
 
-    let mut resolve_path = |raw_path: &str| -> Option<String> {
+impl<'a> AnchorGroundingContext<'a> {
+    pub fn new(repo_root: &'a Path) -> Self {
+        Self {
+            repo_root,
+            file_cache: std::collections::HashMap::new(),
+            walked_index: None,
+        }
+    }
+
+    fn resolve_path(&mut self, raw_path: &str) -> Option<String> {
         let norm = normalize_rel_path(raw_path)?;
-        if repo_root.join(&norm).is_file() {
+        if self.repo_root.join(&norm).is_file() {
             return Some(norm);
         }
         if !norm.contains('/') {
-            let idx = walked_index.get_or_insert_with(|| build_filename_index(repo_root));
+            let root = self.repo_root;
+            let idx = self
+                .walked_index
+                .get_or_insert_with(|| build_filename_index(root));
             if let Some(matches) = idx.get(&norm) {
                 if matches.len() == 1 {
                     return Some(matches[0].clone());
@@ -128,15 +135,13 @@ pub fn ground_anchors(
             }
         }
         None
-    };
+    }
 
-    let read_file_text = |rel: &str,
-                          cache: &mut std::collections::HashMap<String, Option<String>>|
-     -> Option<String> {
-        if let Some(cached) = cache.get(rel) {
+    fn read_file_text(&mut self, rel: &str) -> Option<String> {
+        if let Some(cached) = self.file_cache.get(rel) {
             return cached.clone();
         }
-        let full = repo_root.join(rel);
+        let full = self.repo_root.join(rel);
         let text = match fs::metadata(&full) {
             Ok(meta) if meta.is_file() && meta.len() <= MAX_ANCHOR_FILE_BYTES => {
                 fs::read(&full)
@@ -145,59 +150,97 @@ pub fn ground_anchors(
             }
             _ => None,
         };
-        cache.insert(rel.to_string(), text.clone());
+        self.file_cache.insert(rel.to_string(), text.clone());
         text
-    };
-
-    // 1. Validate explicit anchors first.
-    for cand in explicit {
-        let Some(rel) = resolve_path(&cand.path) else {
-            continue;
-        };
-        let Some(content) = read_file_text(&rel, &mut file_cache) else {
-            continue;
-        };
-        let sym = cand
-            .symbol
-            .as_deref()
-            .and_then(normalize_symbol)
-            .filter(|s| content.contains(s.as_str()));
-        verified.push(MemoryAnchor {
-            path: rel,
-            symbol: sym,
-        });
     }
 
-    // 2. Heuristic extraction from fallback text (title + body) for legacy backfill or omissions.
-    let (file_cands, symbol_cands) = extract_heuristic_candidates(fallback_text);
-    for raw_file in file_cands {
-        let Some(rel) = resolve_path(&raw_file) else {
-            continue;
-        };
-        let Some(content) = read_file_text(&rel, &mut file_cache) else {
-            continue;
-        };
-        let matched_sym = symbol_cands
-            .iter()
-            .find(|sym| {
-                !sym.eq_ignore_ascii_case(&raw_file)
-                    && !sym.eq_ignore_ascii_case(&rel)
-                    && !rel.ends_with(sym.as_str())
-                    && content.contains(sym.as_str())
-            })
-            .cloned();
-        verified.push(MemoryAnchor {
-            path: rel,
-            symbol: matched_sym,
-        });
-    }
+    pub fn ground(&mut self, explicit: &[MemoryAnchor], fallback_text: &str) -> Vec<MemoryAnchor> {
+        let mut verified: Vec<MemoryAnchor> = Vec::new();
 
-    dedupe_and_cap_anchors(verified)
+        // 1. Validate explicit anchors first.
+        for cand in explicit {
+            let Some(rel) = self.resolve_path(&cand.path) else {
+                continue;
+            };
+            let Some(content) = self.read_file_text(&rel) else {
+                continue;
+            };
+            let sym = cand
+                .symbol
+                .as_deref()
+                .and_then(normalize_symbol)
+                .filter(|s| content.contains(s.as_str()));
+            verified.push(MemoryAnchor {
+                path: rel,
+                symbol: sym,
+            });
+        }
+
+        // 2. Heuristic extraction from fallback text (title + body) for legacy backfill or omissions.
+        let (file_cands, symbol_cands) = extract_heuristic_candidates(fallback_text);
+        for raw_file in file_cands {
+            let Some(rel) = self.resolve_path(&raw_file) else {
+                continue;
+            };
+            let Some(content) = self.read_file_text(&rel) else {
+                continue;
+            };
+            let matched_sym = symbol_cands
+                .iter()
+                .find(|sym| {
+                    !sym.eq_ignore_ascii_case(&raw_file)
+                        && !sym.eq_ignore_ascii_case(&rel)
+                        && !rel.ends_with(sym.as_str())
+                        && content.contains(sym.as_str())
+                })
+                .cloned();
+            verified.push(MemoryAnchor {
+                path: rel,
+                symbol: matched_sym,
+            });
+        }
+
+        dedupe_and_cap_anchors(verified)
+    }
+}
+
+enum CachedAnchorFile {
+    Missing,
+    ExistsUnloaded,
+    Loaded(String),
+}
+
+/// Reusable per-call cache for read-time anchor verification across multiple cards.
+#[derive(Default)]
+pub struct AnchorEvalCache {
+    files: std::collections::HashMap<String, CachedAnchorFile>,
+}
+
+/// Ground explicit and heuristically extracted code anchors against `repo_root`.
+/// Only anchors whose file exists (`<= 512 KB`) and whose optional symbol matches verbatim
+/// inside that file are returned (max [`MAX_CARD_ANCHORS`]).
+pub fn ground_anchors(
+    repo_root: &Path,
+    explicit: &[MemoryAnchor],
+    fallback_text: &str,
+) -> Vec<MemoryAnchor> {
+    let mut ctx = AnchorGroundingContext::new(repo_root);
+    ctx.ground(explicit, fallback_text)
 }
 
 /// Stateless read-time anchor evaluation against `repo_root`.
 /// Returns `Suppressed` if any grounded anchor file disappeared or its symbol is missing.
 pub fn evaluate_anchors(repo_root: Option<&Path>, anchors: &[MemoryAnchor]) -> AnchorVerdict {
+    let mut cache = AnchorEvalCache::default();
+    evaluate_anchors_cached(repo_root, anchors, &mut cache)
+}
+
+/// Same as [`evaluate_anchors`], reusing file contents cached in `cache` across cards.
+pub fn evaluate_anchors_cached(
+    repo_root: Option<&Path>,
+    anchors: &[MemoryAnchor],
+    cache: &mut AnchorEvalCache,
+) -> AnchorVerdict {
     if anchors.is_empty() {
         return AnchorVerdict::Unanchored;
     }
@@ -205,7 +248,7 @@ pub fn evaluate_anchors(repo_root: Option<&Path>, anchors: &[MemoryAnchor]) -> A
         return AnchorVerdict::Unanchored;
     };
     for anchor in anchors {
-        if evaluate_single_anchor(root, anchor).is_err() {
+        if evaluate_single_anchor_cached(root, anchor, cache).is_err() {
             return AnchorVerdict::Suppressed;
         }
     }
@@ -265,6 +308,7 @@ pub fn audit_project_memories(
     let mut unanchored = Vec::new();
     let mut mismatched = Vec::new();
 
+    let mut eval_cache = AnchorEvalCache::default();
     for card in cards {
         if card.anchors.is_empty() {
             unanchored.push(MemoryAuditItem {
@@ -280,7 +324,7 @@ pub fn audit_project_memories(
         }
         let mut failure_reason = None;
         for anchor in &card.anchors {
-            if let Err(reason) = evaluate_single_anchor(&repo_root, anchor) {
+            if let Err(reason) = evaluate_single_anchor_cached(&repo_root, anchor, &mut eval_cache) {
                 failure_reason = Some(reason);
                 break;
             }
@@ -325,25 +369,65 @@ pub fn audit_project_memories(
     })
 }
 
-fn evaluate_single_anchor(root: &Path, anchor: &MemoryAnchor) -> std::result::Result<(), String> {
+fn evaluate_single_anchor_cached(
+    root: &Path,
+    anchor: &MemoryAnchor,
+    cache: &mut AnchorEvalCache,
+) -> std::result::Result<(), String> {
     let Some(norm) = normalize_rel_path(&anchor.path) else {
         return Err(format!("invalid anchor path `{}`", anchor.path));
     };
     let full = root.join(&norm);
-    let meta = match fs::metadata(&full) {
-        Ok(m) if m.is_file() => m,
-        _ => return Err(format!("missing file `{norm}`")),
-    };
-    if let Some(ref sym) = anchor.symbol {
-        let sym_trimmed = sym.trim();
-        if !sym_trimmed.is_empty() && meta.len() <= MAX_ANCHOR_FILE_BYTES {
-            let bytes = fs::read(&full)
-                .map_err(|e| format!("failed reading `{norm}`: {e}"))?;
-            let text = String::from_utf8_lossy(&bytes);
-            if !text.contains(sym_trimmed) {
-                return Err(format!("missing symbol `{sym_trimmed}` in `{norm}`"));
+    let sym_opt = anchor
+        .symbol
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    match cache.files.get(&norm) {
+        Some(CachedAnchorFile::Missing) => return Err(format!("missing file `{norm}`")),
+        Some(CachedAnchorFile::Loaded(text)) => {
+            if let Some(sym_trimmed) = sym_opt {
+                if !text.contains(sym_trimmed) {
+                    return Err(format!("missing symbol `{sym_trimmed}` in `{norm}`"));
+                }
+            }
+            return Ok(());
+        }
+        Some(CachedAnchorFile::ExistsUnloaded) => {
+            if sym_opt.is_none() {
+                return Ok(());
             }
         }
+        None => {}
+    }
+
+    let meta = match fs::metadata(&full) {
+        Ok(m) if m.is_file() => m,
+        _ => {
+            cache.files.insert(norm.clone(), CachedAnchorFile::Missing);
+            return Err(format!("missing file `{norm}`"));
+        }
+    };
+    let Some(sym_trimmed) = sym_opt else {
+        cache
+            .files
+            .entry(norm)
+            .or_insert(CachedAnchorFile::ExistsUnloaded);
+        return Ok(());
+    };
+    if meta.len() > MAX_ANCHOR_FILE_BYTES {
+        cache
+            .files
+            .insert(norm, CachedAnchorFile::ExistsUnloaded);
+        return Ok(());
+    }
+    let bytes = fs::read(&full).map_err(|e| format!("failed reading `{norm}`: {e}"))?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let ok = text.contains(sym_trimmed);
+    cache.files.insert(norm.clone(), CachedAnchorFile::Loaded(text));
+    if !ok {
+        return Err(format!("missing symbol `{sym_trimmed}` in `{norm}`"));
     }
     Ok(())
 }

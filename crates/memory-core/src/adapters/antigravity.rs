@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags};
@@ -8,13 +8,30 @@ use serde_json::Value;
 use walkdir::WalkDir;
 
 use crate::adapters::{
-    apply_batch_stats, file_mtime_and_size, finalize_project, make_uid, save_file_watermark,
-    should_skip_file,
+    file_mtime_and_size, finalize_project, flush_events_and_watermarks, make_uid, make_watermark,
 };
 use crate::db::MemoryDb;
 use crate::error::Result;
-use crate::models::{AdapterSyncStats, NewEvent};
+use crate::models::{AdapterSyncStats, NewEvent, WatermarkRecord};
 use crate::text::normalize_timestamp;
+
+const FLUSH_EVENTS_THRESHOLD: usize = 2000;
+const IGNORED_AGY_DIRS: &[&str] = &[
+    "mcp",
+    "scratch",
+    "steps",
+    "artifacts",
+    "images",
+    "browser",
+    "node_modules",
+    ".git",
+    "cache",
+    "tmp",
+    "backups",
+    "skills",
+    "builtin",
+    "tasks",
+];
 
 /// Metadata loaded read-only from `<agy-session-root>/conversation_summaries.db`.
 #[derive(Debug, Clone, Default)]
@@ -285,14 +302,27 @@ pub fn sync_antigravity_dirs(db: &MemoryDb, dirs: &[&Path]) -> Result<AdapterSyn
     };
     let mut summary_cache: HashMap<PathBuf, HashMap<String, ConversationSummaryMeta>> =
         HashMap::new();
+    let watermarks = db
+        .list_watermarks_for_source("antigravity")
+        .unwrap_or_default();
+    let mut pending_events: Vec<NewEvent> = Vec::new();
+    let mut pending_wms: Vec<WatermarkRecord> = Vec::new();
 
     for sessions_dir in dirs {
         if !sessions_dir.exists() {
             continue;
         }
         for entry in WalkDir::new(sessions_dir)
+            .max_depth(7)
             .follow_links(false)
             .into_iter()
+            .filter_entry(|e| {
+                if !e.file_type().is_dir() {
+                    return true;
+                }
+                let name = e.file_name().to_string_lossy();
+                !IGNORED_AGY_DIRS.iter().any(|ig| *ig == name.as_ref())
+            })
             .filter_map(|e| e.ok())
         {
             let path = entry.path();
@@ -319,10 +349,17 @@ pub fn sync_antigravity_dirs(db: &MemoryDb, dirs: &[&Path]) -> Result<AdapterSyn
                 continue;
             };
             let source_key = format!("antigravity:{}", path.display());
-            if should_skip_file(db, &source_key, mtime, size).is_some() {
-                stats.files_skipped += 1;
-                continue;
+            let prev_wm = watermarks.get(&source_key);
+            if let Some(wm) = prev_wm {
+                if wm.mtime == mtime && wm.size == size {
+                    stats.files_skipped += 1;
+                    continue;
+                }
             }
+            let start_offset = prev_wm
+                .filter(|wm| wm.byte_offset > 0 && wm.byte_offset <= size && wm.size <= size)
+                .map(|wm| wm.byte_offset as u64)
+                .unwrap_or(0);
 
             let conv_id = path
                 .ancestors()
@@ -349,10 +386,26 @@ pub fn sync_antigravity_dirs(db: &MemoryDb, dirs: &[&Path]) -> Result<AdapterSyn
                     .cloned()
             });
 
-            match parse_antigravity_file(path, summary_meta.as_ref()) {
-                Ok(events) => {
-                    apply_batch_stats(db, &events, &mut stats)?;
-                    save_file_watermark(db, &source_key, "antigravity", path, mtime, size, size, 0)?;
+            match parse_antigravity_file_incremental(path, summary_meta.as_ref(), start_offset) {
+                Ok((events, new_offset)) => {
+                    pending_events.extend(events);
+                    pending_wms.push(make_watermark(
+                        source_key,
+                        "antigravity",
+                        path,
+                        mtime,
+                        size,
+                        new_offset as i64,
+                        0,
+                    ));
+                    if pending_events.len() >= FLUSH_EVENTS_THRESHOLD {
+                        flush_events_and_watermarks(
+                            db,
+                            &mut pending_events,
+                            &mut pending_wms,
+                            &mut stats,
+                        )?;
+                    }
                 }
                 Err(e) => {
                     stats.warnings.push(format!("{}: {e}", path.display()));
@@ -360,6 +413,7 @@ pub fn sync_antigravity_dirs(db: &MemoryDb, dirs: &[&Path]) -> Result<AdapterSyn
             }
         }
     }
+    flush_events_and_watermarks(db, &mut pending_events, &mut pending_wms, &mut stats)?;
     Ok(stats)
 }
 
@@ -376,12 +430,16 @@ pub fn strip_user_request_wrapper(raw: &str) -> String {
     trimmed.to_string()
 }
 
-fn parse_antigravity_file(
+fn parse_antigravity_file_incremental(
     path: &Path,
     summary: Option<&ConversationSummaryMeta>,
-) -> Result<Vec<NewEvent>> {
-    let file = File::open(path)?;
-    let reader = BufReader::new(file);
+    start_offset: u64,
+) -> Result<(Vec<NewEvent>, u64)> {
+    let mut file = File::open(path)?;
+    if start_offset > 0 {
+        file.seek(SeekFrom::Start(start_offset))?;
+    }
+    let mut reader = BufReader::new(file);
 
     // Extract conversation id from .../brain/<conv-id>/.system_generated/logs/transcript.jsonl
     let conv_id = path
@@ -417,17 +475,50 @@ fn parse_antigravity_file(
     let origin_path = path.to_string_lossy().into_owned();
 
     let mut events = Vec::new();
-    for (line_idx, line) in reader.lines().enumerate() {
-        let line = match line {
-            Ok(l) => l,
-            Err(_) => continue,
+    let mut line_buf = String::new();
+    let mut cursor = start_offset;
+    let mut line_idx = 0usize;
+
+    loop {
+        line_buf.clear();
+        let line_start = cursor;
+        let bytes_read = match reader.read_line(&mut line_buf) {
+            Ok(n) => n,
+            Err(_) => break,
         };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+        if bytes_read == 0 {
+            break;
         }
-        let Ok(obj) = serde_json::from_str::<Value>(trimmed) else {
+        let trimmed = line_buf.trim();
+        let has_nl = line_buf.ends_with('\n');
+        let obj = if !has_nl {
+            if trimmed.is_empty() {
+                cursor += bytes_read as u64;
+                continue;
+            }
+            match serde_json::from_str::<Value>(trimmed) {
+                Ok(v) => v,
+                Err(_) => break,
+            }
+        } else if trimmed.is_empty() {
+            cursor += bytes_read as u64;
+            line_idx += 1;
             continue;
+        } else {
+            cursor += bytes_read as u64;
+            line_idx += 1;
+            let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            v
+        };
+        let current_idx = if !has_nl {
+            cursor += bytes_read as u64;
+            let idx = line_idx;
+            line_idx += 1;
+            idx
+        } else {
+            line_idx - 1
         };
         let rec_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
         let ts_raw = obj
@@ -439,7 +530,13 @@ fn parse_antigravity_file(
             .get("step_index")
             .and_then(Value::as_i64)
             .map(|n| format!("step-{n}"))
-            .unwrap_or_else(|| format!("line-{line_idx}"));
+            .unwrap_or_else(|| {
+                if start_offset > 0 {
+                    format!("off-{line_start}")
+                } else {
+                    format!("line-{current_idx}")
+                }
+            });
 
         match rec_type {
             "USER_INPUT" => {
@@ -537,5 +634,5 @@ fn parse_antigravity_file(
             _ => continue,
         }
     }
-    Ok(events)
+    Ok((events, cursor))
 }

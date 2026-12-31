@@ -9,7 +9,7 @@ use walkdir::WalkDir;
 
 use crate::adapters::{
     apply_batch_stats, extract_content_and_tools, file_mtime_and_size, finalize_project, make_uid,
-    save_file_watermark, should_skip_file,
+    save_file_watermark,
 };
 use crate::db::MemoryDb;
 use crate::error::{MemoryError, Result};
@@ -149,6 +149,7 @@ pub fn sync_generic_path(
         return Ok(stats);
     }
 
+    let watermarks = db.list_watermarks_for_source(source_name).unwrap_or_default();
     let files: Vec<_> = if target_path.is_file() {
         vec![target_path.to_path_buf()]
     } else {
@@ -173,7 +174,7 @@ pub fn sync_generic_path(
             continue;
         };
         let source_key = format!("generic:{source_name}:{}", path.display());
-        if should_skip_file(db, &source_key, mtime, size).is_some() {
+        if matches!(watermarks.get(&source_key), Some(wm) if wm.mtime == mtime && wm.size == size) {
             stats.files_skipped += 1;
             continue;
         }

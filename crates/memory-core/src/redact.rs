@@ -1,93 +1,156 @@
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
 
 struct Rule {
     re: Regex,
     replacement: &'static str,
 }
 
+const RULE_PATTERNS: &[(&str, &str)] = &[
+    (
+        r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+        "[REDACTED PEM BLOCK]",
+    ),
+    (
+        r"(?i)\b(Bearer)\s+[A-Za-z0-9._\-+/=]{8,}",
+        "$1 ***",
+    ),
+    (r"\bsk-[A-Za-z0-9_\-]{12,}", "sk-***"),
+    (r"\bgh[pousr]_[A-Za-z0-9]{12,}", "ghp_***"),
+    (r"\bgithub_pat_[A-Za-z0-9_]{12,}", "github_pat_***"),
+    (r"\bAKIA[0-9A-Z]{16}\b", "AKIA***"),
+    (
+        r#"(?i)\b(api[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)(\s*[:=]\s*)(["']?)[A-Za-z0-9._~+/=\-]{4,}(["']?)"#,
+        "$1$2$3***$4",
+    ),
+    (
+        r#"(?i)\b(token)(\s*[:=]\s*)(["']?)[A-Za-z0-9._~+/=\-]{6,}(["']?)"#,
+        "$1$2$3***$4",
+    ),
+    (
+        r#"(?i)\b(password|passwd|pwd)(\s*[:=]\s*)(["']?)[A-Za-z0-9._~+/=\-!@#$%^*:?|]{3,}(["']?)"#,
+        "$1$2$3***$4",
+    ),
+    (
+        r#"(密码)(\s*[：:]\s*)([^\s，。；,;（）()\[\]{}`"']{2,})"#,
+        "${1}：***",
+    ),
+];
+
+fn exact_prefix_re() -> &'static Regex {
+    static EXACT_PREFIX_RE: OnceLock<Regex> = OnceLock::new();
+    EXACT_PREFIX_RE
+        .get_or_init(|| Regex::new(r"-----BEGIN |sk-|gh[pousr]_|github_pat_|AKIA").unwrap())
+}
+
 fn rules() -> &'static [Rule] {
     static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
     RULES.get_or_init(|| {
-        vec![
-            Rule {
-                re: Regex::new(
-                    r"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
-                )
-                .unwrap(),
-                replacement: "[REDACTED PEM BLOCK]",
-            },
-            Rule {
-                re: Regex::new(r"(?i)\b(Bearer)\s+[A-Za-z0-9._\-+/=]{8,}").unwrap(),
-                replacement: "$1 ***",
-            },
-            Rule {
-                re: Regex::new(r"\bsk-[A-Za-z0-9_\-]{12,}").unwrap(),
-                replacement: "sk-***",
-            },
-            Rule {
-                re: Regex::new(r"\bgh[pousr]_[A-Za-z0-9]{12,}").unwrap(),
-                replacement: "ghp_***",
-            },
-            Rule {
-                re: Regex::new(r"\bgithub_pat_[A-Za-z0-9_]{12,}").unwrap(),
-                replacement: "github_pat_***",
-            },
-            Rule {
-                re: Regex::new(r"\bAKIA[0-9A-Z]{16}\b").unwrap(),
-                replacement: "AKIA***",
-            },
-            Rule {
-                re: Regex::new(
-                    r#"(?i)\b(api[_-]?key|secret[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)(\s*[:=]\s*)(["']?)[A-Za-z0-9._~+/=\-]{4,}(["']?)"#,
-                )
-                .unwrap(),
-                replacement: "$1$2$3***$4",
-            },
-            Rule {
-                re: Regex::new(
-                    r#"(?i)\b(token)(\s*[:=]\s*)(["']?)[A-Za-z0-9._~+/=\-]{6,}(["']?)"#,
-                )
-                .unwrap(),
-                replacement: "$1$2$3***$4",
-            },
-            Rule {
-                re: Regex::new(
-                    r#"(?i)\b(password|passwd|pwd)(\s*[:=]\s*)(["']?)[A-Za-z0-9._~+/=\-!@#$%^*:?|]{3,}(["']?)"#,
-                )
-                .unwrap(),
-                replacement: "$1$2$3***$4",
-            },
-            Rule {
-                re: Regex::new(r#"(密码)(\s*[：:]\s*)([^\s，。；,;（）()\[\]{}`"']{2,})"#).unwrap(),
-                replacement: "${1}：***",
-            },
-        ]
+        RULE_PATTERNS
+            .iter()
+            .map(|(pat, replacement)| Rule {
+                re: Regex::new(pat).unwrap(),
+                replacement: *replacement,
+            })
+            .collect()
     })
+}
+
+/// Visit candidate rules in canonical order using fast SIMD literal/byte prefilters.
+fn visit_candidate_rules(input: &str, mut f: impl FnMut(&Rule) -> bool) {
+    let all_rules = rules();
+    let has_exact = exact_prefix_re().is_match(input);
+    if has_exact && !f(&all_rules[0]) {
+        return;
+    }
+    if !f(&all_rules[1]) {
+        return;
+    }
+    if has_exact {
+        for idx in [2, 3, 4, 5] {
+            if !f(&all_rules[idx]) {
+                return;
+            }
+        }
+    }
+    if input.contains(':') || input.contains('=') {
+        for idx in [6, 7, 8] {
+            if !f(&all_rules[idx]) {
+                return;
+            }
+        }
+    }
+    if input.contains("密码") {
+        let _ = f(&all_rules[9]);
+    }
+}
+
+/// Mask known secret formats, borrowing `input` with zero allocations when no rule matches.
+pub fn redact_secrets_cow(input: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut initialized = false;
+    visit_candidate_rules(input, |rule| {
+        let src = if initialized { out.as_str() } else { input };
+        if let Cow::Owned(replaced) = rule.re.replace_all(src, rule.replacement) {
+            out = replaced;
+            initialized = true;
+        }
+        true
+    });
+    if initialized {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(input)
+    }
 }
 
 /// Mask known secret formats in-place, returning the redacted string and count of rule matches.
 pub fn redact_with_count(input: &str) -> (String, usize) {
-    let mut out = input.to_string();
+    let mut out = String::new();
+    let mut initialized = false;
     let mut count = 0usize;
-    for rule in rules() {
-        let hits = rule.re.find_iter(&out).count();
-        if hits > 0 {
-            count += hits;
-            out = rule.re.replace_all(&out, rule.replacement).into_owned();
+    visit_candidate_rules(input, |rule| {
+        let src = if initialized { out.as_str() } else { input };
+        let mut rule_hits = 0usize;
+        let replaced = rule.re.replace_all(src, |caps: &Captures<'_>| {
+            rule_hits += 1;
+            let mut dst = String::new();
+            caps.expand(rule.replacement, &mut dst);
+            dst
+        });
+        if rule_hits > 0 {
+            count += rule_hits;
+            if let Cow::Owned(next) = replaced {
+                out = next;
+                initialized = true;
+            }
         }
+        true
+    });
+    if initialized {
+        (out, count)
+    } else {
+        (input.to_string(), 0)
     }
-    (out, count)
 }
 
 /// Mask known secret formats (Bearer, sk-, ghp_, AKIA, api_key=, token=, password=, 密码：, PEM).
 pub fn redact_secrets(input: &str) -> String {
-    redact_with_count(input).0
+    redact_secrets_cow(input).into_owned()
 }
 
 pub fn contains_secret(input: &str) -> bool {
-    rules().iter().any(|rule| rule.re.is_match(input))
+    let mut found = false;
+    visit_candidate_rules(input, |rule| {
+        if rule.re.is_match(input) {
+            found = true;
+            return false;
+        }
+        true
+    });
+    found
 }
 
 /// Replace a closing XML tag inside untrusted text with escaped text so the

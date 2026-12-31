@@ -23,6 +23,7 @@
 
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -472,7 +473,13 @@ pub fn render_route_canvas(
         live_signal_events(&filtered_events, now_epoch)
     };
 
-    let model = build_flow_model(app, compact, active_l0_all, active_l1_all, &live_events);
+    let model = Arc::new(build_flow_model(
+        app,
+        compact,
+        active_l0_all,
+        active_l1_all,
+        &live_events,
+    ));
     let animate_live = app.route_replay_enabled && !app.is_demo_mode;
     let canvas_h = if compact { CANVAS_H_COMPACT } else { CANVAS_H };
     let layout = StageLayout::new(compact).with_agent_count(model.agents.len());
@@ -681,7 +688,7 @@ pub fn render_route_canvas(
     // Layer 1: Constant-ID ambient scene canvas (never resets on flip, hover, pin, or burst)
     let anim_epoch = app.route_anim_epoch;
     let stage_scene = if animate_live {
-        let anim_model = model.clone();
+        let anim_model = Arc::clone(&model);
         div()
             .absolute()
             .inset_0()
@@ -691,7 +698,7 @@ pub fn render_route_canvas(
                     .repeat()
                     .with_easing(linear),
                 move |el, phase| {
-                    let m = anim_model.clone();
+                    let m = Arc::clone(&anim_model);
                     let cycle_secs = anim_epoch.elapsed().as_secs_f32();
                     el.child(
                         canvas(
@@ -716,7 +723,7 @@ pub fn render_route_canvas(
             )
             .into_any_element()
     } else {
-        let static_model = model.clone();
+        let static_model = Arc::clone(&model);
         canvas(
             |bounds, _, _| bounds,
             move |bounds, _, window, _cx| {
@@ -861,7 +868,7 @@ pub fn render_route_canvas(
 }
 
 fn render_core_and_burst_layer(
-    model: &FlowModel,
+    model: &Arc<FlowModel>,
     layout: StageLayout,
     animate_live: bool,
     flip_active: bool,
@@ -925,7 +932,7 @@ fn render_core_and_burst_layer(
         let (manual_gen, live_eid) = burst_driver
             .map(|b| (b.manual_gen, b.live_eid))
             .unwrap_or((0, 0));
-        let m = model.clone();
+        let m = Arc::clone(model);
         let driver_id = SharedString::from(format!("rc-core-drv-{flip_gen}-{manual_gen}-{live_eid}"));
         div()
             .absolute()
@@ -957,7 +964,7 @@ fn render_core_and_burst_layer(
                         .filter(|b| b.is_write && animate_live)
                         .and_then(|b| build_write_toast(&m, layout, b));
                     let back_alpha = ((-pose.front_nz - 0.40) / 0.56).clamp(0.0, 1.0);
-                    let mm = m.clone();
+                    let mm = Arc::clone(&m);
                     el.child(
                         canvas(
                             |bounds, _, _| bounds,
@@ -983,7 +990,7 @@ fn render_core_and_burst_layer(
             )
             .into_any_element()
     } else if animate_live {
-        let m = model.clone();
+        let m = Arc::clone(model);
         div()
             .absolute()
             .inset_0()
@@ -995,7 +1002,7 @@ fn render_core_and_burst_layer(
                 move |el, phase| {
                     let pose = compute_coin_pose(hub_flipped, None, phase, true);
                     let back_alpha = ((-pose.front_nz - 0.40) / 0.56).clamp(0.0, 1.0);
-                    let mm = m.clone();
+                    let mm = Arc::clone(&m);
                     el.child(
                         canvas(
                             |bounds, _, _| bounds,
@@ -1020,7 +1027,7 @@ fn render_core_and_burst_layer(
             )
             .into_any_element()
     } else {
-        let m = model.clone();
+        let m = Arc::clone(model);
         let rest_pose = compute_coin_pose(hub_flipped, None, DEMO_PHASE, false);
         let back_alpha = ((-rest_pose.front_nz - 0.40) / 0.56).clamp(0.0, 1.0);
         div()
@@ -3714,7 +3721,7 @@ fn paint_ambient_scene(
         }
     }
 
-    // 1. Upper ceiling aurora watercolor light fields (18 soft concentric ellipses)
+    // 1. Upper ceiling aurora watercolor light fields (6 concentric ellipses with 3x alpha)
     let aurora_bloom: f32 = if dark { 0.42 } else { 0.34 };
     let aurora_idle: f32 = if dark { 0.08 } else { 0.06 };
     for (idx, ag) in model.agents.iter().enumerate() {
@@ -3729,10 +3736,10 @@ fn paint_ambient_scene(
         let rx_base = 104.0 + intensity * 120.0;
         let ry_base = 64.0 + intensity * 74.0;
         let ag_hsla = Hsla::from(rgb(ag.aurora));
-        for step in 0..18 {
-            let frac = 1.0 - step as f32 / 18.0;
+        for step in 0..6 {
+            let frac = 1.0 - step as f32 / 6.0;
             let falloff = (1.0 - frac).powi(3);
-            let a = intensity * aurora_bloom * (0.008 + falloff * 0.044);
+            let a = (intensity * aurora_bloom * (0.024 + falloff * 0.132)).min(0.95);
             fill_ellipse(
                 window,
                 base.0 + shimmer_x,
@@ -3775,6 +3782,10 @@ fn paint_ambient_scene(
     }
 
     let tick_count = 34usize;
+    let mut major_pb = PathBuilder::stroke(px(1.0));
+    let mut minor_pb = PathBuilder::stroke(px(1.0));
+    let mut has_major = false;
+    let mut has_minor = false;
     for i in 2..(tick_count - 1) {
         let frac = i as f32 / tick_count as f32;
         let ang = start_ang + (end_ang - start_ang) * frac;
@@ -3784,19 +3795,37 @@ fn paint_ambient_scene(
         let y1 = g.hub_y + ang.sin() * (g.orbit_ry - half_len);
         let x2 = g.cx + ang.cos() * (g.orbit_rx + half_len);
         let y2 = g.hub_y + ang.sin() * (g.orbit_ry + half_len);
-        stroke_open_polyline(
-            window,
-            &[(x1, y1), (x2, y2)],
-            1.0,
-            Hsla {
-                a: if major {
-                    arc_base_a * 1.25
-                } else {
-                    arc_base_a * 0.72
+        if major {
+            major_pb.move_to(point(px(x1), px(y1)));
+            major_pb.line_to(point(px(x2), px(y2)));
+            has_major = true;
+        } else {
+            minor_pb.move_to(point(px(x1), px(y1)));
+            minor_pb.line_to(point(px(x2), px(y2)));
+            has_minor = true;
+        }
+    }
+    if has_minor {
+        if let Ok(path) = minor_pb.build() {
+            window.paint_path(
+                path,
+                Hsla {
+                    a: arc_base_a * 0.72,
+                    ..arc_hsla
                 },
-                ..arc_hsla
-            },
-        );
+            );
+        }
+    }
+    if has_major {
+        if let Ok(path) = major_pb.build() {
+            window.paint_path(
+                path,
+                Hsla {
+                    a: arc_base_a * 1.25,
+                    ..arc_hsla
+                },
+            );
+        }
     }
 
     // Gliding luminous arc sector highlights behind active/inspected agents
@@ -5533,7 +5562,7 @@ fn paint_3d_m_core(
         }
     }
 
-    // 1. Outer slow dashed ring (36 dashes rotating by exact TAU / 36 for zero-seam wrap)
+    // 1. Outer slow dashed ring (36 dashes batched into 1 stroke when unboosted)
     let dash_count = 36usize;
     let spin_off = if animate_live {
         t * (TAU / dash_count as f32)
@@ -5544,29 +5573,52 @@ fn paint_3d_m_core(
         a: if dark { 0.28 } else { 0.24 },
         ..base_ring_col
     };
+    let active_bz = bezel.filter(|b| b.alpha > 0.02);
+    let mut base_dash_pb = PathBuilder::stroke(px(1.0));
+    let mut has_base_dash = false;
     for i in 0..dash_count {
         let a0 = (i as f32 / dash_count as f32) * TAU + spin_off;
         let a1 = a0 + (TAU / dash_count as f32) * 0.44;
         let a_mid = (a0 + a1) * 0.5;
-        let (col, width) = if let Some(bz) = bezel.filter(|b| b.alpha > 0.02) {
+        if let Some(bz) = active_bz {
             let d = shortest_angle_diff(a_mid, bz.sweep_ang).abs();
             let range = bz.span * 1.15;
             if d < range {
                 let boost = (1.0 - d / range).powf(1.6) * bz.alpha * 0.76;
-                (
-                    Hsla {
-                        a: (dash_col.a + boost * 0.72).min(0.96),
-                        ..bz.color
-                    },
+                let col = Hsla {
+                    a: (dash_col.a + boost * 0.72).min(0.96),
+                    ..bz.color
+                };
+                stroke_ellipse_arc(
+                    window,
+                    g.cx,
+                    g.hub_y,
+                    r_out,
+                    r_out,
+                    a0,
+                    a1,
+                    3,
                     1.0 + boost * 1.0,
-                )
-            } else {
-                (dash_col, 1.0)
+                    col,
+                );
+                continue;
             }
-        } else {
-            (dash_col, 1.0)
-        };
-        stroke_ellipse_arc(window, g.cx, g.hub_y, r_out, r_out, a0, a1, 3, width, col);
+        }
+        for s in 0..=3 {
+            let ang = a0 + (a1 - a0) * (s as f32 / 3.0);
+            let pt = point(px(g.cx + ang.cos() * r_out), px(g.hub_y + ang.sin() * r_out));
+            if s == 0 {
+                base_dash_pb.move_to(pt);
+            } else {
+                base_dash_pb.line_to(pt);
+            }
+        }
+        has_base_dash = true;
+    }
+    if has_base_dash {
+        if let Ok(path) = base_dash_pb.build() {
+            window.paint_path(path, dash_col);
+        }
     }
 
     // 2. Inner breathing ring (closes into full 360° halo on L0 write arrival)
@@ -5722,13 +5774,20 @@ fn paint_3d_m_core(
         );
     }
 
-    // 6. 12 high-contrast brushed metallic Z-depth slices (17.2px physical thickness)
+    // 6. Brushed metallic Z-depth slices (17.2px thickness; 3 slices when flat & stationary).
     let half = g.layout.coin_size * 0.5;
     let corner_r = g.layout.coin_size * 0.27;
     let local_outline = rounded_square_local_pts(half, corner_r);
     let half_thick = 8.6_f32;
-    let mut slices: Vec<(f32, f32, usize)> = (0..12)
-        .map(|i| {
+    let slice_indices: &[usize] =
+        if pose.shockwave.is_none() && pose.glint_alpha <= 0.02 && pose.front_nz.abs() > 0.992 {
+            &[0, 5, 11]
+        } else {
+            &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        };
+    let mut slices: Vec<(f32, f32, usize)> = slice_indices
+        .iter()
+        .map(|&i| {
             let z = -half_thick + (i as f32 / 11.0) * (half_thick * 2.0);
             let (_, _, z2) = project_3d(
                 g.cx,

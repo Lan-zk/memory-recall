@@ -28,8 +28,9 @@ use memory_core::{
     read_active_dev_home_override, read_l0, redact_secrets, redact_with_count, resolve_conflict,
     resolve_project_key, restore_dev_agent_routing, rollback_organize_run_brief,
     run_agent_organize, run_auto_organize_tick, save_handoff, search_memories, set_hook_enabled,
-    set_hook_enabled_with_options, stable_mrecall_binary_path, sync_all, sync_native_memories,
-    sync_project_markdown, sync_source, test_mcp_binary, upsert_memory, write_l0, AdapterRoots,
+    set_hook_enabled_with_options, stable_mrecall_binary_path, sync_all, sync_changed_paths,
+    sync_native_memories, sync_project_markdown, sync_source, test_mcp_binary, upsert_memory,
+    write_l0, AdapterRoots,
     AppConfig,
     AutoOrganizeTickReport, ConflictResolution, ConnectScope, HandoffDraftRequest, HomePaths,
     MemoryDb, MemoryHome, MemoryInput, MemoryWatcher, MigrationRequest, NewCacheEvent,
@@ -274,9 +275,13 @@ fn cmd_watch(home: &MemoryHome, sub: &ArgMatches) -> Result<()> {
 
     let home_clone = home.clone();
     let roots_clone = roots.clone();
+    let mut cached_db: Option<MemoryDb> = None;
     let watcher = MemoryWatcher::start(dirs, Duration::from_millis(debounce_ms), move |paths| {
-        if let (Ok(db), Ok(cfg)) = (MemoryDb::open_home(&home_clone), home_clone.load_config()) {
-            match sync_all(&db, &roots_clone, &cfg) {
+        if cached_db.is_none() {
+            cached_db = MemoryDb::open_home(&home_clone).ok();
+        }
+        if let (Some(db), Ok(cfg)) = (cached_db.as_ref(), home_clone.load_config()) {
+            match sync_changed_paths(db, &roots_clone, &cfg, &paths) {
                 Ok(report) => {
                     println!(
                         "[watch] {} path(s) changed -> +{} inserted, {} ignored",
@@ -285,7 +290,10 @@ fn cmd_watch(home: &MemoryHome, sub: &ArgMatches) -> Result<()> {
                         report.total_ignored
                     );
                 }
-                Err(e) => eprintln!("[watch] sync error: {e}"),
+                Err(e) => {
+                    eprintln!("[watch] sync error: {e}");
+                    cached_db = None;
+                }
             }
         }
     })?;
@@ -793,21 +801,23 @@ fn cmd_session(
     }
 
     let start = Instant::now();
-    let mut detail = db
-        .get_session_detail(sid, 5000)?
-        .with_context(|| format!("session not found: {sid}"))?;
-    let session_title_for_ev = detail.session.title.clone();
-    if let Some(q) = sub.get_one::<String>("query").map(|s| s.to_lowercase()) {
+    let offset = *sub.get_one::<usize>("offset").unwrap_or(&0);
+    let limit = *sub.get_one::<usize>("limit").unwrap_or(&100);
+    let query_opt = sub.get_one::<String>("query").map(|s| s.to_lowercase());
+    let (mut detail, total_matching) = if let Some(q) = query_opt {
+        let mut d = db
+            .get_session_detail(sid, 5000)?
+            .with_context(|| format!("session not found: {sid}"))?;
         let around = *sub.get_one::<usize>("around").unwrap_or(&0);
         if around == 0 {
-            detail.events.retain(|e| {
+            d.events.retain(|e| {
                 e.content.to_lowercase().contains(&q)
                     || e.raw_tool_summary.to_lowercase().contains(&q)
             });
         } else {
-            let total = detail.events.len();
+            let total = d.events.len();
             let mut keep = BTreeSet::new();
-            for (idx, ev) in detail.events.iter().enumerate() {
+            for (idx, ev) in d.events.iter().enumerate() {
                 if ev.content.to_lowercase().contains(&q)
                     || ev.raw_tool_summary.to_lowercase().contains(&q)
                 {
@@ -818,18 +828,24 @@ fn cmd_session(
                     }
                 }
             }
-            detail.events = detail
+            d.events = d
                 .events
                 .into_iter()
                 .enumerate()
                 .filter_map(|(idx, ev)| keep.contains(&idx).then_some(ev))
                 .collect();
         }
-    }
-    let total_matching = detail.events.len();
-    let offset = *sub.get_one::<usize>("offset").unwrap_or(&0);
-    let limit = *sub.get_one::<usize>("limit").unwrap_or(&100);
-    detail.events = detail.events.into_iter().skip(offset).take(limit).collect();
+        let total = d.events.len();
+        d.events = d.events.into_iter().skip(offset).take(limit).collect();
+        (d, total)
+    } else {
+        let (session, total, events) = db
+            .get_session_events_page(sid, offset, limit)?
+            .with_context(|| format!("session not found: {sid}"))?;
+        (memory_core::SessionDetail { session, events }, total)
+    };
+    let session_title_for_ev = detail.session.title.clone();
+    let _ = &mut detail;
     let elapsed = start.elapsed().as_millis() as i64;
     let _ = db.record_cache_event(&NewCacheEvent {
         tier: "l2".into(),
@@ -1966,10 +1982,10 @@ fn session_eligible_for_recall(
         return ok;
     }
     let ok = db
-        .get_session_detail(session_id, 1)
+        .get_session_by_id(session_id)
         .ok()
         .flatten()
-        .map(|d| !d.session.is_subagent && d.session.has_human_turns)
+        .map(|s| !s.is_subagent && s.has_human_turns)
         .unwrap_or(false);
     cache.insert(session_id.to_string(), ok);
     ok
@@ -2323,6 +2339,19 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
     if is_orca_bot_env() || cwd_hint.is_some_and(is_orca_bot_path) {
         hook_agent = "orca_bot".to_string();
     }
+    // Fast-path exit for subsequent Antigravity PreInvocation turns before opening SQLite.
+    if matches!(sub.subcommand(), Some(("user-prompt-submit", _)))
+        && use_antigravity_protojson
+        && payload
+            .get("invocationNum")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            > 0
+    {
+        output::print_json(&json!({}))?;
+        return Ok(());
+    }
+
     let db = MemoryDb::open_home(home)?;
     let payload_sid = payload
         .get("session_id")
@@ -2333,10 +2362,10 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
         .filter(|s| !s.is_empty());
     let (hook_sid, hook_stitle) = if let Some(sid) = payload_sid {
         let title = db
-            .get_session_detail(sid, 1)
+            .get_session_by_id(sid)
             .ok()
             .flatten()
-            .map(|d| d.session.title)
+            .map(|s| s.title)
             .unwrap_or_default();
         (sid.to_string(), title)
     } else {
@@ -2417,7 +2446,7 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 MEMORY_GUARDRAIL_NOTICE
             };
 
-            let (ctx, summary, emitted_l1_items, l1_block_tag) = match profile {
+            let (ctx, summary, emitted_l1_items, l1_block_tag, l0_body, ho_title) = match profile {
                 RecallProfile::RepoCleanContract => {
                     let root = repo_root.as_deref().expect("repo_root present");
                     let _ = backfill_project_anchors(&db, &project, root);
@@ -2491,7 +2520,7 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                         ho_title.as_deref(),
                         &emitted,
                     );
-                    (ctx, summary, emitted, "context_pointers")
+                    (ctx, summary, emitted, "context_pointers", l0_body, ho_title)
                 }
                 RecallProfile::CompanionPartner => {
                     let ctx = get_project_context(&db, &project, COMPANION_SESSION_START_BUDGET)?;
@@ -2548,20 +2577,12 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                         ho_title.as_deref(),
                         &emitted,
                     );
-                    (ctx, summary, emitted, "key_memories")
+                    (ctx, summary, emitted, "key_memories", l0_body, ho_title)
                 }
                 RecallProfile::SubagentClean => unreachable!(),
             };
 
             let elapsed = start.elapsed().as_millis() as i64;
-            let l0_body = ctx
-                .l0_summary
-                .as_ref()
-                .map(|l0| redact_secrets(&l0.summary));
-            let ho_title = ctx
-                .active_handoff
-                .as_ref()
-                .map(|ho| redact_secrets(&ho.title));
             let total_tokens_served = estimate_tokens(&summary);
             let l0_hit = l0_body.is_some();
             let l0_tokens_served = l0_body
@@ -2884,12 +2905,24 @@ fn cmd_hook(home: &MemoryHome, global_project: Option<&str>, sub: &ArgMatches) -
                 }))?;
                 return Ok(());
             }
-            let report = sync_all(&db, &AdapterRoots::default_local(), &cfg).ok();
+            let roots = AdapterRoots::default_local();
+            let inserted = match SourceKind::parse(&hook_agent) {
+                Some(kind) if !matches!(kind, SourceKind::Generic | SourceKind::Manual) => {
+                    sync_source(&db, &roots, kind, &cfg)
+                        .ok()
+                        .map(|s| s.events_inserted)
+                        .unwrap_or(0)
+                }
+                _ => sync_all(&db, &roots, &cfg)
+                    .ok()
+                    .map(|r| r.total_inserted)
+                    .unwrap_or(0),
+            };
             output::print_json(&json!({
                 "hook": "stop",
                 "project": project,
                 "paused": false,
-                "inserted": report.as_ref().map(|r| r.total_inserted).unwrap_or(0),
+                "inserted": inserted,
             }))?;
         }
         Some(("compact", _)) => {

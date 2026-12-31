@@ -5,7 +5,8 @@ use memory_core::{
     execute_readonly_sql, find_git_worktree_root, find_similar_memories, get_memory,
     get_native_memory, get_project_context_for_cwd, ground_anchors, invalidate_memory,
     list_memories, list_native_memories, migrate_session_native, parse_anchor_spec,
-    propose_memory, read_l0, redact_secrets, redact_with_count, save_handoff, search_memories,
+    propose_memory, read_l0, redact_secrets, redact_secrets_cow, redact_with_count, save_handoff,
+    search_memories,
     target_migration_support, upsert_memory, write_l0, HandoffDraftRequest, MemoryAnchor,
     MemoryDb, MemoryHome, MemoryInput, MigrationRequest, MigrationSupport, SaveHandoffRequest,
     SearchQuery, SessionFilter, TargetRoots, DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT,
@@ -704,6 +705,12 @@ fn tool_overview(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutcome {
     )
 }
 
+fn redact_in_place(s: &mut String) {
+    if let std::borrow::Cow::Owned(redacted) = redact_secrets_cow(s) {
+        *s = redacted;
+    }
+}
+
 fn tool_session_read(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutcome {
     let Some(session_id) = opt_str(args, "session_id") else {
         return ToolOutcome::err("missing required field: session_id", scope.project().map(str::to_string));
@@ -713,58 +720,100 @@ fn tool_session_read(db: &MemoryDb, scope: &McpScope, args: &Value) -> ToolOutco
     let limit = opt_usize(args, "limit", 100).clamp(1, 500);
     let include_private = opt_bool(args, "include_private", false);
 
-    let mut detail = match db.get_session_detail(session_id, 5000) {
-        Ok(Some(d)) => d,
-        Ok(None) => {
-            return ToolOutcome::err(
-                format!("session not found: {session_id}"),
-                scope.project().map(str::to_string),
-            )
+    let (mut session, total_matching, mut page) = match query {
+        None => match db.get_session_events_page(session_id, offset, limit) {
+            Ok(Some((s, total, events))) => (s, total, events),
+            Ok(None) => {
+                return ToolOutcome::err(
+                    format!("session not found: {session_id}"),
+                    scope.project().map(str::to_string),
+                )
+            }
+            Err(e) => return ToolOutcome::err(e.to_string(), scope.project().map(str::to_string)),
+        },
+        Some(ref q) => {
+            let mut detail = match db.get_session_detail(session_id, 5000) {
+                Ok(Some(d)) => d,
+                Ok(None) => {
+                    return ToolOutcome::err(
+                        format!("session not found: {session_id}"),
+                        scope.project().map(str::to_string),
+                    )
+                }
+                Err(e) => return ToolOutcome::err(e.to_string(), scope.project().map(str::to_string)),
+            };
+            // Check scope/privacy before redacting events.
+            if let Some(pinned) = scope.project() {
+                if detail.session.project != pinned {
+                    return ToolOutcome::err(
+                        format!("session `{session_id}` belongs to `{}`, outside scoped project `{pinned}`", detail.session.project),
+                        Some(pinned.to_string()),
+                    );
+                }
+            }
+            if detail.session.is_private && !include_private {
+                return ToolOutcome::err(
+                    format!("session `{session_id}` is marked private (pass include_private=true to read)"),
+                    Some(detail.session.project.clone()),
+                );
+            }
+            // Redact before filtering so query substrings cannot probe raw secrets.
+            let mut matched = Vec::new();
+            for mut ev in detail.events {
+                redact_in_place(&mut ev.title);
+                redact_in_place(&mut ev.content);
+                redact_in_place(&mut ev.raw_tool_summary);
+                if ev.content.to_lowercase().contains(q)
+                    || ev.raw_tool_summary.to_lowercase().contains(q)
+                {
+                    matched.push(ev);
+                }
+            }
+            let total = matched.len();
+            let page: Vec<_> = matched.into_iter().skip(offset).take(limit).collect();
+            redact_in_place(&mut detail.session.title);
+            redact_in_place(&mut detail.session.summary);
+            let returned = page.len();
+            let proj = Some(detail.session.project.clone());
+            let payload = json!({
+                "session": detail.session,
+                "total_matching_events": total,
+                "offset": offset,
+                "limit": limit,
+                "returned": returned,
+                "events": page,
+            });
+            return ToolOutcome::ok(payload, proj, format!("session={session_id} returned={returned}/{total}"));
         }
-        Err(e) => return ToolOutcome::err(e.to_string(), scope.project().map(str::to_string)),
     };
 
     if let Some(pinned) = scope.project() {
-        if detail.session.project != pinned {
+        if session.project != pinned {
             return ToolOutcome::err(
-                format!("session `{session_id}` belongs to `{}`, outside scoped project `{pinned}`", detail.session.project),
+                format!("session `{session_id}` belongs to `{}`, outside scoped project `{pinned}`", session.project),
                 Some(pinned.to_string()),
             );
         }
     }
-    if detail.session.is_private && !include_private {
+    if session.is_private && !include_private {
         return ToolOutcome::err(
             format!("session `{session_id}` is marked private (pass include_private=true to read)"),
-            Some(detail.session.project.clone()),
+            Some(session.project.clone()),
         );
     }
 
-    // Redact before filtering so query substrings cannot probe raw secrets.
-    detail.session.title = redact_secrets(&detail.session.title);
-    detail.session.summary = redact_secrets(&detail.session.summary);
-    for ev in &mut detail.events {
-        ev.title = redact_secrets(&ev.title);
-        ev.content = redact_secrets(&ev.content);
-        ev.raw_tool_summary = redact_secrets(&ev.raw_tool_summary);
+    redact_in_place(&mut session.title);
+    redact_in_place(&mut session.summary);
+    for ev in &mut page {
+        redact_in_place(&mut ev.title);
+        redact_in_place(&mut ev.content);
+        redact_in_place(&mut ev.raw_tool_summary);
     }
 
-    let filtered: Vec<_> = match query {
-        Some(ref q) => detail
-            .events
-            .into_iter()
-            .filter(|ev| {
-                ev.content.to_lowercase().contains(q)
-                    || ev.raw_tool_summary.to_lowercase().contains(q)
-            })
-            .collect(),
-        None => detail.events,
-    };
-    let total_matching = filtered.len();
-    let page: Vec<_> = filtered.into_iter().skip(offset).take(limit).collect();
     let returned = page.len();
-    let proj = Some(detail.session.project.clone());
+    let proj = Some(session.project.clone());
     let payload = json!({
-        "session": detail.session,
+        "session": session,
         "total_matching_events": total_matching,
         "offset": offset,
         "limit": limit,
@@ -854,23 +903,23 @@ fn tool_get_project_context(
     match get_project_context_for_cwd(db, &project, budget, include_cold, cwd) {
         Ok(mut ctx) => {
             for g in &mut ctx.global_preferences {
-                g.title = redact_secrets(&g.title);
-                g.summary = redact_secrets(&g.summary);
-                g.body = redact_secrets(&g.body);
+                redact_in_place(&mut g.title);
+                redact_in_place(&mut g.summary);
+                redact_in_place(&mut g.body);
             }
             if let Some(ref mut l0) = ctx.l0_summary {
-                l0.title = redact_secrets(&l0.title);
-                l0.summary = redact_secrets(&l0.summary);
-                l0.body = redact_secrets(&l0.body);
+                redact_in_place(&mut l0.title);
+                redact_in_place(&mut l0.summary);
+                redact_in_place(&mut l0.body);
             }
             if let Some(ref mut ho) = ctx.active_handoff {
-                ho.title = redact_secrets(&ho.title);
-                ho.content_md = redact_secrets(&ho.content_md);
+                redact_in_place(&mut ho.title);
+                redact_in_place(&mut ho.content_md);
             }
             for c in &mut ctx.l1_cards {
-                c.title = redact_secrets(&c.title);
-                c.summary = redact_secrets(&c.summary);
-                c.body = redact_secrets(&c.body);
+                redact_in_place(&mut c.title);
+                redact_in_place(&mut c.summary);
+                redact_in_place(&mut c.body);
             }
             for c in &mut ctx.cold_card_titles {
                 c.title = redact_secrets(&c.title);

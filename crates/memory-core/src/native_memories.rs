@@ -1,7 +1,7 @@
 //! Read-only indexer and adoption workflow for cross-agent native memory files
 //! (Claude Code, ZCode, Codex CLI, Antigravity/Gemini, DSH, OpenCode).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -88,17 +88,32 @@ pub fn sync_native_memories(
     let mut stats = NativeMemorySyncStats::default();
     let mut by_agent_map: BTreeMap<String, usize> = BTreeMap::new();
     let mut collected: Vec<ParsedNativeEntry> = Vec::new();
+    let mut file_fps: HashMap<String, (i64, u64)> = db
+        .get_meta("native_mem_file_fp")?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let mut fp_dirty = false;
+    let mut seen_origins: HashSet<String> = HashSet::new();
     let known_projects = load_known_projects(db);
+    let claude_origin_projects = load_claude_origin_projects(db);
 
-    sync_claude_native(roots, db, &known_projects, &mut collected, &mut stats);
-    sync_zcode_native(roots, db, &known_projects, &mut collected, &mut stats);
-    sync_codex_native(roots, &mut collected, &mut stats);
-    sync_antigravity_native(roots, &known_projects, &mut collected, &mut stats);
+    let mut ctx = NativeScanCtx {
+        file_fps: &mut file_fps,
+        fp_dirty: &mut fp_dirty,
+        seen_origins: &mut seen_origins,
+        claude_origin_projects: &claude_origin_projects,
+    };
+
+    sync_claude_native(roots, db, &known_projects, &mut ctx, &mut collected, &mut stats);
+    sync_zcode_native(roots, db, &known_projects, &mut ctx, &mut collected, &mut stats);
+    sync_codex_native(roots, &mut ctx, &mut collected, &mut stats);
+    sync_antigravity_native(roots, &known_projects, &mut ctx, &mut collected, &mut stats);
     sync_single_global_md(
         &roots.dsh_agents_md,
         "dsh",
         "DSH",
         "convention",
+        &mut ctx,
         &mut collected,
         &mut stats,
     );
@@ -107,16 +122,17 @@ pub fn sync_native_memories(
         "opencode",
         "OpenCode",
         "convention",
+        &mut ctx,
         &mut collected,
         &mut stats,
     );
-    sync_cursor_rules(&roots.cursor_rules_dir, &mut collected, &mut stats);
+    sync_cursor_rules(&roots.cursor_rules_dir, &mut ctx, &mut collected, &mut stats);
 
     let (now, _) = now_iso_and_epoch();
     let tx = db.conn().unchecked_transaction()?;
-    {
+    if !collected.is_empty() {
         let mut prev_native_stmt = tx.prepare_cached(
-            "SELECT title, body, adopted_memory_id FROM native_memories WHERE id = ?1",
+            "SELECT title, body, adopted_memory_id, file_mtime FROM native_memories WHERE id = ?1",
         )?;
         let mut stmt = tx.prepare_cached(
             "INSERT INTO native_memories (
@@ -174,30 +190,41 @@ pub fn sync_native_memories(
                 entry.project_path.as_str()
             };
 
-            let prev_native: Option<(String, String, Option<String>)> = prev_native_stmt
-                .query_row(params![&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            let prev_native: Option<(String, String, Option<String>, i64)> = prev_native_stmt
+                .query_row(params![&id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })
                 .optional()?;
 
-            stmt.execute(params![
-                id,
-                entry.source_agent,
-                entry.scope,
-                project,
-                project_path,
-                entry.kind,
-                title,
-                summary,
-                body,
-                norm_origin,
-                entry.section_key,
-                entry.origin_session_id,
-                entry.file_mtime,
-                tok,
-                now,
-            ])?;
+            let changed = match prev_native {
+                Some((ref old_title, ref old_body, _, old_mtime)) => {
+                    old_title != &title || old_body != &body || old_mtime != entry.file_mtime
+                }
+                None => true,
+            };
+            if changed {
+                stmt.execute(params![
+                    id,
+                    entry.source_agent,
+                    entry.scope,
+                    project,
+                    project_path,
+                    entry.kind,
+                    title,
+                    summary,
+                    body,
+                    norm_origin,
+                    entry.section_key,
+                    entry.origin_session_id,
+                    entry.file_mtime,
+                    tok,
+                    now,
+                ])?;
+                stats.upserted += 1;
+            }
 
             // Propagate source edits to active, unedited L1 cards adopted from this native memory.
-            if let Some((old_title, old_body, Some(mem_id))) = prev_native {
+            if let Some((old_title, old_body, Some(mem_id), _)) = prev_native {
                 if old_body != body || old_title != title {
                     let linked: Option<(String, String)> = mem_lookup_stmt
                         .query_row(params![&mem_id], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -214,7 +241,6 @@ pub fn sync_native_memories(
                 }
             }
 
-            stats.upserted += 1;
             *by_agent_map
                 .entry(entry.source_agent.to_string())
                 .or_insert(0) += 1;
@@ -222,21 +248,42 @@ pub fn sync_native_memories(
     }
 
     // Prune rows whose origin_path no longer exists on disk (never touches `memories`).
-    let existing_rows: Vec<(String, String)> = {
-        let mut q = tx.prepare("SELECT id, origin_path FROM native_memories")?;
-        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let existing_origins: Vec<String> = {
+        let mut q = tx.prepare_cached("SELECT DISTINCT origin_path FROM native_memories")?;
+        let rows = q.query_map([], |r| r.get::<_, String>(0))?;
         rows.filter_map(|r| r.ok()).collect()
     };
-    for (id, origin_path) in existing_rows {
+    for origin_path in existing_origins {
+        if seen_origins.contains(&origin_path) {
+            continue;
+        }
         if !Path::new(&origin_path).exists() {
-            let n = tx.execute("DELETE FROM native_memories WHERE id = ?1", params![id])?;
+            let n = tx.execute(
+                "DELETE FROM native_memories WHERE origin_path = ?1",
+                params![origin_path],
+            )?;
             stats.removed += n;
+            if file_fps.remove(&origin_path).is_some() {
+                fp_dirty = true;
+            }
         }
     }
 
     tx.commit()?;
+    if fp_dirty {
+        if let Ok(json) = serde_json::to_string(&file_fps) {
+            let _ = db.set_meta("native_mem_file_fp", &json);
+        }
+    }
     stats.by_agent = by_agent_map.into_iter().collect();
     Ok(stats)
+}
+
+struct NativeScanCtx<'a> {
+    file_fps: &'a mut HashMap<String, (i64, u64)>,
+    fp_dirty: &'a mut bool,
+    seen_origins: &'a mut HashSet<String>,
+    claude_origin_projects: &'a [(String, String, String)],
 }
 
 /// Query indexed native memories with optional scope, project, source agent, and dismissed filters.
@@ -379,6 +426,7 @@ fn sync_claude_native(
     roots: &NativeMemoryRoots,
     db: &MemoryDb,
     known_projects: &[(String, String)],
+    ctx: &mut NativeScanCtx<'_>,
     out: &mut Vec<ParsedNativeEntry>,
     stats: &mut NativeMemorySyncStats,
 ) {
@@ -408,7 +456,7 @@ fn sync_claude_native(
                     continue;
                 }
                 stats.scanned_files += 1;
-                let Some((raw, mtime)) = read_md_and_mtime(&path, stats) else {
+                let Some((raw, mtime)) = read_md_if_changed(&path, ctx, stats) else {
                     continue;
                 };
                 let (fm, content) = parse_yaml_frontmatter(&raw);
@@ -422,7 +470,12 @@ fn sync_claude_native(
                     .origin_session_id
                     .as_deref()
                     .and_then(|sid| session_project_by_id(db, sid))
-                    .or_else(|| session_project_by_origin_prefix(db, &encoded_dir))
+                    .or_else(|| {
+                        session_project_by_origin_prefix_cached(
+                            ctx.claude_origin_projects,
+                            &encoded_dir,
+                        )
+                    })
                     .unwrap_or_else(|| resolve_claude_encoded_dir(&encoded_name, known_projects));
 
                 let kind = map_frontmatter_kind(fm.mem_type.as_deref().unwrap_or(""));
@@ -449,6 +502,7 @@ fn sync_claude_native(
         "claude",
         "Claude",
         "preference",
+        ctx,
         out,
         stats,
     );
@@ -458,6 +512,7 @@ fn sync_zcode_native(
     roots: &NativeMemoryRoots,
     db: &MemoryDb,
     known_projects: &[(String, String)],
+    ctx: &mut NativeScanCtx<'_>,
     out: &mut Vec<ParsedNativeEntry>,
     stats: &mut NativeMemorySyncStats,
 ) {
@@ -492,7 +547,7 @@ fn sync_zcode_native(
                 continue;
             }
             stats.scanned_files += 1;
-            let Some((raw, mtime)) = read_md_and_mtime(&path, stats) else {
+            let Some((raw, mtime)) = read_md_if_changed(&path, ctx, stats) else {
                 continue;
             };
             let (fm, content) = parse_yaml_frontmatter(&raw);
@@ -552,6 +607,7 @@ fn sync_zcode_native(
 
 fn sync_codex_native(
     roots: &NativeMemoryRoots,
+    ctx: &mut NativeScanCtx<'_>,
     out: &mut Vec<ParsedNativeEntry>,
     stats: &mut NativeMemorySyncStats,
 ) {
@@ -567,7 +623,7 @@ fn sync_codex_native(
 
     if let Some(path) = summary_path {
         stats.scanned_files += 1;
-        if let Some((raw, mtime)) = read_md_and_mtime(&path, stats) {
+        if let Some((raw, mtime)) = read_md_if_changed(&path, ctx, stats) {
             let norm_path = normalize_origin_path(&path);
             for (h2_heading, h2_body) in split_md_headings(&raw, "## ") {
                 if h2_body.trim().is_empty() {
@@ -660,6 +716,7 @@ fn sync_codex_native(
         "codex",
         "Codex",
         "convention",
+        ctx,
         out,
         stats,
     );
@@ -668,6 +725,7 @@ fn sync_codex_native(
 fn sync_antigravity_native(
     roots: &NativeMemoryRoots,
     known_projects: &[(String, String)],
+    ctx: &mut NativeScanCtx<'_>,
     out: &mut Vec<ParsedNativeEntry>,
     stats: &mut NativeMemorySyncStats,
 ) {
@@ -676,6 +734,7 @@ fn sync_antigravity_native(
         "antigravity",
         "Antigravity",
         "preference",
+        ctx,
         out,
         stats,
     );
@@ -708,7 +767,7 @@ fn sync_antigravity_native(
             }
 
             stats.scanned_files += 1;
-            let Some((raw, mtime)) = read_md_and_mtime(path, stats) else {
+            let Some((raw, mtime)) = read_md_if_changed(path, ctx, stats) else {
                 continue;
             };
             let (fm, content) = parse_yaml_frontmatter(&raw);
@@ -768,6 +827,7 @@ fn sync_single_global_md(
     agent: &'static str,
     label: &str,
     default_kind: &'static str,
+    ctx: &mut NativeScanCtx<'_>,
     out: &mut Vec<ParsedNativeEntry>,
     stats: &mut NativeMemorySyncStats,
 ) {
@@ -775,7 +835,7 @@ fn sync_single_global_md(
         return;
     }
     stats.scanned_files += 1;
-    let Some((raw, mtime)) = read_md_and_mtime(path, stats) else {
+    let Some((raw, mtime)) = read_md_if_changed(path, ctx, stats) else {
         return;
     };
     let (_, content) = parse_yaml_frontmatter(&raw);
@@ -825,6 +885,7 @@ fn sync_single_global_md(
 
 fn sync_cursor_rules(
     rules_dir: &Path,
+    ctx: &mut NativeScanCtx<'_>,
     out: &mut Vec<ParsedNativeEntry>,
     stats: &mut NativeMemorySyncStats,
 ) {
@@ -849,7 +910,7 @@ fn sync_cursor_rules(
             continue;
         }
         stats.scanned_files += 1;
-        let Some((raw, mtime)) = read_md_and_mtime(path, stats) else {
+        let Some((raw, mtime)) = read_md_if_changed(path, ctx, stats) else {
             continue;
         };
         let (fm, content) = parse_yaml_frontmatter(&raw);
@@ -904,7 +965,11 @@ fn is_indexable_memory_md(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn read_md_and_mtime(path: &Path, stats: &mut NativeMemorySyncStats) -> Option<(String, i64)> {
+fn read_md_if_changed(
+    path: &Path,
+    ctx: &mut NativeScanCtx<'_>,
+    stats: &mut NativeMemorySyncStats,
+) -> Option<(String, i64)> {
     let meta = match fs::metadata(path) {
         Ok(m) => m,
         Err(e) => {
@@ -920,6 +985,12 @@ fn read_md_and_mtime(path: &Path, stats: &mut NativeMemorySyncStats) -> Option<(
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
+    let size = meta.len();
+    let norm = normalize_origin_path(path);
+    ctx.seen_origins.insert(norm.clone());
+    if ctx.file_fps.get(&norm) == Some(&(mtime, size)) {
+        return None;
+    }
     let raw = match fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -929,6 +1000,8 @@ fn read_md_and_mtime(path: &Path, stats: &mut NativeMemorySyncStats) -> Option<(
             return None;
         }
     };
+    ctx.file_fps.insert(norm, (mtime, size));
+    *ctx.fp_dirty = true;
     Some((strip_bom(&raw).to_string(), mtime))
 }
 
@@ -1220,22 +1293,42 @@ fn session_project_by_id(db: &MemoryDb, session_id: &str) -> Option<(String, Str
         .filter(|(p, _)| !p.trim().is_empty())
 }
 
-fn session_project_by_origin_prefix(db: &MemoryDb, encoded_dir: &Path) -> Option<(String, String)> {
-    let raw_prefix = encoded_dir.to_string_lossy();
-    let posix_prefix = format!("{}/%", raw_prefix.replace('\\', "/").trim_end_matches('/'));
-    let win_prefix = format!("{}\\%", raw_prefix.replace('/', "\\").trim_end_matches('\\'));
-    db.conn()
-        .query_row(
-            "SELECT project, project_path FROM sessions
-             WHERE (REPLACE(origin_path, '\\', '/') LIKE ?1 OR origin_path LIKE ?2)
-               AND TRIM(project) != ''
-             ORDER BY last_ts_epoch DESC LIMIT 1",
-            params![posix_prefix, win_prefix],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )
-        .optional()
-        .ok()
-        .flatten()
+fn load_claude_origin_projects(db: &MemoryDb) -> Vec<(String, String, String)> {
+    let Ok(mut stmt) = db.conn().prepare_cached(
+        "SELECT origin_path, project, project_path FROM sessions
+         WHERE source = 'claude' AND TRIM(origin_path) != '' AND TRIM(project) != ''
+         ORDER BY last_ts_epoch DESC",
+    ) else {
+        return Vec::new();
+    };
+    stmt.query_map([], |r| {
+        let origin: String = r.get(0)?;
+        Ok((
+            origin.replace('\\', "/"),
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })
+    .ok()
+    .map(|it| it.filter_map(|r| r.ok()).collect())
+    .unwrap_or_default()
+}
+
+fn session_project_by_origin_prefix_cached(
+    claude_origins: &[(String, String, String)],
+    encoded_dir: &Path,
+) -> Option<(String, String)> {
+    let norm_prefix = format!(
+        "{}/",
+        encoded_dir
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_end_matches('/')
+    );
+    claude_origins
+        .iter()
+        .find(|(origin, _, _)| origin.starts_with(&norm_prefix))
+        .map(|(_, proj, ppath)| (proj.clone(), ppath.clone()))
 }
 
 fn split_container_segments(mut s: String) -> String {

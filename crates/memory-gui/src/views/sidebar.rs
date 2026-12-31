@@ -25,7 +25,7 @@ use gpui_kit::*;
 use crate::app::MemoryRecallApp;
 use crate::state::{
     count_wired_agents, is_agent_wired, is_curated_project, is_hidden_project, is_pinned_project,
-    merge_projects_with_custom, remind_pending_for, short_hhmm, ActiveView, CacheDrillLevel,
+    remind_pending_for, short_hhmm, ActiveView, CacheDrillLevel,
     CacheScope, ProjectTab, SettingsAnchor, UpdateUiState,
 };
 use crate::theme::{
@@ -1513,8 +1513,8 @@ pub fn render_sidebar(
     let (connected_cnt, detected_cnt) = count_wired_agents(&app.snapshot.connect_agents);
     let is_conv_active = matches!(app.active_view, ActiveView::Conversations | ActiveView::Transfer);
 
-    // Merge discovered DB projects with custom_projects, keeping pinned first.
-    let all_merged = merge_projects_with_custom(&app.snapshot.projects, &app.snapshot.config);
+    // Reuse pre-merged projects cached on app refresh.
+    let all_merged = &app.cached_merged_projects;
     let curated_pool: Vec<&memory_core::ProjectSummary> = {
         let curated: Vec<_> = all_merged
             .iter()
@@ -1534,13 +1534,13 @@ pub fn render_sidebar(
         ActiveView::Overview => Some(render_overview_sources_section(app, cx)),
         ActiveView::Project => Some(render_cache_projects_section(
             app,
-            &all_merged,
+            all_merged,
             &curated_pool,
             cx,
         )),
         ActiveView::Conversations | ActiveView::Transfer => Some(render_conv_filters_section(
             app,
-            &all_merged,
+            all_merged,
             &curated_pool,
             cx,
         )),
@@ -1584,7 +1584,6 @@ pub fn render_sidebar(
                     },
                     cx.listener(|this, _, _, cx| {
                         this.set_view(ActiveView::Overview);
-                        this.reload_snapshot(cx);
                         cx.notify();
                     }),
                 ))
@@ -1606,7 +1605,7 @@ pub fn render_sidebar(
                     None,
                     cx.listener(|this, _, _, cx| {
                         this.set_view(ActiveView::Project);
-                        this.reload_snapshot(cx);
+                        cx.notify();
                     }),
                 ))
                 .child(nav_row(
@@ -1643,11 +1642,16 @@ pub fn render_sidebar(
                         quiet_count(all_conv_cnt.to_string(), false)
                     }),
                     cx.listener(|this, _, _, cx| {
+                        let had_filter = this.conv_starred_only
+                            || this.conv_source_filter.is_some()
+                            || this.conv_project_filter.is_some();
                         this.conv_starred_only = false;
                         this.conv_source_filter = None;
                         this.conv_project_filter = None;
                         this.set_view(ActiveView::Conversations);
-                        this.refresh_sessions_async(cx);
+                        if had_filter {
+                            this.refresh_sessions_async(cx);
+                        }
                         cx.notify();
                     }),
                 )),
@@ -1726,7 +1730,7 @@ pub fn render_sidebar(
                     None,
                     cx.listener(|this, _, _, cx| {
                         this.set_view(ActiveView::Settings);
-                        this.reload_snapshot(cx);
+                        cx.notify();
                     }),
                 )),
         )

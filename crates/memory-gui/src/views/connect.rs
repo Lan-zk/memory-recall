@@ -17,10 +17,9 @@ use gpui_kit::component::{h_flex, v_flex, Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use memory_core::{build_connect_guide, now_iso_and_epoch, AgentConnectStatus, ConnectScope};
+use memory_core::{now_iso_and_epoch, AgentConnectStatus, ConnectScope};
 
 use crate::app::MemoryRecallApp;
-use crate::paths::{resolve_bundled_skill_path, resolve_connect_mrecall};
 use crate::state::{
     agent_has_broken_wiring, build_batch_connect_plan_filtered, clamp_horizontal_scroll,
     count_wired_agents, find_agent_telemetry, format_relative_age, is_agent_wired,
@@ -1376,10 +1375,7 @@ fn render_connect_guide_card(
     cx: &mut Context<MemoryRecallApp>,
 ) -> AnyElement {
     let p = pal();
-    let bin = resolve_connect_mrecall(&app.home, app.is_demo_mode);
-    let skill_src = resolve_bundled_skill_path();
-    let Ok(guide) = build_connect_guide(&app.home_paths, &ag.agent, &bin, skill_src.as_deref())
-    else {
+    let Some(guide) = app.cached_connect_guide(&ag.agent) else {
         return div().into_any_element();
     };
 

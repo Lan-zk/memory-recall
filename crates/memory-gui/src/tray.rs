@@ -24,6 +24,7 @@ use crate::app::MemoryRecallApp;
 use crate::demo::fake_home_if_seeded;
 use crate::state::{
     count_wired_agents, format_relative_age, hit_rate_pct, overall_cache_readiness, ActiveView,
+    Snapshot,
 };
 use crate::theme::{
     action_btn, agent_chip, agent_short_name, apply_mica_quiet_theme, brand_mark, pal,
@@ -63,38 +64,12 @@ pub struct TrayStateSnapshot {
     pub recent_sessions: Vec<TraySessionSummary>,
 }
 
-pub fn load_tray_snapshot(home: &MemoryHome) -> TrayStateSnapshot {
-    let fake_home = fake_home_if_seeded(home);
-    let home_paths = match fake_home {
-        Some(ref fh) => HomePaths::from_root(fh.clone()),
-        None => HomePaths::default_local(),
-    };
-    let agents = detect_agents(&home_paths);
-    let (wired_cnt, detected_cnt) = count_wired_agents(&agents);
-
-    let Ok(db) = MemoryDb::open_home(home) else {
-        return TrayStateSnapshot {
-            ready_label: t!("tray.waiting_db").into_owned(),
-            wired_cnt,
-            detected_cnt,
-            latest_event_line: t!("tray.open_db_failed").into_owned(),
-            ..Default::default()
-        };
-    };
-
-    let telemetry = db.cache_telemetry_summary(None, 6).unwrap_or_default();
-    let active_l0 = memory_core::list_memories(&db, None, None, Some("l0"), Some("active"))
-        .unwrap_or_default()
-        .len();
-    let active_l1 = memory_core::list_memories(&db, None, None, Some("l1"), Some("active"))
-        .unwrap_or_default()
-        .len();
-    let (ready_label, has_connected, has_populated) =
-        overall_cache_readiness(&agents, active_l0, active_l1);
-    let hit_rate = hit_rate_pct(telemetry.total_hits_7d, telemetry.total_calls_7d);
-    let (_, now_epoch) = now_iso_and_epoch();
-
-    let latest_event_line = if let Some(ev) = telemetry.recent_events.first() {
+fn format_tray_latest_event_line(
+    telemetry: &memory_core::CacheTelemetrySummary,
+    hit_rate: Option<u32>,
+    now_epoch: i64,
+) -> String {
+    if let Some(ev) = telemetry.recent_events.first() {
         let arrow = if ev.operation == "write" || ev.operation == "sync" {
             "→"
         } else {
@@ -128,7 +103,117 @@ pub fn load_tray_snapshot(home: &MemoryHome) -> TrayStateSnapshot {
         .into_owned()
     } else {
         t!("tray.waiting_first_read").into_owned()
+    }
+}
+
+fn summarize_tray_session(s: &memory_core::SessionRecord, now_epoch: i64) -> TraySessionSummary {
+    TraySessionSummary {
+        id: s.session_id.clone(),
+        title: if s.title.trim().is_empty() {
+            t!("tray.untitled_session").into_owned()
+        } else {
+            s.title.clone()
+        },
+        agent: s.source.clone(),
+        project: if s.project.trim().is_empty() {
+            t!("common.global").into_owned()
+        } else {
+            s.project.clone()
+        },
+        time_label: format_relative_age(s.last_ts_epoch, now_epoch),
+        handoff_state: s.handoff_state.clone(),
+    }
+}
+
+pub fn build_tray_snapshot_from_app(snap: &Snapshot, is_syncing: bool) -> TrayStateSnapshot {
+    let (wired_cnt, detected_cnt) = count_wired_agents(&snap.connect_agents);
+    let mut active_l0 = 0usize;
+    let mut active_l1 = 0usize;
+    for m in &snap.all_memories {
+        if m.status == "active" {
+            match m.tier.as_str() {
+                "l0" => active_l0 += 1,
+                "l1" => active_l1 += 1,
+                _ => {}
+            }
+        }
+    }
+    let (ready_label, has_connected, has_populated) =
+        overall_cache_readiness(&snap.connect_agents, active_l0, active_l1);
+    let hit_rate = hit_rate_pct(
+        snap.cache_telemetry.total_hits_7d,
+        snap.cache_telemetry.total_calls_7d,
+    );
+    let (_, now_epoch) = now_iso_and_epoch();
+    let latest_event_line = format_tray_latest_event_line(&snap.cache_telemetry, hit_rate, now_epoch);
+    let recent_sessions = snap
+        .sessions
+        .iter()
+        .filter(|s| !s.is_subagent)
+        .take(5)
+        .map(|s| summarize_tray_session(s, now_epoch))
+        .collect();
+
+    TrayStateSnapshot {
+        ready_label,
+        ready_ok: has_connected && has_populated,
+        hits_7d: snap.cache_telemetry.total_hits_7d,
+        hit_rate_pct: hit_rate,
+        wired_cnt,
+        detected_cnt,
+        latest_event_line,
+        is_syncing,
+        recent_sessions,
+    }
+}
+
+pub fn push_tray_snapshot(snap: TrayStateSnapshot, cx: &mut App) {
+    let cap_entity = if let Some(ctrl) = cx.try_global::<TrayAppController>() {
+        ctrl.apply_snapshot_to_os_tray(snap.clone());
+        ctrl.capsule_window.borrow().as_ref().map(|(_, e)| e.clone())
+    } else {
+        return;
     };
+    if let Some(ent) = cap_entity {
+        let _ = ent.update(cx, |view, cx| {
+            view.snap = snap;
+            cx.notify();
+        });
+    }
+}
+
+pub fn load_tray_snapshot(home: &MemoryHome) -> TrayStateSnapshot {
+    let fake_home = fake_home_if_seeded(home);
+    let home_paths = match fake_home {
+        Some(ref fh) => HomePaths::from_root(fh.clone()),
+        None => HomePaths::default_local(),
+    };
+    let agents = detect_agents(&home_paths);
+    let (wired_cnt, detected_cnt) = count_wired_agents(&agents);
+
+    let Ok(db) = MemoryDb::open_home(home) else {
+        return TrayStateSnapshot {
+            ready_label: t!("tray.waiting_db").into_owned(),
+            wired_cnt,
+            detected_cnt,
+            latest_event_line: t!("tray.open_db_failed").into_owned(),
+            ..Default::default()
+        };
+    };
+
+    let telemetry = db.cache_telemetry_summary(None, 6).unwrap_or_default();
+    let active_l0 = memory_core::list_memories(&db, None, None, Some("l0"), Some("active"))
+        .unwrap_or_default()
+        .len();
+    let active_l1 = memory_core::list_memories(&db, None, None, Some("l1"), Some("active"))
+        .unwrap_or_default()
+        .len();
+    let (ready_label, has_connected, has_populated) =
+        overall_cache_readiness(&agents, active_l0, active_l1);
+    let hit_rate = hit_rate_pct(telemetry.total_hits_7d, telemetry.total_calls_7d);
+    let (_, now_epoch) = now_iso_and_epoch();
+
+    let latest_event_line = format_tray_latest_event_line(&telemetry, hit_rate, now_epoch);
 
     let sessions = db
         .list_sessions(&SessionFilter {
@@ -139,22 +224,7 @@ pub fn load_tray_snapshot(home: &MemoryHome) -> TrayStateSnapshot {
         })
         .unwrap_or_default()
         .into_iter()
-        .map(|s| TraySessionSummary {
-            id: s.session_id,
-            title: if s.title.trim().is_empty() {
-                t!("tray.untitled_session").into_owned()
-            } else {
-                s.title
-            },
-            agent: s.source,
-            project: if s.project.trim().is_empty() {
-                t!("common.global").into_owned()
-            } else {
-                s.project
-            },
-            time_label: format_relative_age(s.last_ts_epoch, now_epoch),
-            handoff_state: s.handoff_state,
-        })
+        .map(|s| summarize_tray_session(&s, now_epoch))
         .collect();
 
     TrayStateSnapshot {
@@ -266,7 +336,9 @@ impl TrayAppController {
         theme_override: Option<ThemePreference>,
         dev_routing_guard: Arc<Mutex<Option<DevAgentRoutingGuard>>>,
     ) -> Self {
-        let initial_snap = load_tray_snapshot(&home);
+        // Populated immediately by MemoryRecallApp::new via push_tray_snapshot so frame 1 avoids
+        // a redundant synchronous DB open + agent scan.
+        let initial_snap = TrayStateSnapshot::default();
         Self {
             home,
             is_demo_mode,
@@ -429,33 +501,6 @@ fn load_native_tray_icon() -> Option<(tray_icon::Icon, bool)> {
             .ok()
             .map(|ic| (ic, false))
     }
-}
-
-pub fn sync_tray_from_snapshot(cx: &mut App) {
-    let Some(home) = cx.try_global::<TrayAppController>().map(|c| c.home.clone()) else {
-        return;
-    };
-    let cap_entity = cx
-        .try_global::<TrayAppController>()
-        .and_then(|c| c.capsule_window.borrow().as_ref().map(|(_, e)| e.clone()));
-    cx.spawn(async move |cx: &mut AsyncApp| {
-        let snap = cx
-            .background_executor()
-            .spawn(async move { load_tray_snapshot(&home) })
-            .await;
-        let _ = cx.update(|cx| {
-            if let Some(ctrl) = cx.try_global::<TrayAppController>() {
-                ctrl.apply_snapshot_to_os_tray(snap.clone());
-            }
-            if let Some(ent) = cap_entity {
-                let _ = ent.update(cx, |view, cx| {
-                    view.snap = snap;
-                    cx.notify();
-                });
-            }
-        });
-    })
-    .detach();
 }
 
 pub fn trigger_tray_sync(cx: &mut App) {
@@ -781,9 +826,10 @@ pub fn start_tray_event_loop(cx: &mut App) {
 
     cx.spawn(async move |cx: &mut AsyncApp| {
         let mut ticks: u32 = 0;
+        let mut last_watermark: Option<(i64, i64)> = None;
         loop {
             cx.background_executor()
-                .timer(Duration::from_millis(80))
+                .timer(Duration::from_millis(150))
                 .await;
             ticks = ticks.wrapping_add(1);
 
@@ -804,8 +850,11 @@ pub fn start_tray_event_loop(cx: &mut App) {
                 menu_ids.push(ev.id);
             }
 
-            let do_bg_refresh = ticks % 38 == 0;
-            if left_clicked || !menu_ids.is_empty() || do_bg_refresh {
+            // Only poll DB watermarks (~30s) when the main window is closed; while open,
+            // MemoryRecallApp pushes tray updates directly from apply_snapshot.
+            let check_closed_bg = ticks % 200 == 0;
+            if left_clicked || !menu_ids.is_empty() || check_closed_bg {
+                let mut closed_home: Option<MemoryHome> = None;
                 let _ = cx.update(|cx| {
                     if left_clicked {
                         toggle_tray_capsule(cx);
@@ -817,6 +866,9 @@ pub fn start_tray_event_loop(cx: &mut App) {
                     let mut action_session: Option<String> = None;
 
                     if let Some(ctrl) = cx.try_global::<TrayAppController>() {
+                        if check_closed_bg && ctrl.main_window.borrow().is_none() {
+                            closed_home = Some(ctrl.home.clone());
+                        }
                         if let Some(ref os) = *ctrl.os_tray.borrow() {
                             for id in menu_ids {
                                 if id == os.id_open_capsule {
@@ -850,12 +902,33 @@ pub fn start_tray_event_loop(cx: &mut App) {
                     }
                     if action_quit {
                         cx.quit();
-                        return;
-                    }
-                    if do_bg_refresh {
-                        sync_tray_from_snapshot(cx);
                     }
                 });
+
+                if let Some(home) = closed_home {
+                    let prev_wm = last_watermark;
+                    let next = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let wm = MemoryDb::open(home.db_path()).ok().map(|db| {
+                                (
+                                    db.latest_cache_event_id().unwrap_or(0),
+                                    db.latest_event_id().unwrap_or(0),
+                                )
+                            })?;
+                            if Some(wm) == prev_wm {
+                                return Some((wm, None));
+                            }
+                            Some((wm, Some(load_tray_snapshot(&home))))
+                        })
+                        .await;
+                    if let Some((wm, maybe_snap)) = next {
+                        last_watermark = Some(wm);
+                        if let Some(snap) = maybe_snap {
+                            let _ = cx.update(|cx| push_tray_snapshot(snap, cx));
+                        }
+                    }
+                }
             }
         }
     })

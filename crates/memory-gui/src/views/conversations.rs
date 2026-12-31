@@ -250,16 +250,18 @@ fn render_markdown_body(
     cx: &mut Context<MemoryRecallApp>,
 ) -> AnyElement {
     let dark = is_dark_mode();
-    let content_owned = content.to_string();
     let cache = window.use_keyed_state(
         SharedString::from(format!("conv-md-body-{ev_id}")),
         cx,
-        |_, cx| BubbleMdCache {
-            state: cx.new(|cx| TextViewState::markdown(&content_owned, cx)),
-            last_text: content_owned.clone(),
-            last_query: String::new(),
-            last_rendered_len: 0,
-            last_dark: dark,
+        |_, cx| {
+            let content_owned = content.to_string();
+            BubbleMdCache {
+                state: cx.new(|cx| TextViewState::markdown(&content_owned, cx)),
+                last_text: content_owned,
+                last_query: String::new(),
+                last_rendered_len: 0,
+                last_dark: dark,
+            }
         },
     );
     let state = cache.read(cx).state.clone();
@@ -538,7 +540,6 @@ fn remember_action_pill(
     ev_id: i64,
     linked_mem: Option<&MemoryRecord>,
     sess: &SessionRecord,
-    quote: String,
     is_user_bubble: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> AnyElement {
@@ -597,12 +598,19 @@ fn remember_action_pill(
             hover_fg,
             hover_bg,
             cx.listener(move |this, _, window, cx| {
+                let quote = this
+                    .snapshot
+                    .active_detail
+                    .as_ref()
+                    .and_then(|d| d.events.iter().find(|e| e.id == ev_id))
+                    .map(|e| e.content.clone())
+                    .unwrap_or_default();
                 this.open_remember_dialog(
                     sid.clone(),
                     ev_id,
                     agent.clone(),
                     proj.clone(),
-                    quote.clone(),
+                    quote,
                     window,
                     cx,
                 );
@@ -666,7 +674,7 @@ fn render_user_bubble(
         time = short_hhmm(&ev.ts)
     )
     .into_owned();
-    let copy_text = ev.content.clone();
+    let ev_id = ev.id;
 
     let mut bubble = v_flex()
         .id(SharedString::from(format!("msg-card-{}", ev.id)))
@@ -737,7 +745,14 @@ fn render_user_bubble(
                             pal().indigo_active,
                             copy_hover_bg,
                             cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                                let copy_text = this
+                                    .snapshot
+                                    .active_detail
+                                    .as_ref()
+                                    .and_then(|d| d.events.iter().find(|e| e.id == ev_id))
+                                    .map(|e| e.content.clone())
+                                    .unwrap_or_default();
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_text));
                                 this.show_toast_tone(
                                     t!("conversations.copied_msg"),
                                     ToastTone::Ok,
@@ -749,7 +764,6 @@ fn render_user_bubble(
                             ev.id,
                             linked_mem,
                             sess,
-                            ev.content.clone(),
                             true,
                             cx,
                         )),
@@ -802,7 +816,6 @@ fn render_agent_bubble(
         (pal().bg_card, pal().border_soft)
     };
     let group_name = SharedString::from(format!("msg-agent-grp-{}", ev.id));
-    let copy_text = ev.content.clone();
     let ev_id = ev.id;
 
     let mut left_meta = h_flex()
@@ -844,7 +857,14 @@ fn render_agent_bubble(
             pal().ink,
             rgb(pal().bg_hover).into(),
             cx.listener(move |this, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                let copy_text = this
+                    .snapshot
+                    .active_detail
+                    .as_ref()
+                    .and_then(|d| d.events.iter().find(|e| e.id == ev_id))
+                    .map(|e| e.content.clone())
+                    .unwrap_or_default();
+                cx.write_to_clipboard(ClipboardItem::new_string(copy_text));
                 this.show_toast_tone(t!("conversations.copied_msg"), ToastTone::Ok, cx);
             }),
         ))
@@ -866,7 +886,6 @@ fn render_agent_bubble(
             ev.id,
             linked_mem,
             sess,
-            ev.content.clone(),
             false,
             cx,
         ));
@@ -1152,14 +1171,7 @@ fn render_session_list_col(
         || app.conv_project_filter.is_some()
         || !app.conv_search_query.trim().is_empty();
 
-    let mut session_l1_counts: HashMap<&str, usize> = HashMap::new();
-    for m in &app.snapshot.all_memories {
-        if m.status == "active" {
-            if let Some(ref sid) = m.source_session_id {
-                *session_l1_counts.entry(sid.as_str()).or_insert(0) += 1;
-            }
-        }
-    }
+    let session_l1_counts = &app.cached_session_l1_counts;
     let today = chrono::Local::now().date_naive();
 
     let mut list_body = v_flex()
@@ -1876,32 +1888,39 @@ fn render_reader_col(
         .count();
     let hidden_noise_cnt = hidden_tool_cnt + hidden_synth_cnt;
 
-    // Total search hits across eligible events for the current reader filters.
-    let total_search_hits: usize = if in_q.is_empty() {
-        0
-    } else {
-        detail
-            .events
-            .iter()
-            .filter_map(|ev| {
+    // Single pass for search hits + display text across eligible events.
+    let (total_search_hits, search_hits_map): (usize, HashMap<i64, Option<String>>) =
+        if in_q.is_empty() {
+            (0, HashMap::new())
+        } else {
+            let mut hits_total = 0usize;
+            let mut hits_map = HashMap::new();
+            for ev in &detail.events {
                 let is_tool = is_tool_or_empty_event(ev);
                 let is_synth = !is_tool && event_is_synthetic(ev);
                 if app.conv_only_remembered && !linked_map.contains_key(&ev.id) {
-                    return None;
+                    continue;
                 }
                 if (is_tool || is_synth) && !app.show_tool_calls && !app.conv_only_remembered {
-                    return None;
+                    continue;
                 }
-                let txt = if is_tool {
-                    event_tool_display_text(ev)?
+                let (tool_txt, txt_ref) = if is_tool {
+                    let Some(txt) = event_tool_display_text(ev) else {
+                        continue;
+                    };
+                    (Some(txt), None)
                 } else {
-                    ev.content.clone()
+                    (None, Some(ev.content.as_str()))
                 };
-                let hits = analyze_message_text(&txt, in_q_raw).hit_count;
-                (hits > 0).then_some(hits)
-            })
-            .sum()
-    };
+                let target = tool_txt.as_deref().or(txt_ref).unwrap_or("");
+                let hits = analyze_message_text(target, in_q_raw).hit_count;
+                if hits > 0 {
+                    hits_total += hits;
+                    hits_map.insert(ev.id, tool_txt);
+                }
+            }
+            (hits_total, hits_map)
+        };
 
     let mut meta_row = h_flex()
         .w_full()
@@ -2373,7 +2392,12 @@ fn render_reader_col(
             if (is_tool || is_synth) && !app.show_tool_calls && !app.conv_only_remembered {
                 continue;
             }
-            let display_text = if is_tool {
+            let display_text = if !in_q.is_empty() {
+                let Some(tool_txt) = search_hits_map.get(&ev.id) else {
+                    continue;
+                };
+                tool_txt.clone().unwrap_or_else(|| ev.content.clone())
+            } else if is_tool {
                 let Some(txt) = event_tool_display_text(ev) else {
                     continue;
                 };
@@ -2381,9 +2405,6 @@ fn render_reader_col(
             } else {
                 ev.content.clone()
             };
-            if !in_q.is_empty() && analyze_message_text(&display_text, in_q_raw).hit_count == 0 {
-                continue;
-            }
 
             emit_date(&mut feed, &ev.ts);
             visible_count += 1;

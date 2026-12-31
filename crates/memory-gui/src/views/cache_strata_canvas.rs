@@ -13,6 +13,7 @@
 //! (`+4px`, `0.44` opacity) via a `220ms` `ease_out_expo` transition.
 
 use std::f32::consts::{FRAC_PI_2, PI};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::{h_flex, v_flex};
@@ -60,18 +61,23 @@ pub fn render_cache_strata_canvas(
     };
     let dark = is_dark_mode();
     let hovered = data.hovered;
-    let paint_data = data.clone();
-    let animate_live = !app.is_demo_mode && data.hover_gen > 0;
+    let hover_gen = data.hover_gen;
+    let l0_caption = data.l0_caption.clone();
+    let l1_total = data.l1_total;
+    let l2_sessions = data.l2_sessions;
+    let l2_events = data.l2_events;
+    let paint_data = Arc::new(data);
+    let animate_live = !app.is_demo_mode && hover_gen > 0;
 
     let canvas_layer: AnyElement = if animate_live {
         div()
             .absolute()
             .inset_0()
             .with_animation(
-                SharedString::from(format!("strata-hov-{}", data.hover_gen)),
+                SharedString::from(format!("strata-hov-{hover_gen}")),
                 Animation::new(Duration::from_millis(220)).with_easing(ease_out_expo),
                 move |el, delta| {
-                    let d = paint_data.clone();
+                    let d = Arc::clone(&paint_data);
                     el.child(
                         canvas(
                             |bounds, _, _| bounds,
@@ -97,16 +103,15 @@ pub fn render_cache_strata_canvas(
         .into_any_element()
     };
 
-    let l0_caption = data.l0_caption.clone();
     let l1_caption = t!(
         "strata.l1_caption",
-        count = format_compact_count(data.l1_total as i64)
+        count = format_compact_count(l1_total as i64)
     )
     .into_owned();
     let l2_caption = t!(
         "strata.l2_caption",
-        sessions = data.l2_sessions,
-        events = format_compact_count(data.l2_events)
+        sessions = l2_sessions,
+        events = format_compact_count(l2_events)
     )
     .into_owned();
 

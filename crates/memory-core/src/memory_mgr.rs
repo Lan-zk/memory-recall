@@ -3,7 +3,10 @@ use std::path::Path;
 
 use rusqlite::{params, OptionalExtension};
 
-use crate::anchors::{evaluate_anchors, find_git_worktree_root, ground_anchors, text_has_anchor_hints};
+use crate::anchors::{
+    evaluate_anchors_cached, find_git_worktree_root, text_has_anchor_hints, AnchorEvalCache,
+    AnchorGroundingContext,
+};
 use crate::db::MemoryDb;
 use crate::error::{MemoryError, Result};
 use crate::models::{
@@ -356,13 +359,32 @@ pub fn update_memory_anchors(
 }
 
 /// Lazily ground anchors for active L1 project cards that currently have empty `anchors_json`
-/// and contain plausible file/backtick hints.
+/// and contain plausible file/backtick hints. Uses a `db_meta` fingerprint so unchanged
+/// projects skip walking the repository entirely on subsequent `SessionStart` calls.
 pub fn backfill_project_anchors(
     db: &MemoryDb,
     project: &str,
     repo_root: &Path,
 ) -> Result<usize> {
+    let (unanchored_count, max_updated): (i64, String) = db.conn().query_row(
+        "SELECT COUNT(*), COALESCE(MAX(updated_at), '')
+         FROM memories
+         WHERE scope = 'project' AND project = ?1 AND tier = 'l1' AND status = 'active'
+           AND (anchors_json = '[]' OR anchors_json = '')",
+        params![project],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if unanchored_count == 0 {
+        return Ok(0);
+    }
+    let meta_key = format!("anchor_backfill:{project}");
+    let fingerprint = format!("{}:{unanchored_count}:{max_updated}", repo_root.display());
+    if db.get_meta(&meta_key)?.as_deref() == Some(fingerprint.as_str()) {
+        return Ok(0);
+    }
+
     let cards = list_memories(db, Some("project"), Some(project), Some("l1"), Some("active"))?;
+    let mut ctx = AnchorGroundingContext::new(repo_root);
     let mut updated = 0usize;
     for card in cards {
         if !card.anchors.is_empty() {
@@ -372,12 +394,18 @@ pub fn backfill_project_anchors(
         if !text_has_anchor_hints(&text) {
             continue;
         }
-        let grounded = ground_anchors(repo_root, &[], &text);
+        let grounded = ctx.ground(&[], &text);
         if !grounded.is_empty() {
             update_memory_anchors(db, &card.id, &grounded)?;
             updated += 1;
         }
     }
+    let new_fp = format!(
+        "{}:{}:{max_updated}",
+        repo_root.display(),
+        (unanchored_count - updated as i64).max(0)
+    );
+    let _ = db.set_meta(&meta_key, &new_fp);
     Ok(updated)
 }
 
@@ -611,9 +639,11 @@ pub fn get_project_context_for_cwd(
     let mut cold_cards_count = 0usize;
     let mut budget_truncated_cards = 0usize;
     let mut cold_card_titles = Vec::new();
+    let mut eval_cache = AnchorEvalCache::default();
     for card in all_l1 {
         if repo_root.is_some()
-            && evaluate_anchors(repo_root.as_deref(), &card.anchors) == AnchorVerdict::Suppressed
+            && evaluate_anchors_cached(repo_root.as_deref(), &card.anchors, &mut eval_cache)
+                == AnchorVerdict::Suppressed
         {
             continue;
         }

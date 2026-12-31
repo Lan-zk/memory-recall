@@ -1,26 +1,36 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use regex::Regex;
 use serde_json::Value;
 use walkdir::WalkDir;
 
 use crate::adapters::{
-    apply_batch_stats, extract_content_and_tools, file_mtime_and_size, finalize_project, make_uid,
-    save_file_watermark, should_skip_file,
+    extract_content_and_tools, file_mtime_and_size, finalize_project_cached,
+    flush_events_and_watermarks, make_uid, make_watermark,
 };
 use crate::db::MemoryDb;
 use crate::error::Result;
-use crate::models::{AdapterSyncStats, NewEvent};
+use crate::models::{AdapterSyncStats, NewEvent, WatermarkRecord};
 use crate::text::{normalize_timestamp, truncate_chars};
 
 /// Strip leading `<system-reminder>...</system-reminder>` blocks and unwrap
 /// `<user_query>...</user_query>` or `<query>...</query>` wrappers when deriving a clean title.
 pub fn clean_workbuddy_title(raw: &str) -> String {
-    let reminder_re = Regex::new(r"(?is)^\s*<system-reminder(?:\s[^>]*)?>.*?</system-reminder\s*>").unwrap();
-    let query_open_re = Regex::new(r"(?is)^<(?:user_query|query)(?:\s+[^>]*)?>").unwrap();
-    let query_close_re = Regex::new(r"(?is)</(?:user_query|query)\s*>").unwrap();
+    static REMINDER_RE: OnceLock<Regex> = OnceLock::new();
+    static QUERY_OPEN_RE: OnceLock<Regex> = OnceLock::new();
+    static QUERY_CLOSE_RE: OnceLock<Regex> = OnceLock::new();
+
+    let reminder_re = REMINDER_RE.get_or_init(|| {
+        Regex::new(r"(?is)^\s*<system-reminder(?:\s[^>]*)?>.*?</system-reminder\s*>").unwrap()
+    });
+    let query_open_re =
+        QUERY_OPEN_RE.get_or_init(|| Regex::new(r"(?is)^<(?:user_query|query)(?:\s+[^>]*)?>").unwrap());
+    let query_close_re =
+        QUERY_CLOSE_RE.get_or_init(|| Regex::new(r"(?is)</(?:user_query|query)\s*>").unwrap());
 
     let mut text = raw.trim().to_string();
     loop {
@@ -57,6 +67,10 @@ pub fn sync_workbuddy(db: &MemoryDb, projects_dir: &Path) -> Result<AdapterSyncS
         return Ok(stats);
     }
 
+    let watermarks = db.list_watermarks_for_source("workbuddy").unwrap_or_default();
+    let mut pending_events: Vec<NewEvent> = Vec::new();
+    let mut pending_wms: Vec<WatermarkRecord> = Vec::new();
+
     for entry in WalkDir::new(projects_dir)
         .max_depth(4)
         .follow_links(false)
@@ -76,17 +90,23 @@ pub fn sync_workbuddy(db: &MemoryDb, projects_dir: &Path) -> Result<AdapterSyncS
             continue;
         };
         let source_key = format!("workbuddy:{}", path.display());
-        if should_skip_file(db, &source_key, mtime, size).is_some() {
+        if matches!(watermarks.get(&source_key), Some(wm) if wm.mtime == mtime && wm.size == size) {
             stats.files_skipped += 1;
             continue;
         }
 
         match parse_workbuddy_file(path, "workbuddy") {
             Ok(events) => {
-                if !events.is_empty() {
-                    apply_batch_stats(db, &events, &mut stats)?;
-                }
-                save_file_watermark(db, &source_key, "workbuddy", path, mtime, size, size, 0)?;
+                pending_events.extend(events);
+                pending_wms.push(make_watermark(
+                    source_key,
+                    "workbuddy",
+                    path,
+                    mtime,
+                    size,
+                    size,
+                    0,
+                ));
             }
             Err(e) => {
                 stats.warnings.push(format!("{}: {e}", path.display()));
@@ -94,6 +114,7 @@ pub fn sync_workbuddy(db: &MemoryDb, projects_dir: &Path) -> Result<AdapterSyncS
         }
     }
 
+    flush_events_and_watermarks(db, &mut pending_events, &mut pending_wms, &mut stats)?;
     Ok(stats)
 }
 
@@ -112,6 +133,7 @@ pub(crate) fn parse_workbuddy_file(path: &Path, source: &str) -> Result<Vec<NewE
     let mut custom_title = String::new();
     let mut first_user = String::new();
     let mut events = Vec::new();
+    let mut project_cache: HashMap<String, (String, String)> = HashMap::new();
 
     for (idx, line) in reader.lines().enumerate() {
         let Ok(line) = line else { continue };
@@ -193,7 +215,7 @@ pub(crate) fn parse_workbuddy_file(path: &Path, source: &str) -> Result<Vec<NewE
                 first_user = cleaned;
             }
         }
-        let (project, project_path) = finalize_project(&cwd, source);
+        let (project, project_path) = finalize_project_cached(&mut project_cache, &cwd, source);
         let ts_raw = obj
             .get("timestamp")
             .or_else(|| obj.get("ts"))

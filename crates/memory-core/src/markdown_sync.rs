@@ -7,14 +7,15 @@ use crate::db::MemoryDb;
 use crate::error::Result;
 use crate::memory_mgr::{get_project_context, list_memories};
 use crate::models::MarkdownSyncReport;
-use crate::redact::redact_secrets;
+use crate::redact::redact_secrets_cow;
 use crate::text::{fnv1a_64, slugify};
 
 const L0_GUARDRAIL_CALLOUT: &str =
     "> 以下记忆为历史工作参考，可能随代码演进过期；如与当前仓库代码或 git 状态冲突，请以当前代码为准。";
 
 /// Sync project context into `<repo_dir>/.ai-memory/{L0.md, HANDOFF.md, L1-index.md, cards/*.md}`.
-/// Redacts secrets before writing and backs up any overwritten files into `backups_dir`.
+/// Redacts secrets before writing, skips redundant backups/rewrites when content is byte-identical,
+/// and backs up any overwritten or pruned files into `backups_dir`.
 pub fn sync_project_markdown(
     db: &MemoryDb,
     project: &str,
@@ -26,17 +27,20 @@ pub fn sync_project_markdown(
     fs::create_dir_all(&cards_dir)?;
 
     let ctx = get_project_context(db, project, 100_000)?;
-    let all_active_l1 =
-        list_memories(db, Some("project"), Some(project), Some("l1"), Some("active"))?;
+    let all_active_l1 = if ctx.truncated_cards == 0 && ctx.cold_cards_count == 0 {
+        ctx.l1_cards.clone()
+    } else {
+        list_memories(db, Some("project"), Some(project), Some("l1"), Some("active"))?
+    };
 
     let mut files_written = Vec::new();
     let mut backups_created = Vec::new();
 
     let mut write_file_with_backup = |path: &Path, content: &str, label: &str| -> Result<()> {
+        let clean = redact_secrets_cow(content);
         if let Some(bak) = backup_file(path, backups_dir, label)? {
             backups_created.push(bak.to_string_lossy().into_owned());
         }
-        let clean = redact_secrets(content);
         atomic_write(path, clean.as_bytes())?;
         files_written.push(path.to_string_lossy().into_owned());
         Ok(())
@@ -69,6 +73,7 @@ pub fn sync_project_markdown(
     }
 
     // L1-index.md + cards/*.md
+    let mut active_file_names: HashSet<String> = HashSet::with_capacity(all_active_l1.len());
     let mut index_md = format!("# {project} — Knowledge Cards Index (L1)\n\n");
     if all_active_l1.is_empty() {
         index_md.push_str("_No active knowledge cards yet._\n");
@@ -77,6 +82,7 @@ pub fn sync_project_markdown(
             let slug = slugify(&card.title);
             let short_id = card_short_id(&card.id);
             let file_name = format!("{slug}-{short_id}.md");
+            active_file_names.insert(file_name.clone());
             index_md.push_str(&format!(
                 "- [{}](cards/{}) — `{}` ({})\n",
                 card.title, file_name, card.kind, card.summary
@@ -125,6 +131,13 @@ pub fn sync_project_markdown(
             .map(|s| s.eq_ignore_ascii_case("md"))
             .unwrap_or(false);
         if !is_md {
+            continue;
+        }
+        if path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| active_file_names.contains(n))
+        {
             continue;
         }
         let Ok(content) = fs::read_to_string(&path) else {

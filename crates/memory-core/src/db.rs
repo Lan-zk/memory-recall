@@ -1,5 +1,8 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use regex::Regex;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -27,6 +30,8 @@ use crate::tokenizer::{build_fts_query, tokenize_for_fts};
 /// (especially Windows `ReadDirectoryChangesW` where SQLite WAL mmap writes can lag) wake immediately.
 pub const LIVE_SIGNAL_FILE_NAME: &str = ".live-signal";
 
+const SCHEMA_VERSION: i64 = 1;
+
 pub struct MemoryDb {
     conn: Connection,
     path: Option<PathBuf>,
@@ -50,8 +55,43 @@ impl MemoryDb {
     pub fn open_home(home: &MemoryHome) -> Result<Self> {
         home.ensure_dirs()?;
         let db = Self::open(home.db_path())?;
-        let _ = db.reconcile_session_projects();
+        let fp = db.reconcile_fingerprint()?;
+        if db.get_meta("reconcile_state")?.as_deref() != Some(fp.as_str()) {
+            let _ = db.reconcile_session_projects();
+        }
         Ok(db)
+    }
+
+    pub(crate) fn get_meta(&self, key: &str) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT value FROM db_meta WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub(crate) fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO db_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    fn reconcile_fingerprint(&self) -> Result<String> {
+        let max_eid: i64 = self
+            .conn
+            .query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |r| r.get(0))?;
+        let (sess_cnt, max_ts): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(MAX(last_ts_epoch), 0) FROM sessions",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(format!("{SCHEMA_VERSION}:{max_eid}:{sess_cnt}:{max_ts}"))
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -85,14 +125,30 @@ impl MemoryDb {
 
     fn init_pragmas_and_schema(&self) -> Result<()> {
         self.conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA busy_timeout = 5000;
+            "PRAGMA busy_timeout = 5000;
              PRAGMA foreign_keys = ON;
-             PRAGMA synchronous = NORMAL;",
+             PRAGMA synchronous = NORMAL;
+             PRAGMA cache_size = -16000;
+             PRAGMA temp_store = MEMORY;",
         )?;
+
+        let current_ver: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap_or(0);
+        if current_ver == SCHEMA_VERSION {
+            return Ok(());
+        }
+
+        self.conn.execute_batch("PRAGMA journal_mode = WAL;")?;
 
         self.conn.execute_batch(
             "
+            CREATE TABLE IF NOT EXISTS db_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 event_uid TEXT NOT NULL UNIQUE,
@@ -113,8 +169,12 @@ impl MemoryDb {
 
             CREATE INDEX IF NOT EXISTS idx_events_session ON events(session_id, ts_epoch, id);
             CREATE INDEX IF NOT EXISTS idx_events_project_ts ON events(project, ts_epoch DESC);
+            CREATE INDEX IF NOT EXISTS idx_events_project_id ON events(project, id);
             CREATE INDEX IF NOT EXISTS idx_events_source_ts ON events(source, ts_epoch DESC);
             CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts_epoch DESC);
+            CREATE INDEX IF NOT EXISTS idx_events_agy_legacy_tools
+                ON events(session_id)
+                WHERE source = 'antigravity' AND role = 'assistant' AND LTRIM(content) LIKE '[tools:%';
 
             CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
                 search_text,
@@ -401,6 +461,12 @@ impl MemoryDb {
              ON sessions(is_subagent, has_human_turns, is_starred DESC, last_ts_epoch DESC)",
             [],
         )?;
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_interrupted
+             ON sessions(session_id, last_ts_epoch)
+             WHERE handoff_state = 'interrupted'",
+            [],
+        )?;
 
         // Repair existing rows synced before subagent ID detection existed.
         let _ = self.conn.execute(
@@ -449,6 +515,8 @@ impl MemoryDb {
                 self.conn.execute(ddl, [])?;
             }
         }
+        self.conn
+            .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
     }
 
@@ -490,11 +558,21 @@ impl MemoryDb {
     }
 
     /// Batch-insert events inside a single transaction and refresh affected session rollups.
-    /// Redacts known secrets before FTS indexing and insertion, and namespaces cross-source
-    /// `session_id` collisions to prevent merging unrelated sessions.
+    /// Checks `event_uid` existence before redacting/FTS-tokenizing duplicates, and namespaces
+    /// cross-source `session_id` collisions to prevent merging unrelated sessions.
     /// Returns `(inserted_count, ignored_count)`.
     pub fn insert_events_batch(&self, events: &[NewEvent]) -> Result<(usize, usize)> {
-        if events.is_empty() {
+        self.insert_events_and_watermarks(events, &[])
+    }
+
+    /// Atomically batch-insert events, refresh touched session rollups, and upsert watermarks
+    /// in a single SQLite transaction (touching `.live-signal` at most once).
+    pub fn insert_events_and_watermarks(
+        &self,
+        events: &[NewEvent],
+        watermarks: &[WatermarkRecord],
+    ) -> Result<(usize, usize)> {
+        if events.is_empty() && watermarks.is_empty() {
             return Ok((0, 0));
         }
         let tx = self.conn.unchecked_transaction()?;
@@ -502,8 +580,11 @@ impl MemoryDb {
         let mut ignored = 0usize;
         let mut touched_sessions: BTreeSet<(String, String)> = BTreeSet::new();
         let mut session_sources: HashMap<String, String> = HashMap::new();
+        let mut in_batch_seen: HashSet<&str> = HashSet::with_capacity(events.len());
 
-        {
+        if !events.is_empty() {
+            let mut exists_stmt =
+                tx.prepare_cached("SELECT 1 FROM events WHERE event_uid = ?1")?;
             let mut sess_src_stmt =
                 tx.prepare_cached("SELECT source FROM sessions WHERE session_id = ?1")?;
             let mut stmt = tx.prepare_cached(
@@ -514,6 +595,19 @@ impl MemoryDb {
             )?;
 
             for ev in events {
+                if !in_batch_seen.insert(ev.event_uid.as_str()) {
+                    ignored += 1;
+                    continue;
+                }
+                let already_exists = exists_stmt
+                    .query_row(params![ev.event_uid], |_| Ok(()))
+                    .optional()?
+                    .is_some();
+                if already_exists {
+                    ignored += 1;
+                    continue;
+                }
+
                 let known_source = if let Some(s) = session_sources.get(&ev.session_id) {
                     Some(s.clone())
                 } else {
@@ -537,13 +631,18 @@ impl MemoryDb {
                     }
                 };
 
-                let safe_content = crate::redact::redact_secrets(&ev.content);
-                let safe_title = crate::redact::redact_secrets(&ev.title);
-                let safe_tool_summary = crate::redact::redact_secrets(&ev.raw_tool_summary);
+                let safe_content = crate::redact::redact_secrets_cow(&ev.content);
+                let safe_title = crate::redact::redact_secrets_cow(&ev.title);
+                let safe_tool_summary = crate::redact::redact_secrets_cow(&ev.raw_tool_summary);
                 let search_text = if safe_tool_summary.is_empty() {
                     tokenize_for_fts(&safe_content)
                 } else {
-                    tokenize_for_fts(&format!("{safe_content} {safe_tool_summary}"))
+                    let mut combined =
+                        String::with_capacity(safe_content.len() + 1 + safe_tool_summary.len());
+                    combined.push_str(&safe_content);
+                    combined.push(' ');
+                    combined.push_str(&safe_tool_summary);
+                    tokenize_for_fts(&combined)
                 };
                 let search_title = tokenize_for_fts(&safe_title);
 
@@ -553,10 +652,10 @@ impl MemoryDb {
                     effective_sid,
                     ev.project,
                     ev.project_path,
-                    safe_title,
+                    safe_title.as_ref(),
                     ev.role,
-                    safe_content,
-                    safe_tool_summary,
+                    safe_content.as_ref(),
+                    safe_tool_summary.as_ref(),
                     ev.ts,
                     ev.ts_epoch,
                     search_text,
@@ -574,6 +673,31 @@ impl MemoryDb {
 
         for (sid, origin_path) in &touched_sessions {
             Self::refresh_session_rollup_with_conn(&tx, sid, origin_path)?;
+        }
+
+        if !watermarks.is_empty() {
+            let mut wm_stmt = tx.prepare_cached(
+                "INSERT INTO watermarks (source_key, source, path, mtime, size, byte_offset, last_rowid, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(source_key) DO UPDATE SET
+                    mtime = excluded.mtime,
+                    size = excluded.size,
+                    byte_offset = excluded.byte_offset,
+                    last_rowid = excluded.last_rowid,
+                    updated_at = excluded.updated_at",
+            )?;
+            for wm in watermarks {
+                wm_stmt.execute(params![
+                    wm.source_key,
+                    wm.source,
+                    wm.path,
+                    wm.mtime,
+                    wm.size,
+                    wm.byte_offset,
+                    wm.last_rowid,
+                    wm.updated_at,
+                ])?;
+            }
         }
 
         tx.commit()?;
@@ -863,12 +987,12 @@ impl MemoryDb {
             format!("{inner_sql} ORDER BY {order_by} LIMIT ?{limit_param}")
         };
 
+        let q_lower = q.text.trim().to_lowercase();
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(param_values), |row| {
             let title: String = row.get(6)?;
             let content: String = row.get(8)?;
             let raw_tool_summary: String = row.get(13)?;
-            let q_lower = q.text.trim().to_lowercase();
             let snippet_source = if !content.trim().is_empty()
                 && (q_lower.is_empty()
                     || content.to_lowercase().contains(&q_lower)
@@ -1049,9 +1173,9 @@ impl MemoryDb {
         }
     }
 
-    pub fn get_session_detail(&self, session_id: &str, max_events: usize) -> Result<Option<SessionDetail>> {
-        let session = self
-            .conn
+    /// Fetch a session header row by primary key without querying its events.
+    pub fn get_session_by_id(&self, session_id: &str) -> Result<Option<SessionRecord>> {
+        self.conn
             .query_row(
                 "SELECT session_id, source, project, project_path, title, summary,
                         first_ts, last_ts, last_ts_epoch, turn_count, event_count,
@@ -1061,14 +1185,48 @@ impl MemoryDb {
                 params![session_id],
                 Self::map_session_row,
             )
-            .optional()?;
+            .optional()
+            .map_err(Into::into)
+    }
 
-        let Some(session) = session else {
+    /// Load a single chronological page of events for a session (`(session, total_events, page_events)`).
+    pub fn get_session_events_page(
+        &self,
+        session_id: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Option<(SessionRecord, usize, Vec<EventRecord>)>> {
+        let Some(session) = self.get_session_by_id(session_id)? else {
+            return Ok(None);
+        };
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM events WHERE session_id = ?1",
+            params![session_id],
+            |r| r.get(0),
+        )?;
+        let lim = limit.clamp(1, 50_000) as i64;
+        let off = offset as i64;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, event_uid, source, session_id, project, project_path, title, role,
+                    content, raw_tool_summary, ts, ts_epoch, meta_json
+             FROM events WHERE session_id = ?1
+             ORDER BY ts_epoch ASC, id ASC LIMIT ?2 OFFSET ?3",
+        )?;
+        let rows = stmt.query_map(params![session_id, lim, off], Self::map_event_row)?;
+        let mut events = Vec::new();
+        for r in rows {
+            events.push(r?);
+        }
+        Ok(Some((session, total.max(0) as usize, events)))
+    }
+
+    pub fn get_session_detail(&self, session_id: &str, max_events: usize) -> Result<Option<SessionDetail>> {
+        let Some(session) = self.get_session_by_id(session_id)? else {
             return Ok(None);
         };
 
         let limit = max_events.clamp(1, 50_000) as i64;
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT id, event_uid, source, session_id, project, project_path, title, role,
                     content, raw_tool_summary, ts, ts_epoch, meta_json
              FROM events WHERE session_id = ?1
@@ -1237,19 +1395,40 @@ impl MemoryDb {
             projects.push(r?);
         }
 
-        for proj in &mut projects {
-            let (mem_cnt, pending_cnt, conflict_cnt): (i64, i64, i64) = self.conn.query_row(
+        let mut mem_counts: HashMap<String, (i64, i64, i64)> = HashMap::new();
+        {
+            let mut mstmt = self.conn.prepare_cached(
                 "SELECT
+                    project,
                     COUNT(CASE WHEN status = 'active' THEN 1 END),
                     COUNT(CASE WHEN status = 'pending' THEN 1 END),
                     COUNT(CASE WHEN status = 'conflict' THEN 1 END)
-                 FROM memories WHERE scope = 'project' AND project = ?1",
-                params![proj.project],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                 FROM memories
+                 WHERE scope = 'project'
+                 GROUP BY project",
             )?;
-            proj.memory_count = mem_cnt;
-            proj.pending_count = pending_cnt;
-            proj.conflict_count = conflict_cnt;
+            let mrows = mstmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    (
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ),
+                ))
+            })?;
+            for mr in mrows {
+                let (proj_key, counts) = mr?;
+                mem_counts.insert(proj_key, counts);
+            }
+        }
+
+        for proj in &mut projects {
+            if let Some(&(mem_cnt, pending_cnt, conflict_cnt)) = mem_counts.get(&proj.project) {
+                proj.memory_count = mem_cnt;
+                proj.pending_count = pending_cnt;
+                proj.conflict_count = conflict_cnt;
+            }
         }
         Ok(projects)
     }
@@ -1355,6 +1534,34 @@ impl MemoryDb {
             )
             .optional()
             .map_err(Into::into)
+    }
+
+    pub fn list_watermarks_for_source(&self, source: &str) -> Result<HashMap<String, WatermarkRecord>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT source_key, source, path, mtime, size, byte_offset, last_rowid, updated_at
+             FROM watermarks WHERE source = ?1",
+        )?;
+        let rows = stmt.query_map(params![source], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                WatermarkRecord {
+                    source_key: row.get(0)?,
+                    source: row.get(1)?,
+                    path: row.get(2)?,
+                    mtime: row.get(3)?,
+                    size: row.get(4)?,
+                    byte_offset: row.get(5)?,
+                    last_rowid: row.get(6)?,
+                    updated_at: row.get(7)?,
+                },
+            ))
+        })?;
+        let mut map = HashMap::new();
+        for r in rows {
+            let (k, v) = r?;
+            map.insert(k, v);
+        }
+        Ok(map)
     }
 
     pub fn set_watermark(&self, wm: &WatermarkRecord) -> Result<()> {
@@ -1615,6 +1822,9 @@ impl MemoryDb {
             && stale_human_sids.is_empty()
             && stale_interrupted_updates.is_empty()
         {
+            if let Ok(fp) = self.reconcile_fingerprint() {
+                let _ = self.set_meta("reconcile_state", &fp);
+            }
             return Ok(0);
         }
 
@@ -1760,6 +1970,9 @@ impl MemoryDb {
         }
 
         tx.commit()?;
+        if let Ok(fp) = self.reconcile_fingerprint() {
+            let _ = self.set_meta("reconcile_state", &fp);
+        }
         Ok(sessions_updated)
     }
 
@@ -1923,6 +2136,11 @@ impl MemoryDb {
         let proj = project.map(str::trim).filter(|s| !s.is_empty());
 
         let today = chrono::Utc::now().date_naive();
+        let day0_epoch = (today - chrono::Duration::days(6))
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp();
         let mut daily_7d: Vec<DailyCachePoint> = (0..7)
             .rev()
             .map(|days_ago| {
@@ -1933,19 +2151,23 @@ impl MemoryDb {
                 }
             })
             .collect();
-        let mut daily_idx: std::collections::BTreeMap<String, usize> =
-            std::collections::BTreeMap::new();
-        for (idx, pt) in daily_7d.iter().enumerate() {
-            daily_idx.insert(pt.day.clone(), idx);
-        }
 
-        let mut tiers: Vec<TierHitStats> = ["l0", "l1", "l2"]
-            .into_iter()
-            .map(|t| TierHitStats {
-                tier: t.to_string(),
+        const TIER_NAMES: [&str; 3] = ["l0", "l1", "l2"];
+        let mut tiers: [TierHitStats; 3] = [
+            TierHitStats {
+                tier: "l0".to_string(),
                 ..Default::default()
-            })
-            .collect();
+            },
+            TierHitStats {
+                tier: "l1".to_string(),
+                ..Default::default()
+            },
+            TierHitStats {
+                tier: "l2".to_string(),
+                ..Default::default()
+            },
+        ];
+        let mut tier_last_hit_id: [Option<i64>; 3] = [None, None, None];
 
         let mut total_calls_7d = 0i64;
         let mut total_hits_7d = 0i64;
@@ -1955,12 +2177,17 @@ impl MemoryDb {
         let mut total_writes_all = 0i64;
         let mut tokens_served_7d = 0i64;
 
-        let mut agent_map: std::collections::BTreeMap<String, (AgentCacheUsage, BTreeSet<String>)> =
-            std::collections::BTreeMap::new();
-        let mut flow_7d: std::collections::BTreeMap<(String, String), i64> =
-            std::collections::BTreeMap::new();
-        let mut flow_all: std::collections::BTreeMap<(String, String), i64> =
-            std::collections::BTreeMap::new();
+        struct AgentAccum {
+            usage: AgentCacheUsage,
+            channels: Vec<String>,
+            flow_7d: [i64; 3],
+            flow_all: [i64; 3],
+            last_active_id: Option<i64>,
+        }
+        let mut agents: Vec<AgentAccum> = Vec::new();
+        let mut agent_idx_by_name: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        let mut has_flow_7d = false;
 
         let current_hour_start = (now_epoch / 3600) * 3600;
         let hourly_start = current_hour_start - 23 * 3600;
@@ -1980,135 +2207,184 @@ impl MemoryDb {
                 }
             })
             .collect();
-        let mut hourly_tier_counts: Vec<std::collections::BTreeMap<String, i64>> =
-            vec![std::collections::BTreeMap::new(); 24];
-        let mut hourly_agent_counts: Vec<std::collections::BTreeMap<String, i64>> =
-            vec![std::collections::BTreeMap::new(); 24];
-        let mut hourly_latest_read: Vec<Option<(i64, i64)>> = vec![None; 24];
-        let mut hourly_latest_any: Vec<Option<(i64, i64)>> = vec![None; 24];
+        let mut hourly_tier_counts: [[i64; 3]; 24] = [[0; 3]; 24];
+        let mut hourly_agent_counts: Vec<Vec<(usize, i64)>> = vec![Vec::new(); 24];
+        let mut hourly_latest_read: [Option<(i64, i64)>; 24] = [None; 24];
+        let mut hourly_latest_any: [Option<(i64, i64)>; 24] = [None; 24];
 
+        // Single streaming pass with borrowed text reads (zero per-row String allocations).
         let sql = if proj.is_some() {
-            "SELECT id, tier, channel, agent, operation, hit, tokens_served, created_at, created_epoch
-             FROM cache_events WHERE project = ?1"
+            "SELECT id, tier, channel, agent, operation, hit, tokens_served, created_epoch
+             FROM cache_events
+             WHERE project = ?1"
         } else {
-            "SELECT id, tier, channel, agent, operation, hit, tokens_served, created_at, created_epoch
+            "SELECT id, tier, channel, agent, operation, hit, tokens_served, created_epoch
              FROM cache_events"
         };
-        let mut stmt = self.conn.prepare(sql)?;
-        let mapper = |row: &rusqlite::Row<'_>| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, i64>(5)? != 0,
-                row.get::<_, i64>(6)?,
-                row.get::<_, String>(7)?,
-                row.get::<_, i64>(8)?,
-            ))
-        };
-        let rows: Vec<_> = if let Some(p) = proj {
-            stmt.query_map(params![p], mapper)?
-                .collect::<std::result::Result<Vec<_>, _>>()?
-        } else {
-            stmt.query_map([], mapper)?
-                .collect::<std::result::Result<Vec<_>, _>>()?
-        };
-        drop(stmt);
-
-        for (id, tier_raw, channel, agent_raw, operation, hit, tokens, created_at, created_epoch) in rows {
-            let tier = match tier_raw.as_str() {
-                "l0" => "l0",
-                "l1" => "l1",
-                _ => "l2",
-            };
-            let agent_key = if agent_raw.trim().is_empty() {
-                "cli".to_string()
+        {
+            let mut stmt = self.conn.prepare_cached(sql)?;
+            let mut rows = if let Some(p) = proj {
+                stmt.query(params![p])?
             } else {
-                agent_raw
+                stmt.query([])?
             };
-            let is_read = operation.is_empty() || operation == "read";
+            fn col_str<'a>(row: &'a rusqlite::Row<'_>, idx: usize) -> Result<&'a str> {
+                row.get_ref(idx)?
+                    .as_str()
+                    .map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            idx,
+                            rusqlite::types::Type::Text,
+                            Box::new(e),
+                        )
+                        .into()
+                    })
+            }
+            while let Some(row) = rows.next()? {
+                let id: i64 = row.get(0)?;
+                let tier_raw = col_str(row, 1)?;
+                let channel_raw = col_str(row, 2)?;
+                let agent_raw = col_str(row, 3)?;
+                let operation = col_str(row, 4)?;
+                let hit = row.get::<_, i64>(5)? != 0;
+                let tokens: i64 = row.get(6)?;
+                let created_epoch: i64 = row.get(7)?;
 
-            if created_epoch >= hourly_start && created_epoch < hourly_end {
-                let idx = ((created_epoch - hourly_start) / 3600) as usize;
-                if let Some(bucket) = hourly_24h.get_mut(idx) {
-                    let key = (created_epoch, id);
-                    if hourly_latest_any[idx].map_or(true, |prev| key >= prev) {
-                        hourly_latest_any[idx] = Some(key);
+                let tier_idx = match tier_raw {
+                    "l0" => 0usize,
+                    "l1" => 1usize,
+                    _ => 2usize,
+                };
+                let agent_str = if agent_raw.trim().is_empty() {
+                    "cli"
+                } else {
+                    agent_raw
+                };
+                let is_read = operation.is_empty() || operation == "read";
+                let is_write = !is_read && (operation == "write" || operation == "sync");
+
+                if !is_read && !is_write {
+                    // Preserve original hourly_latest_any tracking for non-read/non-write rows.
+                    if created_epoch >= hourly_start && created_epoch < hourly_end {
+                        let idx = ((created_epoch - hourly_start) / 3600) as usize;
+                        if idx < 24 {
+                            let key = (created_epoch, id);
+                            if hourly_latest_any[idx].map_or(true, |prev| key >= prev) {
+                                hourly_latest_any[idx] = Some(key);
+                            }
+                        }
                     }
-                    if is_read {
+                    continue;
+                }
+
+                let in_7d = created_epoch >= cutoff_7d;
+                if is_write {
+                    total_writes_all += 1;
+                    if in_7d {
+                        total_writes_7d += 1;
+                    }
+                    if created_epoch >= day0_epoch {
+                        let day_offset = ((created_epoch - day0_epoch) / 86_400) as usize;
+                        if day_offset < 7 {
+                            daily_7d[day_offset].writes += 1;
+                        }
+                    }
+                    if created_epoch >= hourly_start && created_epoch < hourly_end {
+                        let idx = ((created_epoch - hourly_start) / 3600) as usize;
+                        if idx < 24 {
+                            hourly_24h[idx].writes += 1;
+                            let key = (created_epoch, id);
+                            if hourly_latest_any[idx].map_or(true, |prev| key >= prev) {
+                                hourly_latest_any[idx] = Some(key);
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                let agent_idx = if let Some(&idx) = agent_idx_by_name.get(agent_str) {
+                    idx
+                } else {
+                    let idx = agents.len();
+                    let owned = agent_str.to_string();
+                    agent_idx_by_name.insert(owned.clone(), idx);
+                    agents.push(AgentAccum {
+                        usage: AgentCacheUsage {
+                            agent: owned,
+                            ..Default::default()
+                        },
+                        channels: Vec::new(),
+                        flow_7d: [0; 3],
+                        flow_all: [0; 3],
+                        last_active_id: None,
+                    });
+                    idx
+                };
+
+                total_calls_all += 1;
+                if hit {
+                    total_hits_all += 1;
+                }
+                if in_7d {
+                    total_calls_7d += 1;
+                    if hit {
+                        total_hits_7d += 1;
+                        tokens_served_7d += tokens;
+                    }
+                }
+
+                if created_epoch >= day0_epoch {
+                    let day_offset = ((created_epoch - day0_epoch) / 86_400) as usize;
+                    if day_offset < 7 {
+                        let pt = &mut daily_7d[day_offset];
+                        pt.calls += 1;
+                        if hit {
+                            pt.hits += 1;
+                            pt.tokens_served += tokens;
+                            match tier_idx {
+                                0 => pt.l0_hits += 1,
+                                1 => pt.l1_hits += 1,
+                                _ => pt.l2_hits += 1,
+                            }
+                        }
+                    }
+                }
+
+                if created_epoch >= hourly_start && created_epoch < hourly_end {
+                    let idx = ((created_epoch - hourly_start) / 3600) as usize;
+                    if idx < 24 {
+                        let bucket = &mut hourly_24h[idx];
+                        let key = (created_epoch, id);
+                        if hourly_latest_any[idx].map_or(true, |prev| key >= prev) {
+                            hourly_latest_any[idx] = Some(key);
+                        }
                         bucket.read_calls += 1;
                         if hit {
                             bucket.hits += 1;
                             bucket.tokens_served += tokens;
                         }
-                        *hourly_tier_counts[idx].entry(tier.to_string()).or_insert(0) += 1;
-                        *hourly_agent_counts[idx].entry(agent_key.clone()).or_insert(0) += 1;
+                        hourly_tier_counts[idx][tier_idx] += 1;
+                        if let Some(pair) = hourly_agent_counts[idx]
+                            .iter_mut()
+                            .find(|(ai, _)| *ai == agent_idx)
+                        {
+                            pair.1 += 1;
+                        } else {
+                            hourly_agent_counts[idx].push((agent_idx, 1));
+                        }
                         if hourly_latest_read[idx].map_or(true, |prev| key >= prev) {
                             hourly_latest_read[idx] = Some(key);
                         }
-                    } else if operation == "write" || operation == "sync" {
-                        bucket.writes += 1;
-                        *hourly_tier_counts[idx].entry(tier.to_string()).or_insert(0) += 0;
-                        *hourly_agent_counts[idx].entry(agent_key.clone()).or_insert(0) += 0;
                     }
                 }
-            }
 
-            // Read metrics strictly reflect cache reads so autonomous writes/syncs don't skew hit rates.
-            let in_7d = created_epoch >= cutoff_7d;
-            if !is_read {
-                if operation == "write" || operation == "sync" {
-                    total_writes_all += 1;
-                    if in_7d {
-                        total_writes_7d += 1;
-                    }
-                    if let Some(dt) = chrono::DateTime::from_timestamp(created_epoch, 0) {
-                        let day_key = dt.format("%m-%d").to_string();
-                        if let Some(&idx) = daily_idx.get(&day_key) {
-                            daily_7d[idx].writes += 1;
-                        }
-                    }
-                }
-                continue;
-            }
-            total_calls_all += 1;
-            if hit {
-                total_hits_all += 1;
-            }
-            if in_7d {
-                total_calls_7d += 1;
-                if hit {
-                    total_hits_7d += 1;
-                    tokens_served_7d += tokens;
-                }
-            }
-
-            if let Some(dt) = chrono::DateTime::from_timestamp(created_epoch, 0) {
-                let day_key = dt.format("%m-%d").to_string();
-                if let Some(&idx) = daily_idx.get(&day_key) {
-                    let pt = &mut daily_7d[idx];
-                    pt.calls += 1;
-                    if hit {
-                        pt.hits += 1;
-                        pt.tokens_served += tokens;
-                        match tier {
-                            "l0" => pt.l0_hits += 1,
-                            "l1" => pt.l1_hits += 1,
-                            _ => pt.l2_hits += 1,
-                        }
-                    }
-                }
-            }
-
-            if let Some(ts) = tiers.iter_mut().find(|t| t.tier == tier) {
+                let ts = &mut tiers[tier_idx];
                 ts.calls_total += 1;
                 if hit {
                     ts.hits_total += 1;
-                    if created_epoch >= ts.last_hit_epoch {
+                    if tier_last_hit_id[tier_idx].is_none() || created_epoch >= ts.last_hit_epoch {
                         ts.last_hit_epoch = created_epoch;
-                        ts.last_hit_at = Some(created_at.clone());
+                        tier_last_hit_id[tier_idx] = Some(id);
                     }
                 }
                 if in_7d {
@@ -2118,83 +2394,115 @@ impl MemoryDb {
                         ts.tokens_served_7d += tokens;
                     }
                 }
-            }
 
-            *flow_all.entry((tier.to_string(), agent_key.clone())).or_insert(0) += 1;
-            if in_7d {
-                *flow_7d.entry((tier.to_string(), agent_key.clone())).or_insert(0) += 1;
-            }
-            let entry = agent_map.entry(agent_key.clone()).or_insert_with(|| {
-                (
-                    AgentCacheUsage {
-                        agent: agent_key,
-                        ..Default::default()
-                    },
-                    BTreeSet::new(),
-                )
-            });
-            let usage = &mut entry.0;
-            if !channel.trim().is_empty() {
-                entry.1.insert(channel);
-            }
-            usage.calls_total += 1;
-            if hit {
-                usage.hits_total += 1;
-            }
-            if in_7d {
-                usage.calls_7d += 1;
+                let acc = &mut agents[agent_idx];
+                acc.flow_all[tier_idx] += 1;
+                if in_7d {
+                    acc.flow_7d[tier_idx] += 1;
+                    has_flow_7d = true;
+                }
+                if !channel_raw.trim().is_empty()
+                    && !acc.channels.iter().any(|c| c == channel_raw)
+                {
+                    acc.channels.push(channel_raw.to_string());
+                }
+                acc.usage.calls_total += 1;
                 if hit {
-                    usage.hits_7d += 1;
-                    match tier {
-                        "l0" => usage.l0_hits_7d += 1,
-                        "l1" => usage.l1_hits_7d += 1,
-                        _ => usage.l2_hits_7d += 1,
+                    acc.usage.hits_total += 1;
+                }
+                if acc.last_active_id.is_none() || created_epoch >= acc.usage.last_active_epoch {
+                    acc.usage.last_active_epoch = created_epoch;
+                    acc.last_active_id = Some(id);
+                }
+                if in_7d {
+                    acc.usage.calls_7d += 1;
+                    if hit {
+                        acc.usage.hits_7d += 1;
+                        match tier_idx {
+                            0 => acc.usage.l0_hits_7d += 1,
+                            1 => acc.usage.l1_hits_7d += 1,
+                            _ => acc.usage.l2_hits_7d += 1,
+                        }
                     }
                 }
             }
-            if created_epoch >= usage.last_active_epoch {
-                usage.last_active_epoch = created_epoch;
-                usage.last_active_at = Some(created_at);
+        }
+
+        // Look up exact `created_at` only for the handful of latest-hit/latest-active rows.
+        {
+            let mut ts_stmt = self
+                .conn
+                .prepare_cached("SELECT created_at FROM cache_events WHERE id = ?1")?;
+            for (idx, maybe_id) in tier_last_hit_id.into_iter().enumerate() {
+                if let Some(id) = maybe_id {
+                    tiers[idx].last_hit_at = ts_stmt.query_row(params![id], |r| r.get(0)).ok();
+                }
+            }
+            for acc in &mut agents {
+                if let Some(id) = acc.last_active_id {
+                    acc.usage.last_active_at = ts_stmt.query_row(params![id], |r| r.get(0)).ok();
+                }
             }
         }
 
         for (idx, bucket) in hourly_24h.iter_mut().enumerate() {
-            bucket.top_tier = hourly_tier_counts[idx]
-                .iter()
-                .filter(|(_, &cnt)| cnt > 0)
-                .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
-                .map(|(k, _)| k.clone())
+            let mut best_tier: Option<(usize, i64)> = None;
+            for (t_idx, &cnt) in hourly_tier_counts[idx].iter().enumerate() {
+                if cnt > 0 && best_tier.map_or(true, |(_, best_cnt)| cnt > best_cnt) {
+                    best_tier = Some((t_idx, cnt));
+                }
+            }
+            bucket.top_tier = best_tier
+                .map(|(t_idx, _)| TIER_NAMES[t_idx].to_string())
                 .unwrap_or_default();
-            bucket.top_agent = hourly_agent_counts[idx]
-                .iter()
-                .filter(|(_, &cnt)| cnt > 0)
-                .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
-                .map(|(k, _)| k.clone())
+
+            let mut best_agent: Option<(&str, i64)> = None;
+            for &(a_idx, cnt) in &hourly_agent_counts[idx] {
+                if cnt <= 0 {
+                    continue;
+                }
+                let name = agents[a_idx].usage.agent.as_str();
+                if best_agent.map_or(true, |(best_name, best_cnt)| {
+                    cnt > best_cnt || (cnt == best_cnt && name < best_name)
+                }) {
+                    best_agent = Some((name, cnt));
+                }
+            }
+            bucket.top_agent = best_agent
+                .map(|(name, _)| name.to_string())
                 .unwrap_or_default();
             bucket.latest_event_id = hourly_latest_read[idx]
                 .or(hourly_latest_any[idx])
                 .map(|(_, id)| id);
         }
 
-        let mut by_agent: Vec<AgentCacheUsage> = agent_map
-            .into_values()
-            .map(|(mut usage, channels)| {
-                usage.channels = channels.into_iter().collect();
-                usage
-            })
-            .collect();
+        let mut tier_agent_flows: Vec<CacheFlowEdge> = Vec::new();
+        let mut by_agent: Vec<AgentCacheUsage> = Vec::with_capacity(agents.len());
+        for mut acc in agents {
+            let flows = if has_flow_7d {
+                acc.flow_7d
+            } else {
+                acc.flow_all
+            };
+            for (t_idx, cnt) in flows.into_iter().enumerate() {
+                if cnt > 0 {
+                    tier_agent_flows.push(CacheFlowEdge {
+                        tier: TIER_NAMES[t_idx].to_string(),
+                        agent: acc.usage.agent.clone(),
+                        count: cnt,
+                    });
+                }
+            }
+            acc.channels.sort();
+            acc.usage.channels = acc.channels;
+            by_agent.push(acc.usage);
+        }
         by_agent.sort_by(|a, b| {
             b.calls_7d
                 .cmp(&a.calls_7d)
                 .then_with(|| b.calls_total.cmp(&a.calls_total))
                 .then_with(|| a.agent.cmp(&b.agent))
         });
-
-        let chosen_flows = if flow_7d.is_empty() { flow_all } else { flow_7d };
-        let mut tier_agent_flows: Vec<CacheFlowEdge> = chosen_flows
-            .into_iter()
-            .map(|((tier, agent), count)| CacheFlowEdge { tier, agent, count })
-            .collect();
         tier_agent_flows.sort_by(|a, b| {
             b.count
                 .cmp(&a.count)
@@ -2211,7 +2519,7 @@ impl MemoryDb {
             total_writes_7d,
             total_writes_all,
             tokens_served_7d,
-            tiers,
+            tiers: tiers.to_vec(),
             by_agent,
             recent_events,
             daily_7d,
@@ -2350,7 +2658,7 @@ fn compute_session_signals(
     now_epoch: i64,
     agy_running_override: Option<bool>,
 ) -> Result<SessionSignals> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "SELECT role, content, raw_tool_summary, meta_json
          FROM events WHERE session_id = ?1
          ORDER BY ts_epoch ASC, id ASC",
@@ -2555,8 +2863,16 @@ fn matches_strict_abort_phrase(text: &str) -> bool {
     if text.trim().is_empty() {
         return false;
     }
-    let lower = text.to_ascii_lowercase();
-    STRICT_ABORT_PHRASES.iter().any(|p| lower.contains(p))
+    static ABORT_RE: OnceLock<Regex> = OnceLock::new();
+    let re = ABORT_RE.get_or_init(|| {
+        let joined = STRICT_ABORT_PHRASES
+            .iter()
+            .map(|p| regex::escape(p))
+            .collect::<Vec<_>>()
+            .join("|");
+        Regex::new(&format!("(?i)(?:{joined})")).unwrap()
+    });
+    re.is_match(text)
 }
 
 fn is_abort_message(role: &str, content: &str, tool_summary: &str) -> bool {

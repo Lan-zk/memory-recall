@@ -89,6 +89,17 @@ pub fn read_resource(
     uri: &str,
     default_budget: usize,
 ) -> Result<Value, ResourceReadError> {
+    read_resource_with_payload(db, scope, uri, default_budget).map(|(wrapped, _)| wrapped)
+}
+
+/// Same as [`read_resource`], also returning the raw JSON payload to avoid re-parsing
+/// the serialized string for cache telemetry.
+pub fn read_resource_with_payload(
+    db: &MemoryDb,
+    scope: &McpScope,
+    uri: &str,
+    default_budget: usize,
+) -> Result<(Value, Value), ResourceReadError> {
     let uri = uri.trim();
     if uri == URI_PROJECTS {
         let mut projects = db
@@ -97,7 +108,10 @@ pub fn read_resource(
         if let Some(pinned) = scope.project() {
             projects.retain(|p| p.project == pinned);
         }
-        return Ok(wrap_json_resource(uri, json!({ "projects": projects })));
+        return Ok(wrap_json_resource_with_payload(
+            uri,
+            json!({ "projects": projects }),
+        ));
     }
 
     if uri == URI_L0_HOT {
@@ -113,7 +127,7 @@ pub fn read_resource(
                 None => Vec::new(),
             },
         };
-        return Ok(wrap_json_resource(
+        return Ok(wrap_json_resource_with_payload(
             uri,
             json!({
                 "scoped_project": scope.project(),
@@ -142,7 +156,7 @@ pub fn read_resource(
             "context" => {
                 let ctx = get_project_context(db, &name, default_budget)
                     .map_err(|e| ResourceReadError::Internal(e.to_string()))?;
-                return Ok(wrap_json_resource(
+                return Ok(wrap_json_resource_with_payload(
                     uri,
                     serde_json::to_value(&ctx).unwrap_or(Value::Null),
                 ));
@@ -152,7 +166,7 @@ pub fn read_resource(
                     .map_err(|e| ResourceReadError::Internal(e.to_string()))?;
                 let active = handoffs.iter().find(|h| h.is_active_next).cloned();
                 let latest = handoffs.into_iter().next();
-                return Ok(wrap_json_resource(
+                return Ok(wrap_json_resource_with_payload(
                     uri,
                     json!({
                         "project": name,
@@ -168,15 +182,16 @@ pub fn read_resource(
     Err(ResourceReadError::NotFound(format!("resource not found: {uri}")))
 }
 
-fn wrap_json_resource(uri: &str, payload: Value) -> Value {
+fn wrap_json_resource_with_payload(uri: &str, payload: Value) -> (Value, Value) {
     let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string());
-    json!({
+    let wrapped = json!({
         "contents": [{
             "uri": uri,
             "mimeType": "application/json",
             "text": text,
         }]
-    })
+    });
+    (wrapped, payload)
 }
 
 fn encode_segment(raw: &str) -> String {

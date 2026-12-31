@@ -241,8 +241,30 @@ pub fn render_settings_view(
         .overflow_y_scroll()
         .track_scroll(&app.settings_scroll_handle)
         .on_scroll(cx.listener(|this, _, _, cx| {
-            this.settings_anchor_from_click = false;
-            cx.notify();
+            let mut changed = false;
+            if this.settings_anchor_from_click {
+                this.settings_anchor_from_click = false;
+                changed = true;
+            }
+            let visible = visible_settings_anchors(this);
+            let handle = &this.settings_scroll_handle;
+            let next = resolve_active_settings_anchor(
+                &visible,
+                this.settings_active_anchor,
+                this.settings_anchor_from_click,
+                handle.top_item(),
+                handle.offset().y.as_f32(),
+                handle.max_offset().y.as_f32(),
+            );
+            if let Some(next_anchor) = next {
+                if next_anchor != this.settings_active_anchor {
+                    this.settings_active_anchor = next_anchor;
+                    changed = true;
+                }
+            }
+            if changed {
+                cx.notify();
+            }
         }))
         .items_center()
         .px(px(scroll_pad))

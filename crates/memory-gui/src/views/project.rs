@@ -17,9 +17,9 @@ use memory_core::{truncate_chars, ConflictResolution, MemoryRecord};
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    auto_run_strip_text, compute_all_projects_l0_summary, compute_single_project_l0_tokens,
+    auto_run_strip_text, compute_single_project_l0_tokens,
     format_native_agent_breakdown, l0_all_projects_health, l0_budget_health,
-    merge_projects_with_custom, native_kind_label, native_kind_tone, organize_run_can_rollback,
+    native_kind_label, native_kind_tone, organize_run_can_rollback,
     pick_ambient_auto_run, pick_ambient_auto_run_any, remind_pending_all, remind_pending_for,
     short_date, short_hhmm, short_origin_path, ActiveView, AllProjectsL0Summary, CacheDrillLevel,
     CacheL0Filter, CacheScope, ProjectTab, ReviewScope,
@@ -42,7 +42,7 @@ pub fn render_project_view(
     compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    let all_merged = merge_projects_with_custom(&app.snapshot.projects, &app.snapshot.config);
+    let all_merged = &app.cached_merged_projects;
     let total_projects = all_merged.len();
     let active_proj = all_merged.iter().find(|p| p.project == app.active_project);
     let proj_path = active_proj
@@ -543,13 +543,7 @@ fn render_strata_landing(
     let l0_recs = scoped_memories(app, "l0");
     let l1_recs = scoped_memories(app, "l1");
     let is_all_scope = app.cache_scope == CacheScope::AllProjects;
-    let merged_projects = merge_projects_with_custom(&app.snapshot.projects, &app.snapshot.config);
-    let all_l0 = compute_all_projects_l0_summary(
-        &merged_projects,
-        &app.snapshot.all_memories,
-        &app.snapshot.global_prefs,
-        budget,
-    );
+    let all_l0 = &app.cached_l0_summary;
     let (s_brief_tok, s_auto_l1_cnt, s_auto_l1_tok, s_global_tok) = compute_single_project_l0_tokens(
         &app.snapshot.active_memories,
         &app.snapshot.global_prefs,
@@ -1946,13 +1940,7 @@ fn render_l0_all_projects_view(
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
     let budget = app.snapshot.config.ui.context_token_budget.max(400);
-    let merged_projects = merge_projects_with_custom(&app.snapshot.projects, &app.snapshot.config);
-    let summary = compute_all_projects_l0_summary(
-        &merged_projects,
-        &app.snapshot.all_memories,
-        &app.snapshot.global_prefs,
-        budget,
-    );
+    let summary = &app.cached_l0_summary;
 
     let breadcrumb = render_drill_breadcrumb(
         app,
@@ -2899,7 +2887,7 @@ fn render_l1_drill_view(
         } else {
             for rec in filtered.iter().take(80) {
                 let mid = rec.id.clone();
-                let rec_for_toggle = (*rec).clone();
+                let mid_toggle = rec.id.clone();
                 let mid_arch = rec.id.clone();
                 let status_arch = rec.status.clone();
                 let mid_exp = rec.id.clone();
@@ -2940,7 +2928,7 @@ fn render_l1_drill_view(
                             .checked(rec.auto_load)
                             .label(t!("project.l1_autoload").into_owned())
                             .on_click(cx.listener(move |this, val: &bool, _, cx| {
-                                this.toggle_memory_autoload(rec_for_toggle.clone(), *val, cx);
+                                this.toggle_memory_autoload(mid_toggle.clone(), *val, cx);
                             })),
                     )
                     .child(action_btn(
@@ -3177,13 +3165,7 @@ fn render_l2_drill_view(
         let matched = app
             .cache_trace_result
             .as_ref()
-            .filter(|(_, ev)| ev.id == ev_id)
-            .or_else(|| {
-                app.snapshot
-                    .project_events
-                    .iter()
-                    .find(|(_, ev)| ev.id == ev_id)
-            });
+            .filter(|(_, ev)| ev.id == ev_id);
         let (desc, jump_sid) = if let Some((sess, ev)) = matched {
             (
                 t!(

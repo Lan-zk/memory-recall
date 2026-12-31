@@ -1,18 +1,20 @@
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use regex::Regex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::adapters::{
-    apply_batch_stats, file_mtime_and_size, finalize_project, make_uid, save_file_watermark,
-    should_skip_file,
+    file_mtime_and_size, finalize_project, finalize_project_cached, flush_events_and_watermarks,
+    make_uid, make_watermark,
 };
 use crate::db::MemoryDb;
 use crate::error::{MemoryError, Result};
-use crate::models::{AdapterSyncStats, NewEvent};
+use crate::models::{AdapterSyncStats, NewEvent, WatermarkRecord};
 use crate::redact::redact_secrets;
 use crate::text::{fnv1a_64, normalize_timestamp, now_iso_and_epoch, truncate_chars};
 
@@ -25,6 +27,10 @@ pub fn sync_trae_cn(db: &MemoryDb, capture_dirs: &[PathBuf]) -> Result<AdapterSy
         source: "trae_cn".to_string(),
         ..Default::default()
     };
+
+    let watermarks = db.list_watermarks_for_source("trae_cn").unwrap_or_default();
+    let mut pending_events: Vec<NewEvent> = Vec::new();
+    let mut pending_wms: Vec<WatermarkRecord> = Vec::new();
 
     for dir in capture_dirs {
         if !dir.is_dir() {
@@ -53,7 +59,8 @@ pub fn sync_trae_cn(db: &MemoryDb, capture_dirs: &[PathBuf]) -> Result<AdapterSy
                 continue;
             };
             let source_key = format!("trae_cn:{}", path.display());
-            if should_skip_file(db, &source_key, mtime, size).is_some() {
+            if matches!(watermarks.get(&source_key), Some(wm) if wm.mtime == mtime && wm.size == size)
+            {
                 stats.files_skipped += 1;
                 continue;
             }
@@ -65,10 +72,16 @@ pub fn sync_trae_cn(db: &MemoryDb, capture_dirs: &[PathBuf]) -> Result<AdapterSy
             };
             match parsed {
                 Ok(events) => {
-                    if !events.is_empty() {
-                        apply_batch_stats(db, &events, &mut stats)?;
-                    }
-                    save_file_watermark(db, &source_key, "trae_cn", &path, mtime, size, size, 0)?;
+                    pending_events.extend(events);
+                    pending_wms.push(make_watermark(
+                        source_key,
+                        "trae_cn",
+                        &path,
+                        mtime,
+                        size,
+                        size,
+                        0,
+                    ));
                 }
                 Err(e) => {
                     stats.warnings.push(format!("{}: {e}", path.display()));
@@ -77,6 +90,7 @@ pub fn sync_trae_cn(db: &MemoryDb, capture_dirs: &[PathBuf]) -> Result<AdapterSy
         }
     }
 
+    flush_events_and_watermarks(db, &mut pending_events, &mut pending_wms, &mut stats)?;
     Ok(stats)
 }
 
@@ -90,6 +104,7 @@ fn parse_trae_jsonl(path: &Path) -> Result<Vec<NewEvent>> {
     let origin = path.to_string_lossy().into_owned();
     let mut cwd = String::new();
     let mut events = Vec::new();
+    let mut project_cache: HashMap<String, (String, String)> = HashMap::new();
 
     for (idx, line) in raw.lines().enumerate() {
         let trimmed = line.trim();
@@ -112,7 +127,8 @@ fn parse_trae_jsonl(path: &Path) -> Result<Vec<NewEvent>> {
                 cwd = c.to_string();
             }
         }
-        let (project, project_path) = finalize_project(&cwd, "trae_cn");
+        let (project, project_path) =
+            finalize_project_cached(&mut project_cache, &cwd, "trae_cn");
         let (ts, ts_epoch) =
             normalize_timestamp(obj.get("timestamp").and_then(Value::as_str), None);
         let key = obj
@@ -150,10 +166,13 @@ fn parse_trae_markdown(path: &Path) -> Result<Vec<NewEvent>> {
         return Ok(Vec::new());
     }
 
-    let role_re = Regex::new(
-        r"(?i)^\s*(?:#{1,6}\s+|\*\*|\[)?(user|you|human|用户|我|提问|assistant|ai|trae(?: cn| ai)?|builder|solo|智能助手|助手|回答)(?:\*\*|\])?\s*(?:[:：]\s*(?:\*\*\s*)?(.*))?$",
-    )
-    .unwrap();
+    static ROLE_RE: OnceLock<Regex> = OnceLock::new();
+    let role_re = ROLE_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^\s*(?:#{1,6}\s+|\*\*|\[)?(user|you|human|用户|我|提问|assistant|ai|trae(?: cn| ai)?|builder|solo|智能助手|助手|回答)(?:\*\*|\])?\s*(?:[:：]\s*(?:\*\*\s*)?(.*))?$",
+        )
+        .unwrap()
+    });
 
     let session_id = format!("trae-md-{:016x}", fnv1a_64(text.as_bytes()));
     let (project, project_path) = finalize_project("", "trae_cn");

@@ -1,19 +1,20 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags};
 use serde_json::Value;
 use walkdir::WalkDir;
 
 use crate::adapters::workbuddy::parse_workbuddy_file;
 use crate::adapters::{
-    apply_batch_stats, extract_content_and_tools, file_mtime_and_size, finalize_project, make_uid,
-    save_file_watermark, should_skip_file,
+    apply_batch_stats, extract_content_and_tools, file_mtime_and_size, finalize_project,
+    finalize_project_cached, flush_events_and_watermarks, make_uid, make_watermark,
+    save_file_watermark,
 };
 use crate::db::MemoryDb;
 use crate::error::Result;
-use crate::models::{AdapterSyncStats, NewEvent};
+use crate::models::{AdapterSyncStats, NewEvent, WatermarkRecord};
 use crate::text::{normalize_timestamp, truncate_chars};
 
 fn is_ignored_config_json(fname_lower: &str) -> bool {
@@ -34,6 +35,10 @@ pub fn sync_qwen_work(db: &MemoryDb, dirs: &[PathBuf]) -> Result<AdapterSyncStat
         source: "qwen_work".to_string(),
         ..Default::default()
     };
+
+    let watermarks = db.list_watermarks_for_source("qwen_work").unwrap_or_default();
+    let mut pending_events: Vec<NewEvent> = Vec::new();
+    let mut pending_wms: Vec<WatermarkRecord> = Vec::new();
 
     for dir in dirs {
         if !dir.exists() {
@@ -69,7 +74,8 @@ pub fn sync_qwen_work(db: &MemoryDb, dirs: &[PathBuf]) -> Result<AdapterSyncStat
                 continue;
             };
             let source_key = format!("qwen_work:{}", path.display());
-            if should_skip_file(db, &source_key, mtime, size).is_some() {
+            if matches!(watermarks.get(&source_key), Some(wm) if wm.mtime == mtime && wm.size == size)
+            {
                 stats.files_skipped += 1;
                 continue;
             }
@@ -81,10 +87,16 @@ pub fn sync_qwen_work(db: &MemoryDb, dirs: &[PathBuf]) -> Result<AdapterSyncStat
             };
             match parsed {
                 Ok(events) => {
-                    if !events.is_empty() {
-                        apply_batch_stats(db, &events, &mut stats)?;
-                    }
-                    save_file_watermark(db, &source_key, "qwen_work", path, mtime, size, size, 0)?;
+                    pending_events.extend(events);
+                    pending_wms.push(make_watermark(
+                        source_key,
+                        "qwen_work",
+                        path,
+                        mtime,
+                        size,
+                        size,
+                        0,
+                    ));
                 }
                 Err(e) => {
                     stats.warnings.push(format!("{}: {e}", path.display()));
@@ -93,6 +105,7 @@ pub fn sync_qwen_work(db: &MemoryDb, dirs: &[PathBuf]) -> Result<AdapterSyncStat
         }
     }
 
+    flush_events_and_watermarks(db, &mut pending_events, &mut pending_wms, &mut stats)?;
     Ok(stats)
 }
 
@@ -107,12 +120,14 @@ fn sync_qwen_sqlite(db: &MemoryDb, db_path: &Path, stats: &mut AdapterSyncStats)
     let combined_mtime = mtime.max(wal_mtime);
     let combined_size = size + wal_size;
     let source_key = format!("qwen_work-db:{}", db_path.display());
-    if let Ok(Some(wm)) = db.get_watermark(&source_key) {
+    let prev_wm = db.get_watermark(&source_key)?;
+    if let Some(ref wm) = prev_wm {
         if wm.mtime == combined_mtime && wm.size == combined_size {
             stats.files_skipped += 1;
             return Ok(());
         }
     }
+    let since_rowid = prev_wm.as_ref().map(|w| w.last_rowid).unwrap_or(0);
 
     let conn = match Connection::open_with_flags(
         db_path,
@@ -139,23 +154,30 @@ fn sync_qwen_sqlite(db: &MemoryDb, db_path: &Path, stats: &mut AdapterSyncStats)
 
     let origin = db_path.to_string_lossy().into_owned();
     let mut stmt = conn.prepare(
-        "SELECT p.id, p.session_id, p.time_created, p.data, m.data,
+        "SELECT p.rowid, p.id, p.session_id, p.time_created, p.data, m.data,
                 COALESCE(s.directory,''), COALESCE(s.title,'')
          FROM part p
          JOIN message m ON m.id = p.message_id
          JOIN session s ON s.id = m.session_id
+         WHERE p.rowid > ?1
          ORDER BY p.rowid ASC",
     )?;
     let mut events = Vec::new();
-    let mut rows = stmt.query([])?;
+    let mut max_rowid = since_rowid;
+    let mut project_cache: HashMap<String, (String, String)> = HashMap::new();
+    let mut rows = stmt.query(params![since_rowid])?;
     while let Some(row) = rows.next()? {
-        let part_id: String = row.get(0).unwrap_or_default();
-        let sid: String = row.get(1).unwrap_or_default();
-        let ts_ms: i64 = row.get(2).unwrap_or(0);
-        let pdata: String = row.get(3).unwrap_or_default();
-        let mdata: String = row.get(4).unwrap_or_default();
-        let dir: String = row.get(5).unwrap_or_default();
-        let title: String = row.get(6).unwrap_or_default();
+        let rowid: i64 = row.get(0).unwrap_or(0);
+        if rowid > max_rowid {
+            max_rowid = rowid;
+        }
+        let part_id: String = row.get(1).unwrap_or_default();
+        let sid: String = row.get(2).unwrap_or_default();
+        let ts_ms: i64 = row.get(3).unwrap_or(0);
+        let pdata: String = row.get(4).unwrap_or_default();
+        let mdata: String = row.get(5).unwrap_or_default();
+        let dir: String = row.get(6).unwrap_or_default();
+        let title: String = row.get(7).unwrap_or_default();
 
         let role = serde_json::from_str::<Value>(&mdata)
             .ok()
@@ -174,7 +196,8 @@ fn sync_qwen_sqlite(db: &MemoryDb, db_path: &Path, stats: &mut AdapterSyncStats)
         if text.is_empty() {
             continue;
         }
-        let (project, project_path) = finalize_project(&dir, "qwen_work");
+        let (project, project_path) =
+            finalize_project_cached(&mut project_cache, &dir, "qwen_work");
         let (ts, ts_epoch) = normalize_timestamp(None, (ts_ms > 0).then_some(ts_ms));
         events.push(NewEvent {
             event_uid: make_uid("qwen_work", &sid, &part_id, text),
@@ -204,7 +227,7 @@ fn sync_qwen_sqlite(db: &MemoryDb, db_path: &Path, stats: &mut AdapterSyncStats)
         combined_mtime,
         combined_size,
         0,
-        events.len() as i64,
+        max_rowid,
     )?;
     Ok(())
 }

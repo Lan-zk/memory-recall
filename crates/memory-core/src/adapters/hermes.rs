@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -6,8 +6,8 @@ use rusqlite::{params, Connection, OpenFlags};
 use serde_json::Value;
 
 use crate::adapters::{
-    apply_batch_stats, extract_content_and_tools, file_mtime_and_size, finalize_project, make_uid,
-    save_file_watermark,
+    apply_batch_stats, extract_content_and_tools, file_mtime_and_size, finalize_project_cached,
+    make_uid, save_file_watermark,
 };
 use crate::db::MemoryDb;
 use crate::error::Result;
@@ -106,38 +106,73 @@ fn table_cols(conn: &Connection, table: &str) -> HashSet<String> {
     set
 }
 
-fn build_hermes_messages_sql(cols: &HashSet<String>) -> String {
-    let mut where_clause = " WHERE session_id=?1".to_string();
-    let mut visible = "role IN ('user','assistant')".to_string();
-    if cols.contains("active") {
-        if cols.contains("compacted") {
-            where_clause.push_str(" AND (active=1 OR compacted=1)");
+fn build_hermes_joined_sql(s_cols: &HashSet<String>, m_cols: &HashSet<String>) -> String {
+    let title_sel = if s_cols.contains("title") {
+        "COALESCE(s.title,'')"
+    } else {
+        "''"
+    };
+    let cwd_sel = if s_cols.contains("cwd") {
+        "COALESCE(s.cwd,'')"
+    } else {
+        "''"
+    };
+    let mut sess_filter = String::new();
+    if s_cols.contains("hidden") {
+        sess_filter.push_str(" AND COALESCE(s.hidden,0)=0");
+    }
+
+    let mut msg_where = "1=1".to_string();
+    let mut visible = "m.role IN ('user','assistant')".to_string();
+    if m_cols.contains("active") {
+        if m_cols.contains("compacted") {
+            msg_where.push_str(" AND (m.active=1 OR m.compacted=1)");
         } else {
-            where_clause.push_str(" AND active=1");
+            msg_where.push_str(" AND m.active=1");
         }
     }
-    if cols.contains("display_kind") {
-        visible.push_str(" AND COALESCE(display_kind,'') NOT IN ('hidden','failed_turn')");
+    if m_cols.contains("display_kind") {
+        visible.push_str(" AND COALESCE(m.display_kind,'') NOT IN ('hidden','failed_turn')");
     }
-    if cols.contains("_compressed_summary") {
-        visible.push_str(" AND COALESCE(_compressed_summary,0)=0");
+    if m_cols.contains("_compressed_summary") {
+        visible.push_str(" AND COALESCE(m._compressed_summary,0)=0");
     }
-    if cols.contains("display_metadata") {
-        where_clause.push_str(
-            " AND CASE WHEN json_valid(display_metadata) THEN COALESCE(json_extract(display_metadata,'$.model_only'),0)=0 ELSE 1 END",
+    if m_cols.contains("display_metadata") {
+        msg_where.push_str(
+            " AND CASE WHEN json_valid(m.display_metadata) THEN COALESCE(json_extract(m.display_metadata,'$.model_only'),0)=0 ELSE 1 END",
         );
     }
-    if cols.contains("display_order") {
-        let priority = if cols.contains("active") {
-            "active DESC, id DESC"
+
+    if m_cols.contains("display_order") {
+        let priority = if m_cols.contains("active") {
+            "m.active DESC, m.id DESC"
         } else {
-            "id DESC"
+            "m.id DESC"
         };
         format!(
-            "SELECT id,role,content,timestamp FROM (SELECT id,role,content,timestamp,display_order,{visible} AS visible,row_number() OVER (PARTITION BY display_order,CASE WHEN display_order IS NULL THEN id END ORDER BY {priority}) AS choice FROM messages{where_clause}) WHERE choice=1 AND visible ORDER BY COALESCE(display_order,id),id"
+            "SELECT id, session_id, title, cwd, role, content, timestamp FROM (
+                SELECT m.id AS id, m.session_id AS session_id, {title_sel} AS title, {cwd_sel} AS cwd,
+                       m.role AS role, m.content AS content, m.timestamp AS timestamp,
+                       m.display_order AS display_order,
+                       {visible} AS visible,
+                       row_number() OVER (
+                           PARTITION BY m.session_id, m.display_order, CASE WHEN m.display_order IS NULL THEN m.id END
+                           ORDER BY {priority}
+                       ) AS choice
+                FROM messages m
+                JOIN sessions s ON s.id = m.session_id
+                WHERE {msg_where}{sess_filter}
+            ) WHERE choice=1 AND visible AND id > ?1
+            ORDER BY id ASC"
         )
     } else {
-        format!("SELECT id,role,content,timestamp FROM messages{where_clause} AND {visible} ORDER BY id")
+        format!(
+            "SELECT m.id, m.session_id, {title_sel}, {cwd_sel}, m.role, m.content, m.timestamp
+             FROM messages m
+             JOIN sessions s ON s.id = m.session_id
+             WHERE {msg_where}{sess_filter} AND {visible} AND m.id > ?1
+             ORDER BY m.id ASC"
+        )
     }
 }
 
@@ -177,12 +212,14 @@ pub fn sync_hermes(db: &MemoryDb, db_path: &Path) -> Result<AdapterSyncStats> {
     let combined_mtime = mtime.max(wal_mtime);
     let combined_size = size + wal_size;
     let source_key = format!("hermes:{}", db_path.display());
-    if let Ok(Some(wm)) = db.get_watermark(&source_key) {
+    let prev_wm = db.get_watermark(&source_key)?;
+    if let Some(ref wm) = prev_wm {
         if wm.mtime == combined_mtime && wm.size == combined_size {
             stats.files_skipped += 1;
             return Ok(stats);
         }
     }
+    let since_id = prev_wm.as_ref().map(|w| w.last_rowid).unwrap_or(0);
 
     let conn = match Connection::open_with_flags(
         db_path,
@@ -209,77 +246,55 @@ pub fn sync_hermes(db: &MemoryDb, db_path: &Path) -> Result<AdapterSyncStats> {
         return Ok(stats);
     }
 
-    let title_sel = if s_cols.contains("title") {
-        "COALESCE(title,'')"
-    } else {
-        "''"
-    };
-    let cwd_sel = if s_cols.contains("cwd") {
-        "COALESCE(cwd,'')"
-    } else {
-        "''"
-    };
-    let hidden_where = if s_cols.contains("hidden") {
-        " WHERE COALESCE(hidden,0)=0"
-    } else {
-        ""
-    };
-    let s_sql = format!("SELECT id, {title_sel}, {cwd_sel} FROM sessions{hidden_where}");
-    let mut s_stmt = conn.prepare(&s_sql)?;
-    let sessions: Vec<(String, String, String)> = s_stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0).unwrap_or_default(),
-                r.get::<_, String>(1).unwrap_or_default(),
-                r.get::<_, String>(2).unwrap_or_default(),
-            ))
-        })?
-        .filter_map(|r| r.ok())
-        .collect();
-
-    let msg_sql = build_hermes_messages_sql(&m_cols);
-    let mut m_stmt = conn.prepare(&msg_sql)?;
+    let joined_sql = build_hermes_joined_sql(&s_cols, &m_cols);
+    let mut stmt = conn.prepare(&joined_sql)?;
     let origin = db_path.to_string_lossy().into_owned();
     let mut events = Vec::new();
+    let mut max_id = since_id;
+    let mut project_cache: HashMap<String, (String, String)> = HashMap::new();
 
-    for (sid, title, cwd) in sessions {
-        let (project, project_path) = finalize_project(&cwd, "hermes");
-        let mut rows = m_stmt.query(params![sid])?;
-        while let Some(row) = rows.next()? {
-            let mid: i64 = row.get(0).unwrap_or(0);
-            let role: String = row.get(1).unwrap_or_default();
-            let raw_content: String = row.get(2).unwrap_or_default();
-            let ts_val: f64 = row.get(3).unwrap_or(0.0);
-            let content = decode_hermes_content(&raw_content);
-            if content.is_empty() {
-                continue;
-            }
-            let ts_ms = if ts_val > 1e11 {
-                ts_val as i64
-            } else if ts_val > 0.0 {
-                (ts_val * 1000.0) as i64
-            } else {
-                0
-            };
-            let (ts, ts_epoch) =
-                normalize_timestamp(None, (ts_ms > 0).then_some(ts_ms));
-            events.push(NewEvent {
-                event_uid: make_uid("hermes", &sid, &mid.to_string(), &content),
-                source: "hermes".to_string(),
-                session_id: sid.clone(),
-                project: project.clone(),
-                project_path: project_path.clone(),
-                title: title.trim().to_string(),
-                role,
-                content: truncate_chars(&content, 16_000),
-                raw_tool_summary: String::new(),
-                ts,
-                ts_epoch,
-                origin_path: origin.clone(),
-                meta_json: "{}".to_string(),
-            });
+    let mut rows = stmt.query(params![since_id])?;
+    while let Some(row) = rows.next()? {
+        let mid: i64 = row.get(0).unwrap_or(0);
+        if mid > max_id {
+            max_id = mid;
         }
+        let sid: String = row.get(1).unwrap_or_default();
+        let title: String = row.get(2).unwrap_or_default();
+        let cwd: String = row.get(3).unwrap_or_default();
+        let role: String = row.get(4).unwrap_or_default();
+        let raw_content: String = row.get(5).unwrap_or_default();
+        let ts_val: f64 = row.get(6).unwrap_or(0.0);
+        let content = decode_hermes_content(&raw_content);
+        if content.is_empty() {
+            continue;
+        }
+        let (project, project_path) = finalize_project_cached(&mut project_cache, &cwd, "hermes");
+        let ts_ms = if ts_val > 1e11 {
+            ts_val as i64
+        } else if ts_val > 0.0 {
+            (ts_val * 1000.0) as i64
+        } else {
+            0
+        };
+        let (ts, ts_epoch) = normalize_timestamp(None, (ts_ms > 0).then_some(ts_ms));
+        events.push(NewEvent {
+            event_uid: make_uid("hermes", &sid, &mid.to_string(), &content),
+            source: "hermes".to_string(),
+            session_id: sid,
+            project,
+            project_path,
+            title: title.trim().to_string(),
+            role,
+            content: truncate_chars(&content, 16_000),
+            raw_tool_summary: String::new(),
+            ts,
+            ts_epoch,
+            origin_path: origin.clone(),
+            meta_json: "{}".to_string(),
+        });
     }
+    drop(rows);
 
     if !events.is_empty() {
         apply_batch_stats(db, &events, &mut stats)?;
@@ -292,7 +307,7 @@ pub fn sync_hermes(db: &MemoryDb, db_path: &Path) -> Result<AdapterSyncStats> {
         combined_mtime,
         combined_size,
         0,
-        events.len() as i64,
+        max_id,
     )?;
     Ok(stats)
 }

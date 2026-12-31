@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use rusqlite::{params, Connection, OpenFlags};
@@ -6,8 +6,8 @@ use serde_json::Value;
 use walkdir::WalkDir;
 
 use crate::adapters::{
-    apply_batch_stats, file_mtime_and_size, finalize_project, make_uid, save_file_watermark,
-    should_skip_file,
+    apply_batch_stats, file_mtime_and_size, finalize_project, finalize_project_cached, make_uid,
+    save_file_watermark,
 };
 use crate::db::MemoryDb;
 use crate::error::Result;
@@ -126,6 +126,7 @@ fn read_opencode_v2(conn: &Connection, origin: &str, since_rowid: i64) -> Result
 
     let mut events = Vec::new();
     let mut max_rowid = since_rowid;
+    let mut project_cache: HashMap<String, (String, String)> = HashMap::new();
 
     let mut rows = stmt.query(params![since_rowid])?;
     while let Some(row) = rows.next()? {
@@ -212,7 +213,8 @@ fn read_opencode_v2(conn: &Connection, origin: &str, since_rowid: i64) -> Result
             content
         };
 
-        let (project, project_path) = finalize_project(&directory, "opencode");
+        let (project, project_path) =
+            finalize_project_cached(&mut project_cache, &directory, "opencode");
         let (ts, ts_epoch) = normalize_timestamp(None, Some(time_created));
         events.push(NewEvent {
             event_uid: make_uid("opencode", &session_id, &msg_id, &final_content),
@@ -242,6 +244,7 @@ fn read_opencode_v1(
 ) -> Result<(Vec<NewEvent>, i64)> {
     let mut events = Vec::new();
     let mut max_rowid = since_rowid;
+    let mut project_cache: HashMap<String, (String, String)> = HashMap::new();
 
     if has_part {
         let mut stmt = conn.prepare(
@@ -301,7 +304,8 @@ fn read_opencode_v1(
             if content.is_empty() {
                 continue;
             }
-            let (project, project_path) = finalize_project(&directory, "opencode");
+            let (project, project_path) =
+            finalize_project_cached(&mut project_cache, &directory, "opencode");
             let (ts, ts_epoch) = normalize_timestamp(None, Some(time_created));
             events.push(NewEvent {
                 event_uid: make_uid("opencode", &session_id, &part_id, &content),
@@ -361,7 +365,8 @@ fn read_opencode_v1(
             if content.is_empty() {
                 continue;
             }
-            let (project, project_path) = finalize_project(&directory, "opencode");
+            let (project, project_path) =
+            finalize_project_cached(&mut project_cache, &directory, "opencode");
             let (ts, ts_epoch) = normalize_timestamp(None, Some(time_created));
             events.push(NewEvent {
                 event_uid: make_uid("opencode", &session_id, &msg_id, &content),
@@ -395,6 +400,7 @@ fn sync_opencode_storage(
     }
     let message_root = storage_dir.join("message");
     let part_root = storage_dir.join("part");
+    let watermarks = db.list_watermarks_for_source("opencode").unwrap_or_default();
 
     for entry in WalkDir::new(&session_root)
         .max_depth(4)
@@ -410,6 +416,29 @@ fn sync_opencode_storage(
         let Some((mtime, size)) = file_mtime_and_size(path) else {
             continue;
         };
+        let source_key = format!("opencode-json:{}", path.display());
+        let stem_sid = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        // Fast pre-check using watermark + filename stem dir before reading/JSON-parsing session file.
+        if let Some(wm) = watermarks.get(&source_key) {
+            let stem_msg_dir = message_root.join(&stem_sid);
+            if wm.mtime == mtime && wm.size == size && !stem_msg_dir.is_dir() {
+                stats.files_skipped += 1;
+                continue;
+            }
+            if !stem_sid.is_empty() && stem_msg_dir.is_dir() {
+                let (dm, cnt) = read_dir_mtime_and_count(&stem_msg_dir);
+                let cm = mtime.max(dm);
+                let cs = size + cnt;
+                if wm.mtime == cm && wm.size == cs {
+                    stats.files_skipped += 1;
+                    continue;
+                }
+            }
+        }
         let Ok(raw) = std::fs::read_to_string(path) else {
             continue;
         };
@@ -422,36 +451,24 @@ fn sync_opencode_storage(
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| {
-                path.file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("opencode-session")
-                    .to_string()
+                if stem_sid.is_empty() {
+                    "opencode-session".to_string()
+                } else {
+                    stem_sid.clone()
+                }
             });
 
         // Incorporate split message dir mtime/count into watermark so new turns trigger resync.
         let msg_dir = message_root.join(&session_id);
         let (msg_mtime, msg_cnt) = if msg_dir.is_dir() {
-            let dm = file_mtime_and_size(&msg_dir).map(|(m, _)| m).unwrap_or(0);
-            let mut max_m = dm;
-            let mut count = 0i64;
-            if let Ok(rd) = std::fs::read_dir(&msg_dir) {
-                for f in rd.filter_map(|e| e.ok()) {
-                    count += 1;
-                    if let Some((fm, _)) = file_mtime_and_size(&f.path()) {
-                        if fm > max_m {
-                            max_m = fm;
-                        }
-                    }
-                }
-            }
-            (max_m, count)
+            read_dir_mtime_and_count(&msg_dir)
         } else {
             (0, 0)
         };
         let combined_mtime = mtime.max(msg_mtime);
         let combined_size = size + msg_cnt;
-        let source_key = format!("opencode-json:{}", path.display());
-        if should_skip_file(db, &source_key, combined_mtime, combined_size).is_some() {
+        if matches!(watermarks.get(&source_key), Some(wm) if wm.mtime == combined_mtime && wm.size == combined_size)
+        {
             stats.files_skipped += 1;
             continue;
         }
@@ -644,6 +661,23 @@ fn sync_opencode_storage(
         )?;
     }
     Ok(())
+}
+
+fn read_dir_mtime_and_count(dir: &Path) -> (i64, i64) {
+    let dm = file_mtime_and_size(dir).map(|(m, _)| m).unwrap_or(0);
+    let mut max_m = dm;
+    let mut count = 0i64;
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for f in rd.filter_map(|e| e.ok()) {
+            count += 1;
+            if let Some((fm, _)) = file_mtime_and_size(&f.path()) {
+                if fm > max_m {
+                    max_m = fm;
+                }
+            }
+        }
+    }
+    (max_m, count)
 }
 
 fn extract_opencode_json_text(val: &Value) -> String {

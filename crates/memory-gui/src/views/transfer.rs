@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use crate::app::MemoryRecallApp;
 use crate::state::{
-    compose_pointer_handoff_prompt, is_text_turn, ActiveView, SettingsAnchor, TransferDraftMode,
+    compose_pointer_handoff_prompt_refs, is_text_turn, ActiveView, SettingsAnchor, TransferDraftMode,
     TransferMode,
 };
 use crate::theme::{
@@ -545,7 +545,7 @@ fn render_native_mode(
                         .text_size(px(FONT_BODY))
                         .line_height(px(20.))
                         .text_color(rgb(pal().ink))
-                        .child(memory_core::redact_secrets(&ev.content)),
+                        .child(memory_core::redact_secrets_cow(&ev.content).into_owned()),
                 ),
         );
     }
@@ -583,20 +583,18 @@ fn render_draft_mode(
     compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    let text_events: Vec<_> = detail
+    let text_events: Vec<&memory_core::EventRecord> = detail
         .events
         .iter()
         .filter(|e| is_text_turn(e))
-        .cloned()
         .collect();
-    let project_memories: Vec<_> = app
+    let project_memories: Vec<&memory_core::MemoryRecord> = app
         .snapshot
         .all_memories
         .iter()
         .filter(|m| {
             m.scope == "project" && m.project == detail.session.project && m.status == "active"
         })
-        .cloned()
         .collect();
 
     let sub_idx = match app.transfer_draft_mode {
@@ -694,10 +692,10 @@ fn render_pointer_draft(
     app: &MemoryRecallApp,
     detail: &memory_core::SessionDetail,
     text_turn_count: usize,
-    project_memories: &[memory_core::MemoryRecord],
+    project_memories: &[&memory_core::MemoryRecord],
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    let pointer_md = compose_pointer_handoff_prompt(
+    let pointer_md = compose_pointer_handoff_prompt_refs(
         &detail.session,
         text_turn_count,
         project_memories,
@@ -871,7 +869,7 @@ fn render_pointer_draft(
 fn render_ai_summary_draft(
     app: &MemoryRecallApp,
     detail: &memory_core::SessionDetail,
-    text_events: &[memory_core::EventRecord],
+    text_events: &[&memory_core::EventRecord],
     compact: bool,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {

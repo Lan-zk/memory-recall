@@ -43,9 +43,9 @@ pub use ai_provider::{
     DbxImportReport, DEFAULT_MAX_RETRIES, MAGPIE_GATEWAY_IMPORT_ID, MAX_MAX_RETRIES,
 };
 pub use anchors::{
-    audit_project_memories, evaluate_anchors, find_git_worktree_root, format_anchor_scope,
-    ground_anchors, parse_anchor_spec, text_has_anchor_hints, MemoryAuditItem, MemoryAuditReport,
-    MAX_CARD_ANCHORS,
+    audit_project_memories, evaluate_anchors, evaluate_anchors_cached, find_git_worktree_root,
+    format_anchor_scope, ground_anchors, parse_anchor_spec, text_has_anchor_hints,
+    AnchorEvalCache, AnchorGroundingContext, MemoryAuditItem, MemoryAuditReport, MAX_CARD_ANCHORS,
 };
 pub use auto_organize::{
     evaluate_auto_organize_candidates, get_daily_organize_usage, get_organize_watermark,
@@ -114,7 +114,7 @@ pub use organizer::{
     OrganizeProgress, OrganizeRequest, OrganizeResult, OrganizeStage, OrganizeWriteMode,
     OrganizedCardPreview, ParsedOrganizeCard, ParsedOrganizeOutput, CLAUDE_ORGANIZE_SYSTEM_PROMPT,
 };
-pub use redact::{contains_secret, redact_secrets, redact_with_count};
+pub use redact::{contains_secret, redact_secrets, redact_secrets_cow, redact_with_count};
 pub use sql_exec::{describe_schema, execute_readonly_sql, DEFAULT_ROW_LIMIT, MAX_ROW_LIMIT};
 pub use sync::{sync_all, sync_changed_paths, sync_source};
 pub use text::{

@@ -142,7 +142,7 @@ pub struct ProjectL0Footprint {
     pub brief_updated_at: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AllProjectsL0Summary {
     pub total_projects: usize,
     pub built_count: usize,
@@ -411,7 +411,6 @@ pub struct Snapshot {
     pub global_prefs: Vec<MemoryRecord>,
     pub connect_agents: Vec<AgentConnectStatus>,
     pub registered_sources: Vec<RegisteredSourceRecord>,
-    pub project_events: Vec<(SessionRecord, EventRecord)>,
     pub handoffs: Vec<HandoffRecord>,
     pub uninstall_plan: Option<UninstallPlan>,
     pub project_native_memories: Vec<NativeMemoryRecord>,
@@ -425,8 +424,8 @@ pub struct Snapshot {
     pub recent_organize_runs: Vec<OrganizeRunRecord>,
     pub daily_organize_usage: DailyOrganizeUsage,
     pub cache_telemetry: CacheTelemetrySummary,
-    #[allow(dead_code)]
-    pub active_project_static_synced: bool,
+    pub latest_cache_event_id: i64,
+    pub latest_event_id: i64,
     pub orca_bot_names: BTreeMap<String, String>,
 }
 
@@ -913,10 +912,32 @@ pub fn short_hhmmss(ts: &str) -> String {
 /// Gives the receiving Agent session metadata, MCP/CLI read commands, classified disk
 /// `origin_path`, optional concise L0/L1 context, and follow-up question — without dumping
 /// raw verbatim transcript turns.
+#[cfg(test)]
 pub fn compose_pointer_handoff_prompt(
     session: &SessionRecord,
     text_turn_count: usize,
     project_memories: &[MemoryRecord],
+    include_memories: bool,
+    include_origin_path: bool,
+    include_path: bool,
+    next_question: &str,
+) -> String {
+    let refs: Vec<&MemoryRecord> = project_memories.iter().collect();
+    compose_pointer_handoff_prompt_refs(
+        session,
+        text_turn_count,
+        &refs,
+        include_memories,
+        include_origin_path,
+        include_path,
+        next_question,
+    )
+}
+
+pub fn compose_pointer_handoff_prompt_refs(
+    session: &SessionRecord,
+    text_turn_count: usize,
+    project_memories: &[&MemoryRecord],
     include_memories: bool,
     include_origin_path: bool,
     include_path: bool,
@@ -1041,7 +1062,7 @@ pub fn compose_pointer_handoff_prompt(
     lines.push(String::new());
     lines.push(t!("draft.pointer_closing").into_owned());
 
-    memory_core::redact_secrets(&lines.join("\n"))
+    memory_core::redact_secrets_cow(&lines.join("\n")).into_owned()
 }
 
 /// Live client-side draft builder for View 3 (MemoDock-style Project Relay Workbench).

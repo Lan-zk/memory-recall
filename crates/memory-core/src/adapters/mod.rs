@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -330,29 +331,48 @@ impl AdapterRoots {
     }
 
     /// Return true when any changed path falls within configured native memory files or dirs.
+    /// Carefully ignores regular Claude `.jsonl` and Codex `sessions/` transcripts.
     pub fn touches_native_memories(&self, paths: &[PathBuf]) -> bool {
         if paths.is_empty() {
             return false;
         }
         let nm = &self.native_memories;
+        let codex_memories = nm.codex_dir.join("memories");
+        let codex_memories_v2 = nm.codex_dir.join("memories_v2");
+        let codex_agents_md = nm.codex_dir.join("AGENTS.md");
         let single_roots = [
-            nm.claude_projects_dir.as_path(),
             nm.claude_global_md.as_path(),
             nm.zcode_memories_dir.as_path(),
-            nm.codex_dir.as_path(),
+            codex_memories.as_path(),
+            codex_memories_v2.as_path(),
+            codex_agents_md.as_path(),
             nm.antigravity_gemini_md.as_path(),
             nm.dsh_agents_md.as_path(),
             nm.opencode_agents_md.as_path(),
             nm.cursor_rules_dir.as_path(),
         ];
         paths.iter().any(|path| {
-            single_roots
+            if single_roots
                 .iter()
                 .any(|root| path_starts_with_normalized(path, root))
                 || nm
                     .antigravity_knowledge_dirs
                     .iter()
                     .any(|root| path_starts_with_normalized(path, root))
+            {
+                return true;
+            }
+            if path_starts_with_normalized(path, &nm.claude_projects_dir) {
+                let is_md = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.eq_ignore_ascii_case("md"));
+                let in_memory_dir = path
+                    .components()
+                    .any(|c| c.as_os_str().eq_ignore_ascii_case("memory"));
+                return is_md || in_memory_dir;
+            }
+            false
         })
     }
 
@@ -456,6 +476,28 @@ pub(crate) fn should_skip_file(db: &MemoryDb, source_key: &str, mtime: i64, size
     None
 }
 
+pub(crate) fn make_watermark(
+    source_key: String,
+    source: &str,
+    path: &Path,
+    mtime: i64,
+    size: i64,
+    byte_offset: i64,
+    last_rowid: i64,
+) -> WatermarkRecord {
+    let (updated_at, _) = now_iso_and_epoch();
+    WatermarkRecord {
+        source_key,
+        source: source.to_string(),
+        path: path.to_string_lossy().into_owned(),
+        mtime,
+        size,
+        byte_offset,
+        last_rowid,
+        updated_at,
+    }
+}
+
 pub(crate) fn save_file_watermark(
     db: &MemoryDb,
     source_key: &str,
@@ -466,17 +508,32 @@ pub(crate) fn save_file_watermark(
     byte_offset: i64,
     last_rowid: i64,
 ) -> Result<()> {
-    let (updated_at, _) = now_iso_and_epoch();
-    db.set_watermark(&WatermarkRecord {
-        source_key: source_key.to_string(),
-        source: source.to_string(),
-        path: path.to_string_lossy().into_owned(),
+    db.set_watermark(&make_watermark(
+        source_key.to_string(),
+        source,
+        path,
         mtime,
         size,
         byte_offset,
         last_rowid,
-        updated_at,
-    })
+    ))
+}
+
+pub(crate) fn flush_events_and_watermarks(
+    db: &MemoryDb,
+    events: &mut Vec<NewEvent>,
+    watermarks: &mut Vec<WatermarkRecord>,
+    stats: &mut AdapterSyncStats,
+) -> Result<()> {
+    if events.is_empty() && watermarks.is_empty() {
+        return Ok(());
+    }
+    let (ins, ign) = db.insert_events_and_watermarks(events, watermarks)?;
+    stats.events_inserted += ins;
+    stats.events_ignored += ign;
+    events.clear();
+    watermarks.clear();
+    Ok(())
 }
 
 pub(crate) fn make_uid(source: &str, session_id: &str, key: &str, content: &str) -> String {
@@ -535,6 +592,29 @@ pub(crate) fn extract_content_and_tools(value: &Value) -> (String, String) {
         }
         _ => (String::new(), String::new()),
     }
+}
+
+pub(crate) fn finalize_project_cached(
+    cache: &mut HashMap<String, (String, String)>,
+    project_path: &str,
+    fallback_name: &str,
+) -> (String, String) {
+    let cleaned_path = project_path.trim();
+    if !cleaned_path.is_empty() {
+        if let Some(hit) = cache.get(cleaned_path) {
+            return hit.clone();
+        }
+        let (canonical_name, canonical_path, _) = canonical_project_from_path(cleaned_path);
+        let pair = (canonical_name, canonical_path);
+        cache.insert(cleaned_path.to_string(), pair.clone());
+        return pair;
+    }
+    let project = if !fallback_name.trim().is_empty() {
+        fallback_name.trim().to_string()
+    } else {
+        "general".to_string()
+    };
+    (project, String::new())
 }
 
 pub(crate) fn finalize_project(project_path: &str, fallback_name: &str) -> (String, String) {

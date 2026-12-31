@@ -2,7 +2,7 @@
 //! project delta evaluation, daily budget enforcement, cross-process file locking,
 //! quota/auth circuit breaker, exponential failure backoff, and L0 brief rollback.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
@@ -408,6 +408,32 @@ pub fn evaluate_auto_organize_candidates(
     };
 
     let projects = db.list_projects()?;
+    let mut watermarks_map: HashMap<String, OrganizeWatermarkRecord> = HashMap::new();
+    {
+        let mut wstmt = db.conn().prepare_cached(
+            "SELECT project, last_event_id, last_event_epoch, last_native_mtime,
+                    last_run_at, last_run_epoch, last_status, consecutive_failures,
+                    next_retry_epoch
+             FROM organize_watermarks",
+        )?;
+        let wrows = wstmt.query_map([], |row| {
+            Ok(OrganizeWatermarkRecord {
+                project: row.get(0)?,
+                last_event_id: row.get(1)?,
+                last_event_epoch: row.get(2)?,
+                last_native_mtime: row.get(3)?,
+                last_run_at: row.get(4)?,
+                last_run_epoch: row.get(5)?,
+                last_status: row.get(6)?,
+                consecutive_failures: row.get(7)?,
+                next_retry_epoch: row.get(8)?,
+            })
+        })?;
+        for wr in wrows {
+            let wm = wr?;
+            watermarks_map.insert(wm.project.clone(), wm);
+        }
+    }
     let mut candidates = Vec::new();
 
     for proj in projects {
@@ -426,14 +452,81 @@ pub fn evaluate_auto_organize_candidates(
             continue;
         }
 
-        let watermark = get_organize_watermark(db, name)?;
-        let last_event_id = watermark.as_ref().map(|w| w.last_event_id).unwrap_or(0);
-        let last_native_mtime = watermark.as_ref().map(|w| w.last_native_mtime).unwrap_or(0);
-        let last_run_epoch = watermark.as_ref().map(|w| w.last_run_epoch).unwrap_or(0);
-        let next_retry_epoch = watermark.as_ref().map(|w| w.next_retry_epoch).unwrap_or(0);
+        let watermark = watermarks_map.get(name);
+        let last_event_id = watermark.map(|w| w.last_event_id).unwrap_or(0);
+        let last_native_mtime = watermark.map(|w| w.last_native_mtime).unwrap_or(0);
+        let last_run_epoch = watermark.map(|w| w.last_run_epoch).unwrap_or(0);
+        let next_retry_epoch = watermark.map(|w| w.next_retry_epoch).unwrap_or(0);
 
-        let mut ev_stmt = db.conn().prepare(
-            "SELECT e.id, e.session_id, e.role, e.content, e.ts_epoch
+        let (new_native_memories_i64, max_native_mtime, new_native_max_mtime): (i64, i64, i64) = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*), COALESCE(MAX(file_mtime), ?2), COALESCE(MAX(file_mtime), 0)
+                 FROM native_memories
+                 WHERE scope = 'project'
+                   AND project = ?1
+                   AND dismissed = 0
+                   AND file_mtime > ?2",
+                params![name, last_native_mtime],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+        let new_native_memories = new_native_memories_i64.max(0) as usize;
+        let est_latest_activity = proj.last_ts_epoch.max(if new_native_memories > 0 {
+            new_native_max_mtime
+        } else {
+            0
+        });
+
+        // Fast-path skip gates before scanning potentially huge `events.content` rows.
+        if next_retry_epoch > now_epoch {
+            candidates.push(ProjectDeltaCandidate {
+                project: name.to_string(),
+                project_path: proj.project_path,
+                new_events: 0,
+                new_sessions: 0,
+                new_native_memories,
+                latest_event_epoch: proj.last_ts_epoch,
+                max_event_id: last_event_id,
+                max_native_mtime,
+                idle_secs: (now_epoch - est_latest_activity).max(0),
+                cooldown_remaining_secs: if last_run_epoch > 0 {
+                    (last_run_epoch + cooldown_secs - now_epoch).max(0)
+                } else {
+                    0
+                },
+                eligible: false,
+                skip_reason: Some(format!(
+                    "retry backoff ({}s remaining)",
+                    next_retry_epoch - now_epoch
+                )),
+            });
+            continue;
+        }
+        if watermark.is_none()
+            && recent_cutoff.is_some_and(|cutoff| est_latest_activity < cutoff)
+        {
+            candidates.push(ProjectDeltaCandidate {
+                project: name.to_string(),
+                project_path: proj.project_path,
+                new_events: 0,
+                new_sessions: 0,
+                new_native_memories,
+                latest_event_epoch: proj.last_ts_epoch,
+                max_event_id: last_event_id,
+                max_native_mtime,
+                idle_secs: (now_epoch - est_latest_activity).max(0),
+                cooldown_remaining_secs: 0,
+                eligible: false,
+                skip_reason: Some(format!(
+                    "inactive (> {}d, first-run guard)",
+                    cfg.recent_active_days
+                )),
+            });
+            continue;
+        }
+
+        let mut ev_stmt = db.conn().prepare_cached(
+            "SELECT e.id, e.session_id, e.content, e.ts_epoch
              FROM events e
              LEFT JOIN sessions s ON s.session_id = e.session_id
              WHERE e.project = ?1
@@ -447,8 +540,8 @@ pub fn evaluate_auto_organize_candidates(
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, i64>(4)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
             ))
         })?;
 
@@ -473,29 +566,6 @@ pub fn evaluate_auto_organize_candidates(
         }
         let new_sessions = sessions_seen.len();
 
-        let mut nm_stmt = db.conn().prepare(
-            "SELECT file_mtime
-             FROM native_memories
-             WHERE scope = 'project'
-               AND project = ?1
-               AND dismissed = 0
-               AND file_mtime > ?2",
-        )?;
-        let nm_rows = nm_stmt.query_map(params![name, last_native_mtime], |r| r.get::<_, i64>(0))?;
-        let mut new_native_memories = 0usize;
-        let mut max_native_mtime = last_native_mtime;
-        let mut new_native_max_mtime = 0i64;
-        for mtime in nm_rows {
-            let m = mtime?;
-            new_native_memories += 1;
-            if m > max_native_mtime {
-                max_native_mtime = m;
-            }
-            if m > new_native_max_mtime {
-                new_native_max_mtime = m;
-            }
-        }
-
         let mut latest_activity_epoch = if new_events > 0 {
             latest_event_epoch
         } else {
@@ -510,7 +580,7 @@ pub fn evaluate_auto_organize_candidates(
 
         let idle_secs = (now_epoch - latest_activity_epoch).max(0);
         let is_partial_backlog =
-            watermark.as_ref().is_some_and(|w| w.last_status == "partial") && new_events > 0;
+            watermark.is_some_and(|w| w.last_status == "partial") && new_events > 0;
         let cooldown_remaining_secs = if is_partial_backlog {
             0
         } else if last_run_epoch > 0 {
@@ -717,7 +787,41 @@ where
             quota_paused: early_quota_pause,
         });
     }
+    run_auto_organize_tick_with_runner_prechecked(
+        db,
+        home,
+        config,
+        agent,
+        now_epoch,
+        usage,
+        candidates,
+        cancel,
+        runner,
+        on_progress,
+    )
+}
 
+#[allow(clippy::too_many_arguments)]
+fn run_auto_organize_tick_with_runner_prechecked<R, F>(
+    db: &MemoryDb,
+    home: &MemoryHome,
+    config: &AppConfig,
+    agent: &CliAgentInfo,
+    now_epoch: i64,
+    usage: DailyOrganizeUsage,
+    candidates: Vec<ProjectDeltaCandidate>,
+    cancel: Arc<AtomicBool>,
+    runner: R,
+    on_progress: F,
+) -> Result<AutoOrganizeTickReport>
+where
+    R: FnOnce(
+        &CliCommandSpec,
+        &Arc<AtomicBool>,
+        &mut dyn FnMut(OrganizeProgress),
+    ) -> Result<CliRunnerOutput>,
+    F: FnMut(OrganizeProgress),
+{
     let Some(_lock) = try_acquire_organize_lock(home)? else {
         return Ok(AutoOrganizeTickReport {
             mode: config.auto_organize.mode,
@@ -825,7 +929,37 @@ where
             quota_paused: early_quota_pause,
         });
     }
+    run_auto_organize_tick_with_builtin_prechecked(
+        db,
+        home,
+        config,
+        ai_item,
+        now_epoch,
+        usage,
+        candidates,
+        cancel,
+        invoker,
+        on_progress,
+    )
+}
 
+#[allow(clippy::too_many_arguments)]
+fn run_auto_organize_tick_with_builtin_prechecked<I, F>(
+    db: &MemoryDb,
+    home: &MemoryHome,
+    config: &AppConfig,
+    ai_item: &AiConfigItem,
+    now_epoch: i64,
+    usage: DailyOrganizeUsage,
+    candidates: Vec<ProjectDeltaCandidate>,
+    cancel: Arc<AtomicBool>,
+    invoker: I,
+    on_progress: F,
+) -> Result<AutoOrganizeTickReport>
+where
+    I: FnOnce(&AiConfig, &str, &str, Arc<AtomicBool>) -> Result<BuiltinLlmResponse>,
+    F: FnMut(OrganizeProgress),
+{
     let Some(_lock) = try_acquire_organize_lock(home)? else {
         return Ok(AutoOrganizeTickReport {
             mode: config.auto_organize.mode,
@@ -1084,12 +1218,14 @@ where
                     quota_paused: None,
                 });
             };
-            return run_auto_organize_tick_with_builtin_invoker(
+            return run_auto_organize_tick_with_builtin_prechecked(
                 db,
                 home,
                 config,
                 item,
                 now_epoch,
+                usage,
+                candidates,
                 cancel,
                 invoke_builtin_llm,
                 on_progress,
@@ -1097,12 +1233,14 @@ where
         }
         OrganizeEngine::Auto => {
             if let Some(item) = resolve_auto_organize_ai_config(config) {
-                return run_auto_organize_tick_with_builtin_invoker(
+                return run_auto_organize_tick_with_builtin_prechecked(
                     db,
                     home,
                     config,
                     item,
                     now_epoch,
+                    usage,
+                    candidates,
                     cancel,
                     invoke_builtin_llm,
                     on_progress,
@@ -1129,12 +1267,14 @@ where
     };
 
     let agent_label = agent.label.clone();
-    run_auto_organize_tick_with_runner(
+    run_auto_organize_tick_with_runner_prechecked(
         db,
         home,
         config,
         &agent,
         now_epoch,
+        usage,
+        candidates,
         cancel,
         move |spec, cancel_flag, progress_cb| {
             spawn_cli_runner(spec, &agent_label, cancel_flag, progress_cb)

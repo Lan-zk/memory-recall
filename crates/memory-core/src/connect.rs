@@ -1001,28 +1001,27 @@ pub fn detect_agents(paths: &HomePaths) -> Vec<AgentConnectStatus> {
             };
             let dsh_bridge_installed =
                 spec.id != "dsh" || paths.dsh_hooks_bridge_installed();
-            let (hook_enabled, prompt_recall_enabled, hook_binary_path) =
+            let (hook_enabled, prompt_recall_enabled, hook_binary_path, hook_cmd) =
                 if let Some(ref p) = hook_cfg_path_opt {
-                    let enabled = has_managed_hooks(p) && dsh_bridge_installed;
-                    let prompt_recall = has_managed_hook_event(p, "UserPromptSubmit");
+                    let info = inspect_hook_file(p);
+                    let enabled = info.has_any && dsh_bridge_installed;
                     let bin = if enabled {
-                        first_managed_hook_binary(p)
+                        info.first_command
+                            .as_deref()
+                            .and_then(extract_command_executable)
                     } else {
                         None
                     };
-                    (enabled, prompt_recall, bin)
+                    (enabled, info.has_prompt_recall, bin, info.first_command)
                 } else {
-                    (false, false, None)
+                    (false, false, None, None)
                 };
             let hook_binary_valid = !hook_enabled
                 || hook_binary_path
                     .as_deref()
                     .is_some_and(|b| is_configured_binary_valid(paths, b));
             let hook_prereq_warning = if hook_enabled
-                && hook_cfg_path_opt
-                    .as_deref()
-                    .and_then(first_managed_hook_command)
-                    .is_some_and(|cmd| hook_command_shell_unsafe(&cmd))
+                && hook_cmd.as_deref().is_some_and(hook_command_shell_unsafe)
             {
                 Some("hook_command_unquoted_backslash".to_string())
             } else if spec.id == "codex"
@@ -1948,37 +1947,102 @@ fn strip_managed_hooks_from_obj(hooks_obj: &mut Map<String, Value>) -> bool {
     removed_any
 }
 
-pub(crate) fn has_managed_hooks(cfg_path: &Path) -> bool {
+struct HookFileInspection {
+    has_any: bool,
+    has_prompt_recall: bool,
+    first_command: Option<String>,
+}
+
+/// Read and parse an agent's hook config JSON file at most once during `detect_agents`.
+fn inspect_hook_file(cfg_path: &Path) -> HookFileInspection {
+    let empty = HookFileInspection {
+        has_any: false,
+        has_prompt_recall: false,
+        first_command: None,
+    };
     let Ok(raw) = fs::read_to_string(cfg_path) else {
-        return false;
+        return empty;
     };
     let Ok(doc) = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')) else {
-        return false;
+        return empty;
     };
+
+    let mut has_any = false;
+    let mut has_prompt_recall = false;
+    let mut first_command: Option<String> = None;
+
     if let Some(agy_obj) = doc.get(HOOK_MARKER).and_then(Value::as_object) {
-        if ["SessionStart", "PreInvocation", "Stop"]
-            .iter()
-            .any(|ev| {
-                agy_obj
-                    .get(*ev)
-                    .and_then(Value::as_array)
-                    .map(|arr| !arr.is_empty())
-                    .unwrap_or(false)
-            })
-        {
-            return true;
+        for event_key in ["SessionStart", "PreInvocation", "Stop"] {
+            if let Some(arr) = agy_obj.get(event_key).and_then(Value::as_array) {
+                if !arr.is_empty() {
+                    has_any = true;
+                    if event_key == "PreInvocation" {
+                        has_prompt_recall = true;
+                    }
+                    if first_command.is_none() {
+                        first_command = arr
+                            .iter()
+                            .find_map(|h| h.get("command").and_then(Value::as_str))
+                            .map(str::to_string);
+                    }
+                }
+            }
         }
     }
-    let Some(hooks_obj) = doc.get("hooks").and_then(Value::as_object) else {
-        return false;
-    };
-    HOOK_EVENTS.iter().any(|&event_key| {
-        hooks_obj
-            .get(event_key)
-            .and_then(Value::as_array)
-            .map(|arr| arr.iter().any(is_managed_hook_entry))
-            .unwrap_or(false)
-    })
+
+    if let Some(hooks_obj) = doc.get("hooks").and_then(Value::as_object) {
+        for &event_key in HOOK_EVENTS {
+            let Some(arr) = hooks_obj.get(event_key).and_then(Value::as_array) else {
+                continue;
+            };
+            for entry in arr {
+                if !is_managed_hook_entry(entry) {
+                    continue;
+                }
+                has_any = true;
+                if event_key == "UserPromptSubmit" {
+                    has_prompt_recall = true;
+                }
+                if first_command.is_none() {
+                    if let Some(inner_hooks) = entry.get("hooks").and_then(Value::as_array) {
+                        for h in inner_hooks {
+                            let is_managed_inner = h.get("_managed_by").and_then(Value::as_str)
+                                == Some(HOOK_MARKER)
+                                || h.get("command")
+                                    .and_then(Value::as_str)
+                                    .map(|c| {
+                                        c.contains(HOOK_MARKER)
+                                            || c.contains("mrecall hook ")
+                                            || c.contains("trae-capture")
+                                    })
+                                    .unwrap_or(false);
+                            if is_managed_inner {
+                                if let Some(cmd) = h.get("command").and_then(Value::as_str) {
+                                    first_command = Some(cmd.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if first_command.is_none() {
+                        if let Some(cmd) = entry.get("command").and_then(Value::as_str) {
+                            first_command = Some(cmd.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    HookFileInspection {
+        has_any,
+        has_prompt_recall,
+        first_command,
+    }
+}
+
+pub(crate) fn has_managed_hooks(cfg_path: &Path) -> bool {
+    inspect_hook_file(cfg_path).has_any
 }
 
 pub(crate) fn has_managed_hook_event(cfg_path: &Path, event_key: &str) -> bool {
@@ -2044,57 +2108,6 @@ fn extract_command_executable(cmd: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn first_managed_hook_command(cfg_path: &Path) -> Option<String> {
-    let raw = fs::read_to_string(cfg_path).ok()?;
-    let doc = serde_json::from_str::<Value>(raw.trim_start_matches('\u{feff}')).ok()?;
-    if let Some(agy_obj) = doc.get(HOOK_MARKER).and_then(Value::as_object) {
-        for event_key in ["SessionStart", "PreInvocation", "Stop"] {
-            let Some(arr) = agy_obj.get(event_key).and_then(Value::as_array) else {
-                continue;
-            };
-            for handler in arr {
-                if let Some(cmd) = handler.get("command").and_then(Value::as_str) {
-                    return Some(cmd.to_string());
-                }
-            }
-        }
-    }
-    let hooks_obj = doc.get("hooks").and_then(Value::as_object)?;
-    for &event_key in HOOK_EVENTS {
-        let Some(arr) = hooks_obj.get(event_key).and_then(Value::as_array) else {
-            continue;
-        };
-        for entry in arr {
-            if !is_managed_hook_entry(entry) {
-                continue;
-            }
-            if let Some(inner_hooks) = entry.get("hooks").and_then(Value::as_array) {
-                for h in inner_hooks {
-                    let is_managed_inner = h.get("_managed_by").and_then(Value::as_str)
-                        == Some(HOOK_MARKER)
-                        || h.get("command")
-                            .and_then(Value::as_str)
-                            .map(|c| {
-                                c.contains(HOOK_MARKER)
-                                    || c.contains("mrecall hook ")
-                                    || c.contains("trae-capture")
-                            })
-                            .unwrap_or(false);
-                    if is_managed_inner {
-                        if let Some(cmd) = h.get("command").and_then(Value::as_str) {
-                            return Some(cmd.to_string());
-                        }
-                    }
-                }
-            }
-            if let Some(cmd) = entry.get("command").and_then(Value::as_str) {
-                return Some(cmd.to_string());
-            }
-        }
-    }
-    None
-}
-
 /// POSIX shells treat an unquoted backslash as an escape character, so a Windows executable
 /// path like `C:\Users\...\mrecall.exe` loses its separators (`C:Users...mrecall.exe`, exit 127).
 /// Agents that launch hook commands through a shell fail silently; flag the command at health
@@ -2108,10 +2121,6 @@ fn hook_command_shell_unsafe(cmd: &str) -> bool {
         .split_whitespace()
         .next()
         .is_some_and(|first| first.contains('\\'))
-}
-
-fn first_managed_hook_binary(cfg_path: &Path) -> Option<String> {
-    first_managed_hook_command(cfg_path).and_then(|cmd| extract_command_executable(&cmd))
 }
 
 fn parse_toml_or_yaml_string(raw: &str) -> Option<String> {

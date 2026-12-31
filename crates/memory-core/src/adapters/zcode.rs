@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -7,12 +8,13 @@ use serde_json::Value;
 use walkdir::WalkDir;
 
 use crate::adapters::{
-    apply_batch_stats, extract_content_and_tools, file_mtime_and_size, finalize_project, make_uid,
-    save_file_watermark, should_skip_file,
+    apply_batch_stats, extract_content_and_tools, file_mtime_and_size, finalize_project,
+    finalize_project_cached, flush_events_and_watermarks, make_uid, make_watermark,
+    save_file_watermark,
 };
 use crate::db::MemoryDb;
 use crate::error::Result;
-use crate::models::{AdapterSyncStats, NewEvent};
+use crate::models::{AdapterSyncStats, NewEvent, WatermarkRecord};
 use crate::text::{
     is_subagent_session_id, is_synthetic_user_text, normalize_timestamp, truncate_chars,
 };
@@ -445,6 +447,7 @@ fn sync_zcode_generic_tables(
     let origin = db_path.to_string_lossy().into_owned();
     let mut events = Vec::new();
     let mut idx = 0usize;
+    let mut project_cache: HashMap<String, (String, String)> = HashMap::new();
     while let Some(row) = rows.next()? {
         idx += 1;
         let sid = val_to_string(row.get(0)?).trim().to_string();
@@ -473,7 +476,7 @@ fn sync_zcode_generic_tables(
             .get(&sid)
             .cloned()
             .unwrap_or_else(|| (String::new(), String::new()));
-        let (project, project_path) = finalize_project(&cwd, "zcode");
+        let (project, project_path) = finalize_project_cached(&mut project_cache, &cwd, "zcode");
         events.push(NewEvent {
             event_uid: make_uid("zcode", &sid, &key, &content),
             source: "zcode".to_string(),
@@ -507,6 +510,10 @@ fn sync_zcode_generic_tables(
 }
 
 fn sync_zcode_jsonl(db: &MemoryDb, sessions_dir: &Path, stats: &mut AdapterSyncStats) -> Result<()> {
+    let watermarks = db.list_watermarks_for_source("zcode").unwrap_or_default();
+    let mut pending_events: Vec<NewEvent> = Vec::new();
+    let mut pending_wms: Vec<WatermarkRecord> = Vec::new();
+
     for entry in WalkDir::new(sessions_dir)
         .follow_links(false)
         .into_iter()
@@ -521,21 +528,30 @@ fn sync_zcode_jsonl(db: &MemoryDb, sessions_dir: &Path, stats: &mut AdapterSyncS
             continue;
         };
         let source_key = format!("zcode:{}", path.display());
-        if should_skip_file(db, &source_key, mtime, size).is_some() {
+        if matches!(watermarks.get(&source_key), Some(wm) if wm.mtime == mtime && wm.size == size) {
             stats.files_skipped += 1;
             continue;
         }
 
         match parse_zcode_file(path) {
             Ok(events) => {
-                apply_batch_stats(db, &events, stats)?;
-                save_file_watermark(db, &source_key, "zcode", path, mtime, size, size, 0)?;
+                pending_events.extend(events);
+                pending_wms.push(make_watermark(
+                    source_key,
+                    "zcode",
+                    path,
+                    mtime,
+                    size,
+                    size,
+                    0,
+                ));
             }
             Err(e) => {
                 stats.warnings.push(format!("{}: {e}", path.display()));
             }
         }
     }
+    flush_events_and_watermarks(db, &mut pending_events, &mut pending_wms, stats)?;
     Ok(())
 }
 
@@ -552,6 +568,7 @@ fn parse_zcode_file(path: &Path) -> Result<Vec<NewEvent>> {
     let mut events = Vec::new();
     let mut title = String::new();
     let mut cwd = String::new();
+    let mut project_cache: HashMap<String, (String, String)> = HashMap::new();
 
     for (line_idx, line) in reader.lines().enumerate() {
         let line = match line {
@@ -610,7 +627,7 @@ fn parse_zcode_file(path: &Path) -> Result<Vec<NewEvent>> {
             .and_then(Value::as_str)
             .unwrap_or(&fallback_sid)
             .to_string();
-        let (project, project_path) = finalize_project(&cwd, "zcode");
+        let (project, project_path) = finalize_project_cached(&mut project_cache, &cwd, "zcode");
         let ts_raw = obj
             .get("timestamp")
             .or_else(|| obj.get("ts"))

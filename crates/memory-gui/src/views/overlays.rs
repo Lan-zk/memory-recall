@@ -20,7 +20,7 @@ use crate::app::MemoryRecallApp;
 use crate::state::{
     build_batch_connect_plan_filtered, build_palette_items, count_curated_projects,
     count_hidden_projects, filter_projects_for_tab, format_bytes, is_hidden_project,
-    is_pinned_project, merge_projects_with_custom, PaletteAction, ProjectPickerTab, ToastTone,
+    is_pinned_project, PaletteAction, ProjectPickerTab, ToastTone,
     UpdateUiState,
 };
 use crate::theme::{
@@ -239,11 +239,11 @@ pub fn render_project_picker(
     app: &MemoryRecallApp,
     cx: &mut Context<MemoryRecallApp>,
 ) -> impl IntoElement {
-    let all_merged = merge_projects_with_custom(&app.snapshot.projects, &app.snapshot.config);
-    let curated_cnt = count_curated_projects(&all_merged, &app.snapshot.config);
-    let hidden_cnt = count_hidden_projects(&all_merged, &app.snapshot.config);
+    let all_merged = &app.cached_merged_projects;
+    let curated_cnt = count_curated_projects(all_merged, &app.snapshot.config);
+    let hidden_cnt = count_hidden_projects(all_merged, &app.snapshot.config);
     let filtered = filter_projects_for_tab(
-        &all_merged,
+        all_merged,
         &app.snapshot.config,
         app.project_picker_tab,
         &app.project_picker_query,
