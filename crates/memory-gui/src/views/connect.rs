@@ -1163,6 +1163,10 @@ fn render_bus_card(
         );
         let track = div()
             .id("cn-bus-rail")
+            // 必须是横向 flex 容器：Block 布局会把内容行拉伸到视口宽度，
+            // 导致 child_bounds 等于视口、max_offset 恒为 0、左右翻页按钮永久禁用。
+            .flex()
+            .flex_row()
             .flex_1()
             .min_w_0()
             .overflow_x_scroll()
@@ -1187,6 +1191,7 @@ fn render_bus_card(
             }))
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .items_start()
                     .gap(px(SPACE_2))
                     .pb(px(SPACE_1))
