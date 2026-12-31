@@ -2,6 +2,14 @@
 
 All notable changes to Memory Recall are documented in this file.
 
+## [0.2.12] - 2026-12-31
+
+### ⚡ 全链路性能优化
+- **核心引擎**：Release 启用 thin LTO；`open_home` 以 schema 版本与对账指纹门控，重复打开约 22×；批量去重后才脱敏/分词；单次流式缓存统计；SIMD 预过滤脱敏；SessionStart 锚点校验共享缓存（约 54×）。
+- **适配器与同步**：各适配器批量水位与增量 `byte_offset` 读取，Cursor/Claude/Codex/Antigravity 增量同步提速 8–30×；原生记忆文件指纹跳过未改动文件；自动整理前置跳过门控。
+- **CLI / MCP**：`watch` 增量同步、会话分页读取（约 22×）、MCP 配置与资源载荷缓存。
+- **桌面端 / 托盘**：快照按需刷新、搜索防抖、派生缓存、`Arc` 渲染模型与画布路径合批；托盘启动不再同步扫库，轮询降频。
+
 ## [0.2.11] - 2026-12-30
 
 ### 🧭 记忆防过时、单活防冲突与三路开场画像
