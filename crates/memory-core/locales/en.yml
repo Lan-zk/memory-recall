@@ -25,7 +25,6 @@ updater:
   installing_relaunch: "Installing v%{version} and relaunching…"
   opened_dmg: "Opened %{name}. Drag it to Applications and relaunch."
   launch_installer_failed: "Failed to launch installer: %{error}"
-  launched_installer: "Launched v%{version} setup wizard. Exiting current app…"
   opened_win_dir: "Opened update folder. Extract %{name} over the existing install."
   updating_relaunch_linux: "Updating to v%{version} and relaunching…"
   opened_linux_dir: "Opened update folder (%{name}). Install manually."

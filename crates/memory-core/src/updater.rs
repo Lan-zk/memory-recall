@@ -852,25 +852,30 @@ pub fn apply_staged_update_and_relaunch(
             .to_ascii_lowercase()
             .ends_with("-setup.exe")
         {
-            Command::new(&staged.file_path)
+            // Silent unattended install: /S skips every NSIS wizard page, and
+            // /MRPID=<pid> lets the installer wait for this process to exit before
+            // overwriting binaries, then relaunch the app (see installer.nsi).
+            let mut cmd = Command::new(&staged.file_path);
+            cmd.arg("/S")
+                .arg(format!("/MRPID={}", std::process::id()))
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| {
-                    MemoryError::Other(
-                        rust_i18n::t!(
-                            "updater.launch_installer_failed",
-                            locale = loc,
-                            error = e.to_string()
-                        )
-                        .into_owned(),
+                .stderr(Stdio::null());
+            crate::config::configure_background_command(&mut cmd);
+            cmd.spawn().map_err(|e| {
+                MemoryError::Other(
+                    rust_i18n::t!(
+                        "updater.launch_installer_failed",
+                        locale = loc,
+                        error = e.to_string()
                     )
-                })?;
+                    .into_owned(),
+                )
+            })?;
             return Ok(UpdateApplyOutcome {
                 should_quit: true,
                 message: rust_i18n::t!(
-                    "updater.launched_installer",
+                    "updater.installing_relaunch",
                     locale = loc,
                     version = staged.version
                 )

@@ -114,6 +114,27 @@ Function .onInit
   IfSilent skip_lang
     !insertmacro MUI_LANGDLL_DISPLAY
   skip_lang:
+  ; Silent in-app update (/S /MRPID=<pid>): wait for the previous app process to
+  ; exit before overwriting binaries (mirrors the macOS/Linux apply-update.sh wait).
+  ${If} ${Silent}
+    ${GetParameters} $0
+    ${GetOptions} $0 "/MRPID=" $1
+    ${If} $1 != ""
+      System::Call 'kernel32::OpenProcess(i 0x00100000, i 0, i $1) p .r2'
+      ${If} $2 != 0
+        System::Call 'kernel32::WaitForSingleObject(p $2, i 20000)'
+        System::Call 'kernel32::CloseHandle(p $2)'
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; Silent in-app update relaunches the app itself; the finish page launch checkbox
+; (MUI_FINISHPAGE_RUN) never runs when /S is passed.
+Function .onInstSuccess
+  ${If} ${Silent}
+    Exec '"$INSTDIR\${APP_EXE}"'
+  ${EndIf}
 FunctionEnd
 
 Function un.onInit
